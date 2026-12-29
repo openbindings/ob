@@ -2635,3 +2635,125 @@ async fn a_late_value_stops_a_blocked_delivery_after_a_receipt() {
         }
     }
 }
+
+/// Closing input is observable before a call's final reply. A second
+/// value can already be waiting, or it can arrive after that notice.
+/// The stop applies to the other branch too.
+#[tokio::test(start_paused = true)]
+async fn a_live_call_that_declines_a_value_stops_new_work_on_every_branch() {
+    #[derive(Clone, Copy)]
+    enum Second {
+        None,
+        Accepted,
+        Before,
+        After,
+    }
+    struct Host {
+        second: Second,
+        queued: tokio::sync::Notify,
+        closed: tokio::sync::Notify,
+        started: Cell<usize>,
+        finished: Cell<bool>,
+    }
+    impl Calls for Host {
+        async fn call(
+            &self,
+            node: &Node,
+            _: &str,
+            input: &mut Input,
+            mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+        ) -> Result<(), Stop> {
+            if node.name == "pay" {
+                self.started.set(self.started.get() + 1);
+                assert_eq!(input.next().await.unwrap().text(), "7");
+                assert!(input.next().await.is_none());
+                return Ok(());
+            }
+            assert_eq!(input.next().await.unwrap().text(), "1");
+            if node.name == "p" {
+                match self.second {
+                    Second::Accepted => {
+                        // The bridge already took this value. The graph
+                        // cannot infer what the supplier did with it.
+                        assert_eq!(input.next_for_forwarding().await.unwrap().text(), "2");
+                    }
+                    Second::Before => self.queued.notified().await,
+                    _ => {}
+                }
+                input.tells().takes_no_more();
+                self.closed.notify_one();
+            } else {
+                while input.next().await.is_some() {}
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let _ = give(json("7")).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if node.name == "p" {
+                self.finished.set(true);
+            }
+            Ok(())
+        }
+    }
+    let lab = Lab::of(&[("p", stream()), ("other", stream()), ("pay", stream())]);
+    for from in ["p", "other"] {
+        let edges = [("$input", "p"), ("$input", "other"), (from, "pay")];
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        for second in [
+            Second::None,
+            Second::Accepted,
+            Second::Before,
+            Second::After,
+        ] {
+            let host = Host {
+                second,
+                queued: tokio::sync::Notify::new(),
+                closed: tokio::sync::Notify::new(),
+                started: Cell::default(),
+                finished: Cell::default(),
+            };
+            let mut sent = 0;
+            let source = async || {
+                sent += 1;
+                match sent {
+                    1 => Ok(Some(json("1"))),
+                    2 => {
+                        if matches!(second, Second::None | Second::After) {
+                            host.closed.notified().await;
+                        }
+                        Ok((!matches!(second, Second::None)).then(|| json("2")))
+                    }
+                    _ => {
+                        host.queued.notify_one();
+                        Ok(None)
+                    }
+                }
+            };
+            let ledger = Ledger::default();
+            let job = run(&nest, &host, pace(5), &ledger, source, async |_| {
+                Continue(())
+            });
+            let result = tokio::time::timeout(Duration::from_secs(1), job)
+                .await
+                .unwrap();
+            assert!(host.finished.get());
+            if matches!(second, Second::Before | Second::After) {
+                let (ending, report) = result.unwrap_err();
+                assert_eq!(
+                    (ending, report.stop.cause),
+                    (Ending::Failed, Cause::NotTaken)
+                );
+                assert_eq!(report.node.as_deref(), Some("p"));
+                assert!(
+                    report
+                        .calls
+                        .iter()
+                        .any(|(name, count)| name == "p" && count.completed == 1)
+                );
+                assert_eq!(host.started.get(), 0, "a value from {from} started pay");
+            } else {
+                result.unwrap();
+                assert_eq!(host.started.get(), 1);
+            }
+        }
+    }
+}
