@@ -1530,7 +1530,10 @@ and is not kept.
   such as `(1 of 2)`, which it has in the list, the menu and the questions of a
   call alike. An answer is stored under the exact name. In JSON `remedy.target`,
   the challenge, `schemes`, `credentialOrigins` and `credentialSchemes.declared`
-  keep it, since a program looks it up or sets the credential there.
+  keep the exact name when only its display changes. If masking would
+  otherwise reveal a protected value, the context pointer stops at a
+  containing object and `diagnostic.remedyTargetShortened` is true.
+  Do not replace that object to repair a member.
   `credentialSchemes.undeclared` is text for a person that can be masked. A
   chosen login named by a URI is no longer called one that the description does
   not declare.

@@ -4,6 +4,49 @@ use super::*;
 use crate::values;
 use openbindings_context::Context;
 
+/// A profile may have been selected only for the command printing
+/// this advice. A pasted command must not replace another profile's data.
+pub(super) fn preview_profile() -> Option<&'static str> {
+    crate::service::store::explicit_profile().unwrap_or(Some("a valid profile"))
+}
+
+pub(super) fn set_command(
+    path: &str,
+    source: &str,
+    operation: Option<&str>,
+    value: &str,
+) -> String {
+    let doc = hint_document(path);
+    let key = text::shell(source);
+    let option = operation
+        .map(|op| {
+            let sep = if op.starts_with('-') { "=" } else { " " };
+            format!(" --operation{sep}{}", text::shell(op))
+        })
+        .unwrap_or_default();
+    if preview_profile().is_some() {
+        format!("ob context set --dry-run{option} -- {doc} {key} {value}")
+    } else {
+        format!("ob context set {doc} {key}{option} {value}")
+    }
+}
+
+pub(super) fn set_hint(path: &str, key: &str, new_entry: bool) -> String {
+    let value = if new_entry {
+        "-".into()
+    } else {
+        text::shell("@FILE")
+    };
+    let command = set_command(path, key, None, &value);
+    if let Some(name) = preview_profile() {
+        format!("with OB_PROFILE set to {name}, preview context for this source with {command}")
+    } else if new_entry {
+        format!("{command} stores context for the new entry")
+    } else {
+        format!("{command} supplies context for this source")
+    }
+}
+
 /// The kind data `arg` gives as `option`.
 pub(super) fn read_value(arg: &str, option: &str) -> Result<JsonValue> {
     Ok(values::one(arg, option, values::Takes::Object)?)

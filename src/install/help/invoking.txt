@@ -49,22 +49,20 @@ there are several, it lists them (ERR_BINDING_SELECTION_REQUIRED, exit 3). ob
 shows preference and deprecation, and uses neither to choose. It warns before a
 call through a deprecated operation or binding.
 
-Context: what a binding needs beyond the input, such as a credential, comes from
-what is stored for the binding's source (ob context --help says how ob asks,
-stores, and treats a delegate), or from --context for this call alone: a JSON
-object from @FILE or standard input, used in place of the stored context, never
-merged with it. Inline JSON is refused, since context holds secrets. A document
-read from standard input has no stored context: give --context. A binding that
-lacks something answers CONTEXT_REQUIRED, with a message and the schema of what
-to supply. A binding can ask for new context after the call starts. At a
-terminal ob asks for it, offers to store the answer once used, and tries again.
-ob stores a used answer on the first output or when the attempt ends without a
-new challenge. If the binding asks again, ob leaves that answer out of the
-store. Otherwise, or with --no-input, it stops (exit 3) and gives the ob context
-set command or --context for one call. Ending input at a context question gives
-CONTEXT_REQUIRED and the challenge. Since set replaces what is stored, the hint
-names the members the stored object lacks and those it holds that the challenge
-does not ask for.
+A binding can ask for context before or during a call (CONTEXT_REQUIRED).
+ob looks in the selected profile for that source. --context @FILE or
+--context - supplies a JSON object for this call instead. Inline JSON is
+refused because context can hold secrets. A document read from standard
+input has no stored context. See ob context --help for OB_PROFILE.
+
+At a terminal ob asks for missing values and offers to store independent
+answers. An answer inseparable from temporary context stays temporary.
+If you agree, ob stores a used answer on first output or when the attempt
+ends without a new challenge. Without a terminal or with --no-input, ob
+stops (exit 3) and gives ob context set or --context for one call.
+Ending input at a context question gives CONTEXT_REQUIRED and the challenge.
+Since set replaces what is stored, the hint names the members the stored
+object lacks and those it holds that the challenge does not ask for.
 See the kind's help for how sign-in uses remembered client IDs.
 
 For a URL, ob asks before using a stored credential for a new or changed
@@ -146,5 +144,6 @@ message and the two keys:
 
 If binding listTasks.httpApi needs context, this shows its key, source
 httpApi and the challenge's message. ob exits 3 and prints the error and
-a hint on standard error. Use the suggested ob context set command to
-store the answer, or --context @FILE for one call.
+a hint on standard error. Use --context @FILE for one call. If the suggested
+ob context set command includes --dry-run, it previews the change. Check
+the profile and omit --dry-run to save.

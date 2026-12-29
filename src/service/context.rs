@@ -532,6 +532,12 @@ pub(super) fn run(
     warnings: &Warnings,
 ) -> Result<u8> {
     let store = Store::configured()?;
+    let preview =
+        matches!(id, CommandId::ContextSet | CommandId::ContextRemove) && m.get_flag("dry-run");
+    if preview || store.named_profile().is_some() {
+        let name = store.named_profile().unwrap_or("default");
+        writeln!(crate::output::stderr(), "context profile {name}")?;
+    }
     let doc = arg(m, "obi");
     let source = arg(m, "source");
     // ob context set and remove take --operation; list does not.
@@ -633,13 +639,24 @@ pub(super) fn run(
             }
         }
         CommandId::ContextRemove if let Some(name) = operation_arg() => {
-            remove_choice(&store, doc, source, name, warnings)?;
+            remove_choice(&store, doc, source, name, m.get_flag("dry-run"), warnings)?;
         }
         CommandId::ContextRemove => {
             // A stored record is removed whatever the document now holds,
             // so a stale one is removed too (choice 73).
             let (shown, key) = (obi::label(doc), text::visible(source));
-            if store.remove(doc, source)? {
+            let dry_run = m.get_flag("dry-run");
+            let found = if dry_run {
+                store.preview_removal(doc, source, None)?
+            } else {
+                store.remove(doc, source)?
+            };
+            if found && dry_run {
+                writeln!(
+                    crate::output::stderr(),
+                    "would remove the context stored for {shown} {key}, including any operation choices and renewal tokens"
+                )?;
+            } else if found {
                 writeln!(
                     crate::output::stderr(),
                     "removed the context stored for {shown} {key}"
@@ -671,6 +688,29 @@ impl Scope {
         }
     }
 }
+/// A one-command profile selection may be gone when someone copies the
+/// hint. Offer a preview there, even if run in a different shell.
+pub(crate) fn removal_hint(
+    doc: &str,
+    source: &str,
+    operation: Option<&str>,
+    subject: &str,
+) -> String {
+    let source = text::shell(source);
+    let option = operation
+        .map(|op| {
+            let separator = if op.starts_with('-') { "=" } else { " " };
+            format!(" --operation{separator}{}", text::shell(op))
+        })
+        .unwrap_or_default();
+    match store::explicit_profile() {
+        Ok(Some(name)) => format!(
+            "with OB_PROFILE set to {name}, ob context remove --dry-run{option} -- {doc} {source} previews removal of {subject}"
+        ),
+        Ok(None) => format!("ob context remove {doc} {source}{option} removes {subject}"),
+        Err(_) => "check OB_PROFILE before removing context".into(),
+    }
+}
 /// Refuse an object ob context set --operation or --all-operations would
 /// store that has a member that is no choice its kind makes per operation,
 /// `choices`, since credentials and the rest of a source's context are
@@ -693,11 +733,11 @@ fn only_choices(
             "the object has no members, so it chooses nothing for operation {}",
             text::visible(operation)
         ))
-        .hint(format!(
-            "ob context remove {} {} --operation {} removes the choices stored for it",
-            copyable(doc),
-            text::shell(source),
-            text::shell(operation)
+        .hint(removal_hint(
+            &copyable(doc),
+            source,
+            Some(operation),
+            "the choices stored for it",
         )));
     }
     let others: Vec<String> = (names.iter())
@@ -727,22 +767,31 @@ fn remove_choice(
     doc: &str,
     source: &str,
     name: &str,
+    dry_run: bool,
     warnings: &Warnings,
 ) -> Result<()> {
     let (shown, key) = (obi::label(doc), text::visible(source));
+    let apply = |operation: &str| {
+        if dry_run {
+            store.preview_removal(doc, source, Some(operation))
+        } else {
+            store.remove_choice(doc, source, operation)
+        }
+    };
     let mut operation = name.to_owned();
-    let mut removed = store.remove_choice(doc, source, name)?;
-    if !removed {
+    let mut found = apply(name)?;
+    if !found {
         let loaded = read(doc, warnings)?;
         entry(doc, &loaded, source, false)?;
         operation = self::operation(doc, &loaded, name, source)?;
         if operation != name {
-            removed = store.remove_choice(doc, source, &operation)?;
+            found = apply(&operation)?;
         }
     }
     let operation = text::visible(&operation);
-    let line = if removed {
-        format!("removed the choices stored for operation {operation} of {shown} {key}")
+    let line = if found {
+        let action = if dry_run { "would remove" } else { "removed" };
+        format!("{action} the choices stored for operation {operation} of {shown} {key}")
     } else {
         format!("already absent: choices for operation {operation} of {shown} {key}")
     };
@@ -1281,7 +1330,13 @@ fn list(
                 fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
                 Json::Object(fields)
             });
-        crate::json::write_list(&mut out, "contexts", entries, warnings).map_err(Error::output)?;
+        crate::json::write_context_list(
+            &mut out,
+            store.named_profile().unwrap_or("default"),
+            entries,
+            warnings,
+        )
+        .map_err(Error::output)?;
     } else {
         let mut table = vec![[
             "DOCUMENT".to_owned(),
@@ -1332,16 +1387,17 @@ fn list(
     // listing has removed userinfo from its member names.
     for (record, _, _, _, stale, _, removed_userinfo, _) in &rows {
         let reason = if *stale == Some(true) {
-            "removes stale context, which no call uses"
+            "stale context, which no call uses"
         } else if *removed_userinfo {
-            "removes the stored context with redacted member names"
+            "the stored context with redacted member names"
         } else {
             continue;
         };
-        let hint = format!(
-            "ob context remove {} {} {reason}",
-            text::document_argument(&as_typed(&record.document)),
-            text::shell(&record.source)
+        let hint = removal_hint(
+            &text::document_argument(&as_typed(&record.document)),
+            &record.source,
+            None,
+            reason,
         );
         crate::output::diagnostic(&mut crate::output::stderr(), "hint", hint)?;
     }

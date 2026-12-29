@@ -66,6 +66,10 @@ pub trait CallHints {
     fn stored_context(&self) -> Option<&openbindings_context::Context> {
         None
     }
+    /// Where to correct a credential supplied with the call, if known.
+    fn supplied_credential_repair(&self, _shown: &str) -> Option<String> {
+        None
+    }
     fn destination(&self) -> Option<String>;
     fn supplied_destination(&self) -> Option<String>;
     /// How to replace the stored credential at `pointer`, said as `shown`.

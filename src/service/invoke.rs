@@ -227,7 +227,12 @@ pub(super) fn run(
     warnings: &Warnings,
     kinds: impl AsyncFn(Vec<String>) -> Result<Registry>,
 ) -> Result<u8> {
+    // Reject a mistaken selection before any binding can run.
+    store::profile()?;
     let opts = Options::new(m);
+    if interfaces::is_interface(&opts.exact) {
+        store::require_default_profile()?;
+    }
     let duration = opts
         .timeout
         .map(|v| {
@@ -3342,10 +3347,25 @@ impl SaveContext {
             let doc = copyable(call.opts.doc);
             let source = text::shell(&self.key.source);
             let part = text::shell(&format!("sources/{}", self.key.source)).into_owned();
+            let repair = if self.choice.is_some() {
+                let profile = match store::explicit_profile() {
+                    Ok(Some(name)) => format!("with OB_PROFILE set to {name}, "),
+                    Ok(None) => String::new(),
+                    Err(_) => "after checking OB_PROFILE, ".into(),
+                };
+                format!(
+                    "{profile}see ob context set --help for how to keep the choice specific to operation {}",
+                    text::visible(&call.operation)
+                )
+            } else {
+                call.profile_preview(false).unwrap_or_else(|| {
+                    format!("store the answer with ob context set {doc} {source} -")
+                })
+            };
             call.warnings.warn(Warning::new(format!(
                 "the answer for source {} was not stored because ob could no longer confirm the source entry, or what was stored for it was removed",
                 text::visible(&self.key.source)
-            )).hints(vec![format!("check the entry with ob show {doc} {part}, then store the answer with ob context set {doc} {source} -")]));
+            )).hints(vec![format!("check the entry with ob show {doc} {part}, then {repair}")]));
         }
         Ok(())
     }
@@ -3640,6 +3660,11 @@ impl Call<'_> {
                         text::series(&held, "and")
                     ),
                 };
+                if let Some(preview) = self.profile_preview(false) {
+                    return Some(format!(
+                        "if the service is elsewhere, give {words} with --context @FILE for one call, or {preview}{replaced}"
+                    ));
+                }
                 format!(
                     "ob context set {} {} - stores it{replaced}, or --context @FILE gives it for one call",
                     copyable(self.opts.doc),
@@ -3822,6 +3847,32 @@ impl Call<'_> {
         }
         Replaced::of(self.stored.get()?, ch, self.provider)
     }
+    /// An explicit profile can apply to just one command. A command
+    /// copied back to the parent shell must not write to another store.
+    fn profile_preview(&self, choice: bool) -> Option<String> {
+        let name = match store::explicit_profile() {
+            Ok(name) => name?,
+            Err(_) => return Some("check OB_PROFILE before storing context".into()),
+        };
+        let doc = copyable(self.opts.doc);
+        let source = text::shell(&self.binding.source_key()).into_owned();
+        let (option, subject) = if choice {
+            let separator = if self.operation.starts_with('-') {
+                "="
+            } else {
+                " "
+            };
+            (
+                format!(" --operation{separator}{}", text::shell(&self.operation)),
+                "the choice for this operation",
+            )
+        } else {
+            (String::new(), "the source context")
+        };
+        Some(format!(
+            "with OB_PROFILE set to {name}, preview replacing {subject} with ob context set --dry-run{option} -- {doc} {source} -"
+        ))
+    }
     fn choice_set(&self) -> String {
         format!(
             "ob context set {} {} --operation {} -",
@@ -3831,12 +3882,18 @@ impl Call<'_> {
         )
     }
     fn choice_replaces(&self) -> String {
+        if let Some(preview) = self.profile_preview(true) {
+            return preview;
+        }
         format!(
             "{} replaces the stored choice for this operation",
             self.choice_set()
         )
     }
     fn choice_hint(&self) -> String {
+        if let Some(preview) = self.profile_preview(true) {
+            return preview;
+        }
         let source = text::shell(&self.binding.source_key()).into_owned();
         format!(
             "{} stores the choice for this operation, and ob context set {} {source} --all-operations - stores it for every operation of source {source}",
@@ -3863,19 +3920,31 @@ impl Call<'_> {
     /// replaces the stored object, so it says what that object lacks and
     /// holds beside the challenge.
     fn set_stores(&self, replaced: Option<Replaced>, after_rejection: bool) -> String {
-        let set = self.source_set();
+        let preview = self.profile_preview(false);
         if after_rejection && let Some(stored) = self.stored.get() {
             let names: Vec<_> = context::members(stored)
                 .into_iter()
                 .map(|(name, _)| quoted(&name))
                 .collect();
             if !names.is_empty() {
+                let action = preview
+                    .unwrap_or_else(|| format!("{} replaces the stored object", self.source_set()));
                 return format!(
-                    "{set} replaces the stored object. Carry forward the parts of {} the replacement should keep",
+                    "{action}. Carry forward the parts of {} the replacement should keep",
                     text::series(&names, "and")
                 );
             }
         }
+        if let Some(preview) = preview {
+            return match replaced {
+                Some(r) => format!(
+                    "{preview}. Saving would replace the stored object{}",
+                    r.which()
+                ),
+                None => preview,
+            };
+        }
+        let set = self.source_set();
         match replaced {
             Some(replaced) => format!(
                 "{set} stores it in place of the stored object{}",
@@ -4498,6 +4567,10 @@ impl Call<'_> {
                 "{}. For one call, supply it with --context @FILE",
                 self.choice_hint()
             ),
+            _ if store::explicit_profile().ok() != Some(None) => format!(
+                "for one call, supply the object above with --context @FILE. To save it, {}",
+                self.set_stores(self.replaced(ch), false)
+            ),
             _ => {
                 // ob context set replaces the stored object: say what it
                 // lacks and holds beside this challenge.
@@ -4545,6 +4618,13 @@ impl Call<'_> {
                     None => replaced,
                 });
                 let supply = match self.one_call() {
+                    Some(given)
+                        if eof
+                            && self.opts.doc != "-"
+                            && let Some(preview) = self.profile_preview(false) =>
+                    {
+                        format!("correct {given} for --context @FILE, or {preview}")
+                    }
                     Some(given) if eof && self.opts.doc != "-" => format!(
                         "correct {given} for --context @FILE, or store context with {}",
                         self.source_set()
@@ -5358,6 +5438,18 @@ impl kinds::CallHints for Advice<'_> {
     fn stored_context(&self) -> Option<&Context> {
         self.call.stored.get()
     }
+    fn supplied_credential_repair(&self, shown: &str) -> Option<String> {
+        // Once a person answers, the refused member can come from that answer.
+        if self.call.asked.get() != 0 {
+            return None;
+        }
+        let source = match self.call.opts.context? {
+            "-" => "the context supplied with --context -",
+            arg if crate::values::file(arg).is_some() => "the file supplied with --context",
+            _ => return None,
+        };
+        Some(format!("correct {} in {source}", text::visible(shown)))
+    }
     fn destination(&self) -> Option<String> {
         self.call.elsewhere(self.context)
     }
@@ -5401,6 +5493,12 @@ impl kinds::CallHints for Advice<'_> {
         let doc = copyable(self.call.opts.doc);
         let key = self.call.binding.source_key();
         let source = text::shell(&key);
+        if let Some(name) = store::explicit_profile().ok()? {
+            return Some(format!(
+                "correct {} in the replacement and carry forward the members to keep. With OB_PROFILE set to {name}, preview the replacement with ob context set --dry-run -- {doc} {source} - or removal of the whole record with ob context remove --dry-run -- {doc} {source}",
+                text::visible(shown),
+            ));
+        }
         let repair = self.call.set_stores(None, true);
         Some(format!(
             "correct {} in the replacement. {repair}. Or ob context remove {doc} {source} removes the stored object",

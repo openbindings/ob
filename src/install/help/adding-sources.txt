@@ -75,9 +75,9 @@ what the kind derives now is kept with a warning naming both. Remove it in
 your editor and add again to take the kind's. Replacing a source is how a
 document takes a newer API description. ob reads nothing behind an embedded
 document on its own, so bringing a new version in is your act, and ob source
-pull then pulls what it offers. Context stored for the source belongs to its
-exact entry, so a newer API description, which is new data, removes it, and the
-summary says so. Where the kind stays the same and binds each credential to its
+pull then pulls what it offers. A changed entry removes its context in the
+selected profile and ob says so. Other profiles may have stale records.
+Where the kind stays the same and binds each credential to its
 destination, as built-in OpenAPI does, ob asks at a terminal whether to keep
 what is stored. --keep-context says yes in a script. Each is kept alone, only
 for the use it had: not where it would newly be sent in an address, where its
@@ -87,11 +87,11 @@ On refresh, even in a dry run, ob compares preflights using stored choices.
 It asks no questions and only checks kinds whose preflight sends nothing,
 such as built-in OpenAPI. Delegates acquire their own context and are skipped.
 In JSON, contextChanges lists the source, operation, binding and status.
-When preflight newly asks for context, ob gives the ob context set command.
-If ob cannot compare the two preflights, the status is unknown. In that case
-currentContextRequired: true means preflight now asks for context, possibly
-a choice. It may already have been needed. A missing flag does not mean
-the binding is ready.
+New context needs include an ob context set command. With OB_PROFILE
+set, this previews the change. Check the profile before omitting --dry-run.
+If the comparison fails, the status is unknown. currentContextRequired: true
+means preflight needs context, possibly a choice. It may have needed it
+before. A missing flag does not mean the binding is ready.
 
 The form of the data decides what ob source pull --check compares the bindings
 with. The built-in OpenAPI kinds hold the description in the source, with a

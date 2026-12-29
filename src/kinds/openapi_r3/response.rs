@@ -1,5 +1,5 @@
 //! Facts about the final response available to the host transport.
-use crate::kinds::{CONTENT_SHOWN, Diagnosed, Exchange, Response};
+use crate::kinds::{CONTENT_SHOWN, Exchange};
 use dynamic_openapi_client::uri;
 use openbindings_openapi::{
     Outcome, bearer_challenge_has_error,
@@ -13,7 +13,6 @@ pub(in crate::kinds) struct ResponseFacts {
     /// The status of a response that came with content.
     pub(super) content: Option<u16>,
     pub(super) media_type: Option<String>,
-    pub(super) unauthorized: Option<Unauthorized>,
     pub(super) authenticate: Vec<String>,
     pub(super) sent_accept: Option<(String, String)>,
     pub(super) unremoved_coding: Option<UnremovedCoding>,
@@ -47,12 +46,6 @@ pub(super) struct EmptyNote {
     pub status: u16,
     pub declared: bool,
     pub sentence: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Unauthorized {
-    pub(super) response: Box<Diagnosed>,
-    pub(super) invalid_token: bool,
 }
 
 impl Exchange {
@@ -113,7 +106,6 @@ impl Exchange {
             insufficient_scope: (outcome.status() == Some(403)
                 && bearer_challenge_has_error(authenticate(outcome), b"insufficient_scope"))
             .then(|| declared_scopes(request)),
-            unauthorized: unauthorized(outcome),
         });
     }
 }
@@ -195,30 +187,6 @@ fn authenticate(outcome: &Outcome) -> impl Iterator<Item = &[u8]> {
         .flatten()
         .filter(|h| h.name().eq_ignore_ascii_case("www-authenticate"))
         .map(|h| h.value())
-}
-
-fn unauthorized(outcome: &Outcome) -> Option<Unauthorized> {
-    if outcome.status() != Some(401) {
-        return None;
-    }
-    let exchange = Exchange::current()?;
-    let hop = exchange.hops.last()?;
-    let response = Exchange::masked_response(Response {
-        origin: &hop.origin,
-        status: 401,
-        reason: None,
-        failed: false,
-        retry_after: outcome
-            .header("Retry-After")
-            .and_then(|v| std::str::from_utf8(v).ok()),
-        content: outcome.raw(),
-        proxy: None,
-        credentials: Some("/credentials"),
-    })?;
-    Some(Unauthorized {
-        response: Box::new(response),
-        invalid_token: bearer_challenge_has_error(authenticate(outcome), b"invalid_token"),
-    })
 }
 
 pub fn safe_method(method: &str) -> bool {

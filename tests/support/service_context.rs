@@ -1487,22 +1487,34 @@ fn a_dry_run_names_nested_removals_and_preserves_the_record() {
     assert!(preview.err.contains("/credentials/https:~1~1a.test/two"));
     assert!(!preview.err.contains("private"));
     assert_eq!(
-        preview.err.strip_prefix("would store "),
+        preview
+            .err
+            .strip_prefix("context profile default\nwould store "),
         set(&[], after).err.strip_prefix("stored ")
     );
-    assert!(preview.err.starts_with("would store "));
+    assert!(
+        preview
+            .err
+            .starts_with("context profile default\nwould store ")
+    );
     let choice = r#"{"server":{"url":"https://a.test"}}"#;
     let preview = set(&["--operation", "report", "--dry-run"], choice);
     let listed = d.run(&["context", "list", "api", "s", "-F", "json"], "");
     let listed: serde_json::Value = serde_json::from_str(&listed.out).unwrap();
     assert!(listed["contexts"][0].get("choices").is_none());
     assert_eq!(
-        preview.err.strip_prefix("would store "),
+        preview
+            .err
+            .strip_prefix("context profile default\nwould store "),
         set(&["--operation", "report"], choice)
             .err
             .strip_prefix("stored ")
     );
-    assert!(preview.err.starts_with("would store "));
+    assert!(
+        preview
+            .err
+            .starts_with("context profile default\nwould store ")
+    );
     // A changed source entry replaces the old record, including the operation's choices.
     let mut document: serde_json::Value =
         serde_json::from_slice(&fs::read(d.path("api")).unwrap()).unwrap();
@@ -1517,10 +1529,16 @@ fn a_dry_run_names_nested_removals_and_preserves_the_record() {
         earlier.err
     );
     assert_eq!(
-        earlier.err.strip_prefix("would store "),
+        earlier
+            .err
+            .strip_prefix("context profile default\nwould store "),
         set(&[], "{}").err.strip_prefix("stored ")
     );
-    assert!(earlier.err.starts_with("would store "));
+    assert!(
+        earlier
+            .err
+            .starts_with("context profile default\nwould store ")
+    );
 }
 
 /// Decision panel 2026-12-02, round 2, row 79: ob context set --operation
@@ -1682,7 +1700,11 @@ fn ob_context_set_all_operations_keeps_credentials_and_own_choices() {
     set(&["--operation", "pick"], r#"{"security":["api_key"]}"#);
     let choice = r#"{"security":["bearer"]}"#;
     let summary = "context for api s; added 1 member: security; kept 1 member: credentials; operation pick keeps its own choice\n";
-    set(&["--all-operations", "--dry-run"], choice).exact(0, "", &format!("would store {summary}"));
+    set(&["--all-operations", "--dry-run"], choice).exact(
+        0,
+        "",
+        &format!("context profile default\nwould store {summary}"),
+    );
     all(choice).exact(0, "", &format!("stored {summary}"));
     all(choice).exact(0, "", "no change; operation pick keeps its own choice\n");
     assert_eq!(
@@ -2149,6 +2171,168 @@ fn removed_while_answering(d: &Dir, stale: bool, extra: &[&str]) {
     assert!(!run.err.contains("was not stored"), "{}", run.err);
     assert!(d.stored("echo", "s").is_none());
     empty_context_list(d);
+}
+
+#[test]
+fn context_profiles_keep_native_records_separate_even_for_one_source() {
+    let d = Dir::new();
+    let config = d.path("config");
+    let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
+    let call = |profile: &str, args: &[&str], input: &str| {
+        let mut child = d.command(args).env("OB_PROFILE", profile).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let r = Run::from_output(child.wait_with_output().unwrap());
+        assert_eq!(r.code, 0, "{}", r.err);
+        if profile != "default" {
+            assert!(r.err.contains(&format!("context profile {profile}")));
+        }
+        r
+    };
+    let asks = config.join("asks");
+    let marker = |dir: &str| {
+        fs::read_dir(config.join(dir))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .find(|f| f.file_name().unwrap().len() == 64)
+            .unwrap()
+    };
+
+    // Stand in for the OS using the existing test backend. The old
+    // unqualified ID must keep working, including after a named clear.
+    d.store();
+    fs::create_dir(&asks).unwrap();
+    let first = marker("contexts");
+    let old = asks.join(first.file_name().unwrap());
+    fs::copy(&first, &old).unwrap();
+    let original = fs::read(&old).unwrap();
+    fs::write(first, "ob:asks:1\n").unwrap();
+    assert!(d.stored("tasks.obi.json", "httpApi").is_some());
+    for profile in ["work", "work-2"] {
+        call(profile, &set, "{}");
+        let path = marker(&format!("contexts-{profile}"));
+        fs::write(path, "ob:asks:1\n").unwrap();
+        call(profile, &set, &format!(r#"{{"apiKey":"{profile}"}}"#));
+        assert_eq!(fs::read(&old).unwrap(), original);
+    }
+    let read = |name: &str| {
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "service_cases::stored_context_reader",
+                "--nocapture",
+                "--quiet",
+            ])
+            .current_dir(d.dir.path())
+            .env("OB_STORED_CONTEXT_ARGS", r#"["tasks.obi.json","httpApi"]"#)
+            .env("OB_CONFIG_DIR", &config)
+            .env("OB_PROFILE", name)
+            .output()
+            .unwrap();
+        let run = Run::from_output(run);
+        assert_eq!(run.code, 0);
+        serde_json::from_str::<serde_json::Value>(&run.out).unwrap()
+    };
+    assert_eq!(read("work")["apiKey"], "work");
+    assert_eq!(read("work-2")["apiKey"], "work-2");
+    call(
+        "work",
+        &["context", "remove", "tasks.obi.json", "httpApi"],
+        "",
+    );
+    assert_eq!(read("work-2")["apiKey"], "work-2");
+    assert_eq!(read("default")["apiKey"], "fixture-key");
+    assert_eq!(fs::read(&old).unwrap(), original);
+    assert_eq!(fs::read_dir(&asks).unwrap().count(), 3); // two records and the access log
+}
+
+/// A preview names only the requested record, even if the file is gone.
+/// It must not finish or sweep an interrupted write in the context store.
+#[test]
+fn context_remove_dry_run_leaves_every_source_intact() {
+    let d = Dir::new();
+    let api = r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"fixture.echo"},"other":{"kind":"fixture.echo"}}}"#;
+    for doc in ["api", "copy"] {
+        fs::write(d.path(doc), api).unwrap();
+    }
+    let preview = ["context", "remove", "api", "s", "--dry-run"];
+    d.run(&preview, "").exact(
+        0,
+        "",
+        "context profile default\nalready absent: context for api s\n",
+    );
+    for (doc, source, region) in [
+        ("api", "s", "one"),
+        ("api", "other", "two"),
+        ("copy", "s", "three"),
+    ] {
+        let value = serde_json::json!({"region":region}).to_string();
+        assert_eq!(d.run(&["context", "set", doc, source, "-"], &value).code, 0);
+    }
+    assert_eq!(d.run(&["context", "remove", "api"], "").code, 2);
+    assert_eq!(
+        d.run(&["context", "remove", "api", "unknown", "--dry-run"], "")
+            .code,
+        2
+    );
+    fs::remove_file(d.path("api")).unwrap();
+    let interrupted = d.path("config/contexts/.ob-interrupted");
+    fs::write(&interrupted, "unchanged").unwrap();
+    d.run(&preview, "").exact(0, "", "context profile default\nwould remove the context stored for api s, including any operation choices and renewal tokens\n");
+    assert_eq!(fs::read_to_string(interrupted).unwrap(), "unchanged");
+    fs::write(d.path("api"), api).unwrap();
+    assert_eq!(d.stored_json("api", "s")["region"], "one");
+    d.run(&["context", "remove", "api", "s"], "").exact(
+        0,
+        "",
+        "removed the context stored for api s\n",
+    );
+    assert!(d.stored("api", "s").is_none());
+    assert_eq!(d.stored_json("api", "other")["region"], "two");
+    assert_eq!(d.stored_json("copy", "s")["region"], "three");
+}
+
+#[test]
+fn context_remove_dry_run_resolves_an_alias_and_keeps_the_last_choice() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key")]);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(d.path("api")).unwrap()).unwrap();
+    doc["operations"]["report"]["aliases"] = serde_json::json!(["getReport"]);
+    fs::write(d.path("api"), doc.to_string()).unwrap();
+    let choice = r#"{"server":{"url":"https://b.test"}}"#;
+    let set = ["context", "set", "api", "s", "--operation", "report", "-"];
+    assert_eq!(d.run(&set, choice).code, 0);
+    let preview = [
+        "context",
+        "remove",
+        "api",
+        "s",
+        "--operation",
+        "getReport",
+        "--dry-run",
+    ];
+    d.run(&preview, "").exact(
+        0,
+        "",
+        "context profile default\nwould remove the choices stored for operation report of api s\n",
+    );
+    d.run(&set, choice).exact(0, "", "no change\n");
+    d.run(&preview[..6], "").exact(
+        0,
+        "",
+        "removed the choices stored for operation report of api s\n",
+    );
+    d.run(&preview, "").exact(
+        0,
+        "",
+        "context profile default\nalready absent: choices for operation report of api s\n",
+    );
+    assert!(d.stored("api", "s").is_none());
 }
 
 /// A save after the second question must leave the first answer temporary.

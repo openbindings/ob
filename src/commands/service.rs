@@ -135,91 +135,90 @@ const PAGE_CONTEXT: &str = r####"Store what calls need beyond their input
 
 Usage: ob context <command> [options]
 
-Context is what a call needs that the operation is not about: a
-credential, an approval, a configuration value. The operation's input is
-what the call is about; context is what reaching the service takes. A
-binding that lacks it asks with a CONTEXT_REQUIRED challenge: a message
-saying why, and a JSON Schema of the object to supply next time. The kind
-describes; ob acquires, at a terminal or from what you stored; the kind
-consumes. The object's members are whatever that schema described; ob
-defines none of them, and never writes context into a document.
+Context helps a binding reach a service. Examples include credentials,
+approvals and configuration. A kind describes missing context in a
+CONTEXT_REQUIRED challenge with a message and a JSON Schema. ob obtains
+the values for the call and never writes them into the interface.
+The operation input describes what to do. Context is what the binding
+needs to do it.
 
-At a terminal, ob invoke asks for missing values by their schema titles or
-member names. For a property marked oauth2, it offers browser sign-in with
-a usable HTTPS or loopback HTTP authorization URL or, if none is supplied,
-a usable HTTPS or loopback HTTP metadata URL. The prompt shows the hosts ob
-knows from those endpoints. When browser sign-in is unavailable, ob
-explains why, names any token endpoint and asks for the token directly.
-What the kind says of a challenge or a value follows the kind's name; ob
-does not know where a kind sends a call, and names no host for it. It
-offers to store the answer once used, beside what the source already has.
-After a new challenge, ob stores only what the next answer still holds.
---preflight stores it at once. The summary names the members ob added or
-replaced. When you choose among an operation's alternatives, such as its
-logins or servers, the question also asks whether the choice is for every
-operation of the API or only for this one. ob never uses a choice for one
-operation on another. A script stores one with ob context set
---all-operations or --operation. An answer you decline to store serves that
-run alone, and a warning gives the ob context set command. ob then tries the
-call again. Without a terminal it stops (exit 3) and gives the ob context
-set command, or --context for one call, and the ob invoke --preflight
-command that prints the schema, if that gives the same challenge:
---preflight does not know what the input holds.
+To switch accounts in a POSIX shell, run export OB_PROFILE=work. Check
+what ob remembers with ob context list. With OB_PROFILE unset or set
+to default, ob uses your default profile. A new profile starts empty.
+Use 1 to 32 lowercase ASCII letters, digits or hyphens, starting with
+a letter. Older versions of ob may ignore OB_PROFILE and use your
+default context. A setting for one command ends with that command.
+Keep the same OB_PROFILE and OB_CONFIG_DIR for follow-up commands.
 
-ob stores context per document and source entry, since context is about
-reaching the service a source stands for: the key is the document's path,
-made absolute, or its URL, and the source's exact entry in it, its key,
-its kind and its data, with absent data distinct from null. A source whose
-key, kind or data changes starts with no stored context, and its kind asks
-again for what it needs. A document read from standard input has no key
-and so no stored context. A binding gets only the context stored for its
-own source's entry. A choice stored for the operation wins over one stored
-for the source. Where an operation does not offer the one stored for the
-source, ob asks or stops, and takes no other in its place. A stored
-credential never chooses a login. If the service rejects its credentials,
-ob asks again at a terminal if it can ask for those credentials alone.
-Otherwise it returns the challenge with both repair commands. Source
-checks and pulls use the source object. Renaming, changing or removing a
-source leaves its record unused. ob context list marks it stale and gives
-the ob context remove command. If this document has no context for a
-source and one stale record holds the same entry under another path, ob
-invoke at a terminal offers to move that record, its choices included, the
-first time the binding asks for context; the original of a copy still has
-the entry, so its record stays. A registered interface takes no part in
-this. ob source add --replace keeps a source's record when the kind and
-data are unchanged, and otherwise removes it. If the kind stays the same
-and new data cannot redirect a credential from its bound destination,
---keep-context or a yes at a terminal keeps what the new entry can use as
-before, choices included (see 'ob help adding-sources'). For example, the
-built-in OpenAPI kinds bind each credential to its origin. A replacement
-that removes the record names --keep-context in a hint. ob source pull
---apply drops it when it changes the source entry. A document's URL names
-its records, query included, in listings and commands, so keep a secret
-out of it.
+Profiles share files, shortcuts, delegate registrations and client IDs.
+Anyone running ob as you can select any of your profiles. Calling an
+interface: name (including interface:runtime) or changing an interface
+registration requires the default profile. Source edits can make records
+stale in any profile. ob changes records only in the selected one.
 
---context on ob invoke, ob source add and ob source pull gives one run its
-context in place of what is stored; the two never merge. ob never changes
-a value --context gives. When the binding wants another, the call stops
-with the challenge (exit 3). See 'ob help openapi' for the built-in kinds'
-credentials and choices.
+To preview clearing context, use the source key from ob context list.
+For example, if the key is httpApi, run
+  ob context remove tasks.obi.json httpApi --dry-run
+Omit --dry-run to remove it. This leaves other profiles alone and does
+not sign you out at the service.
 
-Stored context lives in the OS keychain where there is one (macOS Keychain,
-the Secret Service on Linux), otherwise in files under ob's per-user config
-directory, for the user alone: directory mode 0700, file mode 0600 and no
-access list, or on Windows a list for that user, where Windows also encrypts
-each file (ob help documents). ob refuses the store, or a file in it, that
-another user owns or that is open to others, with the chmod or icacls that
-repairs it; it checks no directory above. OB_CONFIG_DIR points ob at another
-directory for all its per-user state (stored context, delegate registrations
-and a sign-in's client IDs), such as for a CI job.
+At a terminal, ob invoke asks for missing values. For oauth2 it offers
+browser sign-in using an HTTPS or loopback HTTP authorization or metadata
+URL, showing the known hosts. If unavailable, ob explains why and asks
+for a token directly. See ob help openapi for sign-in and login choices.
 
-Stored context and --context are never sent to a delegate, which
-acquires its own context (ob help delegation), so context stored for a
-source whose kind ob supports only through a delegate is never used. A
-delegate reached through the built-in kinds, over HTTP, cannot ask for
-context either: those kinds carry none of a delegate's own errors, and an
-API that needs context makes the delegate one ob could not ask. In CI,
-configure the delegate's own context.
+ob offers to store an answer once used, or immediately for --preflight.
+A later challenge can replace that answer. A choice can apply to one
+operation or every operation of the API. A script can use ob context set
+with --operation or --all-operations. Operation choices take precedence.
+If a choice no longer applies, ob asks or stops without substituting one.
+The kind decides when a login choice is needed. OpenAPI can use the only
+usable login when its credentials are available. If rejected, ob
+asks again at a terminal when it can request just those credentials.
+Otherwise it returns the challenge with the commands to supply them.
+
+An answer you decline to store serves this run alone. The same goes for
+values from --context @FILE or --context - on ob invoke, ob source add
+and ob source pull. They replace stored context for that run. ob never
+merges the two. If ob cannot separate a new answer from temporary values,
+it keeps that answer temporary too. It can still offer to store an
+independent answer.
+
+Without a terminal, ob invoke stops for missing context (exit 3). It
+gives the ob context set command, or --context for one call, and the
+ob invoke --preflight command that prints the schema if that would give
+the same challenge. A preflight does not know what the input holds.
+
+ob stores context per absolute path or URL and exact source entry (key,
+kind and data, with absent data distinct from null). A document read from
+standard input has no stored context. Listings and commands include a
+URL's query, so keep secrets out of it. Checks and pulls use the source
+object. ob context list marks stale records and shows how to remove them.
+
+If one stale record matches a source under another path, ob invoke can
+offer to move it, including choices, when first asked for context at a
+terminal. A copy whose original still has that entry gets no such offer.
+This applies to files only.
+
+ob source add --replace keeps the record for unchanged kind and data.
+Otherwise it removes it unless --keep-context or a yes at a terminal
+keeps what can still be used without changing kind or redirecting a
+credential. See ob help adding-sources. ob source pull --apply drops a
+record when it changes the source entry.
+
+ob uses the macOS Keychain or Linux Secret Service where available.
+Otherwise ob uses private files in its per-user config directory. By
+default Windows encrypts each file. The store and files must be yours
+alone (directory mode 0700, file mode 0600 and no access list, or a
+Windows access list for you alone). ob checks no directory above the
+store. OB_CONFIG_DIR selects another directory for all per-user state,
+including delegate registrations and client IDs. There ob stores context
+as plain files. See ob help documents.
+
+Stored context and --context never go to delegates. A delegate acquires
+its own context. A delegate reached over HTTP through the built-in kinds
+cannot ask for it. In CI configure the delegate separately. See ob help
+delegation.
 
 Commands:
   set       Store the context for a source
@@ -377,11 +376,12 @@ context the same way.
 
 STALE is yes when the document or source is gone or the source's kind or
 data changed. It is no when the record still matches, and not checked for a
-URL or a document ob cannot read. A hint gives, for each stale record, the
-ob context remove command that removes it, and -F json gives each record
-stale, true or false (absent when not checked). A record with no members
-shows - for them. A record ob cannot read is named in a warning, with what
-to do about it, and the others are listed.
+URL or a document ob cannot read. A hint shows how to remove a stale
+record or preview its removal. Keep OB_PROFILE and OB_CONFIG_DIR the
+same when following a hint. With -F json, stale is true or false, or
+absent when not checked. A record with no members shows - for them.
+A warning names any record ob cannot read and says what to do about it.
+ob lists the others.
 
 Given a document, or a document and a source, for which nothing is stored,
 ob reads the document: one it cannot read, or a source key it does not
@@ -426,6 +426,7 @@ pub(super) fn cmd_context_remove() -> Command {
     .arg(positional("obi", true, false))
     .arg(positional("source", true, false))
     .arg(text("operation").value_name("name"))
+    .arg(boolean("dry-run"))
 }
 const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 
@@ -437,6 +438,13 @@ object again with ob context set. A stored record is removed whatever the
 document now holds, so a record ob context list marks stale is removed the
 same way. Removing the record also deletes any renewal token kept with it.
 A call that still waits for an answer or for its input no longer uses it.
+
+To clear a document's context, run ob context list <obi> and remove each
+source you choose. Use --dry-run first to see what ob would remove without
+deleting anything. Another call can change the record between commands.
+Keep the same OB_PROFILE and OB_CONFIG_DIR for all three commands.
+Only the selected profile is affected. Removing local context does
+not revoke access at the service.
 
 When nothing is stored, ob reads the document. For a source it has, the
 record is already absent: ob says so and exits 0, so a script that removes
@@ -457,22 +465,25 @@ Arguments:
 Options:
       --operation <name>    Remove only the choices stored for this
                             operation, by key or alias
+      --dry-run             Preview the removal without deleting anything
   -h, --help                Print help (see a summary with '-h')
 
 Examples:
-  # Remove what is stored for one source
+  # List the sources, preview one removal, then remove that source's context
+  ob context list tasks.obi.json
+  ob context remove tasks.obi.json httpApi --dry-run
   ob context remove tasks.obi.json httpApi
 
   # Remove the choices stored for one operation
   ob context remove tasks.obi.json httpApi --operation listTasks
 
 Exit status:
-  0    removed, or already absent
+  0    removed, previewed, or already absent
   1    nothing is stored, and no OBI is published at the origin given as
        <obi>
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
        has no source <source>, or --operation names no operation bound to
-       <source>
+       <source>, or ob cannot preview the record
   3    refused: nothing is stored, and <obi> declares a version outside
        the 0.2 line, or --operation names several operations (OBI-05)
   See 'ob help exit-codes'."####;

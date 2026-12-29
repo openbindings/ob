@@ -148,15 +148,14 @@ fn a_second_rejection_masks_the_first_attempts_credential() {
             &[(ask, next), ("[Y/n] ", "n"), (ask, ""), (ask, "")],
             3,
         );
-        result.says(&["content: rejected <masked> and <masked>"]);
+        assert!(!result.err.contains("content: rejected"));
+        assert!(!result.err.contains("rejected <masked>"));
         // The other login's credential is held, and neither asked for nor sent.
         assert!(!result.err.contains("bear (not echoed)"), "{}", result.err);
         if !options.is_empty() {
             let report: Value = serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
-            assert_eq!(
-                report["diagnostic"]["content"],
-                "rejected <masked> and <masked>"
-            );
+            assert!(report["diagnostic"].get("content").is_none());
+            assert_eq!(report["diagnostic"]["status"], 401);
             let frame: Value = serde_json::from_str(result.out.lines().last().unwrap()).unwrap();
             assert_eq!(frame["error"]["code"], "CONTEXT_REQUIRED");
         }
@@ -223,12 +222,12 @@ fn a_rejected_operation_choice_does_not_switch_credentials() {
         result.says(&[
             "CONTEXT_REQUIRED",
             "rejected the credentials for api_key",
-            "content: rejected <masked>",
             &format!("ob context set {DOC} kiln - replaces the stored object"),
             &format!(
                 "ob context set {DOC} kiln --operation getPetById - replaces the stored choice"
             ),
         ]);
+        assert!(!result.err.contains("content: rejected"));
         assert!(
             !result
                 .err
@@ -1348,10 +1347,9 @@ fn a_credential_of_one_letter_leaves_the_words_whole() {
     ]);
     assert!(!failed.err.contains("queue"), "{}", failed.err);
     let rejected = answered(401);
-    rejected.says(&[
-        " rejected the credentials for p<masked>t, answering 401",
-        "content: a q<masked>",
-    ]);
+    rejected.says(&[" rejected the credentials for p<masked>t, answering 401"]);
+    assert!(!rejected.err.contains("content:"));
+    assert!(!rejected.err.contains("queue"));
     // A refusal before any request, in the adapter's words. It gives where the
     // parameter goes as a value, so only that word is not whole.
     let refused = call(&j, "read", &[], 3);
@@ -2266,10 +2264,9 @@ fn www_authenticate_keeps_public_scheme_names_and_masks_credentials() {
         let report = call(&j, operation, &["--context", "@ctx", "-Fjson"], 3);
         let error: serde_json::Value =
             serde_json::from_str(report.err.lines().last().unwrap()).unwrap();
-        assert_eq!(
-            error["diagnostic"]["wwwAuthenticate"],
-            json!([format!(r#"{scheme} realm="<masked>""#)])
-        );
+        assert_eq!(error["code"], "CONTEXT_REQUIRED");
+        assert!(error["diagnostic"].get("wwwAuthenticate").is_none());
+        assert!(!report.err.contains("realm="));
     }
     j.finish();
 }
@@ -4113,5 +4110,31 @@ fn a_key_in_the_place_of_a_login_name_is_never_shown() {
     let listed = j.run(&["context", "list", DOC], 0);
     assert!(listed.out.contains(r#"security ["one"]"#), "{}", listed.out);
     assert!(!host.has_received());
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a terminal to distinguish the supplied file from a later answer"]
+fn a_later_credential_answer_is_not_attributed_to_the_initial_file() {
+    let mut j = Journey::new("the refused value came from the answer", 1);
+    j.protect(&[TOKEN]);
+    add_bearer_read(&j);
+    j.file("initial.json", "{}");
+    let invalid = format!("{TOKEN} ");
+    let refusal = j.terminal(
+        &["invoke", DOC, "read", "--context", "@initial.json"],
+        &[("not echoed):", &invalid), ("once used? [Y/n] ", "n")],
+        3,
+    );
+    refusal.says(&[
+        "credential-unsendable",
+        "supply context member /credentials/",
+    ]);
+    for channel in [&refusal.out, &refusal.err] {
+        assert!(!channel.contains("in the file supplied with --context"));
+    }
+    assert_eq!(std::fs::read(j.path("initial.json")).unwrap(), b"{}");
+    let stored = j.run(&["context", "list", DOC, "kiln", "-Fjson"], 0).json();
+    assert_eq!(stored["contexts"], json!([]));
     j.finish();
 }

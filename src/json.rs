@@ -439,13 +439,17 @@ pub(crate) fn write(out: &mut impl Write, report: &Json) -> io::Result<()> {
 
 /// Stream the entry array of a list report. Render one entry at a time:
 /// many bindings can refer to a single source with a long kind string.
-pub(crate) fn write_list(
+pub(crate) fn write_context_list(
     out: &mut impl Write,
-    name: &str,
+    profile: &str,
     entries: impl Iterator<Item = Json>,
     warnings: &Warnings,
 ) -> io::Result<()> {
-    write!(out, "{{\n  \"formatVersion\": 1,\n  {}: [", quoted(name))?;
+    write!(
+        out,
+        "{{\n  \"formatVersion\": 1,\n  \"profile\": {},\n  \"contexts\": [",
+        quoted(profile)
+    )?;
     let mut first = true;
     let mut buffer = String::new();
     for entry in entries {

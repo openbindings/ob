@@ -59,6 +59,8 @@ export EXAMPLES="$PWD/examples/cli"
 
 `EXAMPLES` names the folder with the practice files. `OB_CONFIG_DIR` keeps
 anything `ob` stores inside the practice folder, away from your own settings.
+Use the same terminal for the walkthrough. These examples use the default
+profile. Leave `OB_PROFILE` unset or set it to `default` in this terminal.
 
 ```sh
 mkdir -p "$HOME/ob-practice"
@@ -360,10 +362,13 @@ DOCUMENT         SOURCE   STALE   MEMBERS
 tasks.obi.json   api      no      credentials (http://127.0.0.1:4010 (bearerAuth)), security ["bearerAuth"]
 ```
 
-The list shows the name of the credential and never the token. Because `OB_CONFIG_DIR` is set, the token is in a file
-under `config` that only you can read. Without `OB_CONFIG_DIR`, `ob` uses your
-system's credential store where there is one, and on Windows a file that Windows
-encrypts for your account. Remove it when you are done:
+The list shows the name of the credential and never the token. Because
+`OB_CONFIG_DIR` is set, `ob` stores context in plain files under `config`.
+Programs running as you can read those files and select any of your profiles.
+Without `OB_CONFIG_DIR`, `ob` uses your system's credential store where
+available, and on Windows a file that Windows encrypts for your account.
+Remove the local record when you are done. Keep the same `OB_PROFILE` and
+`OB_CONFIG_DIR` settings for the listing and the removal.
 
 ```console
 $ ob context remove tasks.obi.json api
@@ -425,9 +430,10 @@ moved, its operation cannot be called until the binding has the new path.
 `--apply` changes it if the operation kept its `operationId`. Otherwise, change
 it yourself in the binding's `data`. `ob source pull tasks.obi.json --check`
 exits 1 while anything is left to update, and `ob help pulling-sources`
-describes the rest. Replacing a changed source also removes the credentials
-stored for it, and `ob` says so. Add `--keep-context` to keep those that the new
-description uses as before.
+describes the rest. Replacing a changed source also removes its stored
+credentials in the selected profile, and `ob` says so. Add `--keep-context`
+to keep those that the new description uses as before. Other profiles can
+still have stale records for this source.
 
 ## Give a document its own commands
 
@@ -509,6 +515,10 @@ removed shortcut tasks; /home/sam/ob-practice/tasks.obi.json and what is stored 
 ```
 
 ### Register it
+
+Profiles share the list of registrations. Use the default profile to
+change a registration, manage its context or call it, including through
+a command you give it.
 
 `ob` can also keep a document under a name, as a registered interface, and give
 it commands without the file's name. This is a preview. It is still the document

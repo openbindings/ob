@@ -313,8 +313,7 @@ impl Unreadable {
         Error::usage(message).hint(removes)
     }
     /// That ob cannot read the context stored for `source` in `document`,
-    /// the store's key for it, and the command that repairs the record, or
-    /// else removes it.
+    /// the store's key for it, and how to repair or remove the record.
     fn said(&self, document: &str, source: &str) -> (String, String) {
         let typed = context::as_typed(document);
         let message = format!(
@@ -327,6 +326,11 @@ impl Unreadable {
             repair.clone()
         } else if self.directory() {
             self.removed_by_hand()
+        } else if let Ok(Some(name)) = explicit_profile() {
+            // A preview may itself fail to read this record.
+            format!(
+                "check that OB_PROFILE is still set to {name} before removing it. See ob context remove --help"
+            )
         } else {
             format!(
                 "ob context remove {} {} removes it",
@@ -637,6 +641,7 @@ pub(super) fn document_name(name: &str) -> Result<String> {
         return fetch::document_key(name);
     }
     if interfaces::is_interface(name) {
+        require_default_profile()?;
         return Ok(interfaces::key(name)?);
     }
     let mut path = PathBuf::new();
@@ -914,7 +919,45 @@ fn record_id(document: &str, source: &str) -> String {
     hash.update(source.as_bytes());
     format!("{:x}", hash.finalize())
 }
+/// A choice of context for this process. All workers and in-process calls
+/// see the same choice. No mutable "current" file for another run to change.
+pub(crate) fn explicit_profile() -> Result<Option<&'static str>> {
+    use std::sync::OnceLock;
+    static SELECTED: OnceLock<std::result::Result<Option<String>, &'static str>> = OnceLock::new();
+    SELECTED.get_or_init(|| {
+        let Some(name) = std::env::var_os("OB_PROFILE") else {
+            return Ok(None);
+        };
+        let valid = name.to_str().filter(|s| {
+            s.len() <= 32
+                && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        match valid {
+            Some(name) => Ok(Some(name.to_owned())),
+            None => Err("invalid OB_PROFILE. Use 1 to 32 lowercase ASCII letters, digits or hyphens, starting with a letter"),
+        }
+    }).as_ref().map(|name| name.as_deref()).map_err(|why| Error::usage(*why))
+}
+
+/// Only hints need to distinguish an explicit default from no selector.
+/// Both use the original store and registration rules.
+pub(super) fn profile() -> Result<Option<&'static str>> {
+    Ok(explicit_profile()?.filter(|name| *name != "default"))
+}
+
+/// A registered interface owns all its context. Its update and removal
+/// operate on a single store, so never split it between profiles.
+pub(crate) fn require_default_profile() -> std::result::Result<(), Problem> {
+    if profile().map_err(super::told)?.is_some() {
+        return Err(Problem::new(Status::Trouble, "", "registered interfaces require the default context profile".into())
+            .hint("use a file or URL with this profile, or select OB_PROFILE=default for the registration".into()));
+    }
+    Ok(())
+}
+
 pub(crate) struct Store {
+    profile: Option<&'static str>,
     dir: PathBuf,
     forced_files: bool,
 }
@@ -924,11 +967,31 @@ impl Store {
         let (root, forced_files) = crate::install::state_dir().map_err(|cause| {
             Error::usage(cause).hint("set OB_CONFIG_DIR to a private directory")
         })?;
+        let profile = profile()?;
+        let dir = match profile {
+            Some(name) => root.join(format!("contexts-{name}")),
+            None => root.join("contexts"),
+        };
         Ok(Self {
-            dir: root.join("contexts"),
+            dir,
             forced_files,
+            profile,
         })
     }
+
+    // The marker has a private directory. Keychain and Secret Service
+    // entries share a system namespace, so distinguish those separately.
+    fn native_id(&self, id: &str) -> String {
+        match self.profile {
+            Some(name) => format!("profile-{name}-{id}"),
+            None => id.to_owned(),
+        }
+    }
+
+    pub(super) fn named_profile(&self) -> Option<&str> {
+        self.profile
+    }
+
     fn lock(&self, create: bool) -> Result<Option<File>> {
         let file = self.lock_file(create)?;
         if let Some(file) = &file {
@@ -1047,6 +1110,10 @@ impl Store {
             Backend::Files => text::visible(&self.dir.to_string_lossy()).into_owned(),
             #[cfg(any(test, not(windows)))]
             _ => "the OS keychain".to_owned(),
+        };
+        let name = match self.profile {
+            Some(profile) => format!("{name} (profile {profile})"),
+            None => name,
         };
         Ok((name, backend.record_limit()))
     }
@@ -1195,7 +1262,7 @@ impl Store {
         native: Native,
     ) -> Read<Option<Vec<u8>>> {
         if !backend.in_its_file() {
-            return Ok(native(backend, id)?);
+            return Ok(native(backend, &self.native_id(id))?);
         }
         let opened = backend.opened(file);
         (opened.map(Some)).map_err(|status| self.place(id, backend).shut(status))
@@ -1630,7 +1697,7 @@ impl Store {
     /// choices stored for its operations are kept: they are no member of
     /// the object, and ob context remove removes them.
     pub fn set(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
-        let _lock = self.lock(!dry_run)?;
+        let _lock = self.lock_for_set(key, dry_run)?;
         let (stored, write) =
             self.prepare_store(key, value, None, None, &AcquiredRenewals::new(), dry_run)?;
         if let Some(write) = write {
@@ -1646,7 +1713,7 @@ impl Store {
         if self.backend_locked(key)?.record_limit().is_none() {
             return Ok(());
         }
-        (self.prepare_record(key, value, Some(choices), |_| {})?)
+        (self.record_to_write(key, value, Some(choices), |_| {})?)
             .map_or(Ok(()), |it| it.check(it.backend.record_limit()))
     }
     /// Where an answer would go and what of it, looked at before a person is asked
@@ -1713,8 +1780,10 @@ impl Store {
         value: &Context,
         dry_run: bool,
     ) -> Result<Stored> {
-        let _lock = self.lock(!dry_run)?;
-        self.in_place(&key.document, &key.source)?;
+        let _lock = self.lock_for_set(key, dry_run)?;
+        if !dry_run {
+            self.in_place(&key.document, &key.source)?;
+        }
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -1766,7 +1835,7 @@ impl Store {
     /// context as an answer at a terminal adds them ([Store::merge]), so
     /// credentials and the operations' own choices stay.
     pub fn set_choice_for_all(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
-        let _lock = self.lock(!dry_run)?;
+        let _lock = self.lock_for_set(key, dry_run)?;
         let none = AcquiredRenewals::new();
         let (stored, write) = self.prepare_store(key, value, Some(&[]), None, &none, dry_run)?;
         if let Some(write) = write {
@@ -1847,7 +1916,9 @@ impl Store {
         dry_run: bool,
     ) -> Result<(Stored, Option<RecordWrite>)> {
         let merge = open.is_some();
-        self.in_place(&key.document, &key.source)?;
+        if !dry_run {
+            self.in_place(&key.document, &key.source)?;
+        }
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -1979,6 +2050,18 @@ impl Store {
         update: impl FnOnce(&mut Record),
     ) -> Result<Option<RecordWrite>> {
         self.in_place(&key.document, &key.source)?;
+        self.record_to_write(key, value, choices, update)
+    }
+
+    // A dry run must be able to check the encoded size without finishing
+    // an update, even if the store appeared after the initial lock check.
+    fn record_to_write(
+        &self,
+        key: &Key,
+        value: &Context,
+        choices: Option<&Choices>,
+        update: impl FnOnce(&mut Record),
+    ) -> Result<Option<RecordWrite>> {
         let id = record_id(&key.document, &key.source);
         // A record ob cannot read is replaced, in the store it names, if any.
         let existing = match self.record_file(&id, Backend::read) {
@@ -2070,7 +2153,7 @@ impl Store {
                 if !has_marker {
                     self.persist(&id, marker)?;
                 }
-                if let Err(e) = backend.write(&id, &bytes) {
+                if let Err(e) = backend.write(&self.native_id(&id), &bytes) {
                     if !has_marker {
                         let _ = fs::remove_file(self.dir.join(&id));
                     }
@@ -2427,6 +2510,7 @@ impl Store {
         Self {
             dir: self.dir.join("covered"),
             forced_files: self.forced_files,
+            profile: self.profile,
         }
     }
     /// What the sign-in stored for `key` was given for, as far as ob noted it. A
@@ -2492,6 +2576,7 @@ impl Store {
         Self {
             dir: self.dir.join("next"),
             forced_files: self.forced_files,
+            profile: self.profile,
         }
     }
     fn write_for(&self, version: &str, write: RecordWrite) -> Result<()> {
@@ -2690,6 +2775,85 @@ impl Store {
         }
         Ok(())
     }
+    /// A preview cannot finish a registration update. After unregistering,
+    /// there is no current version for waiting to find, but leave's removal
+    /// note still applies. Check both markers without reading their values.
+    fn pending_for_preview(&self, document: &str, source: &str) -> Result<bool> {
+        if !interfaces::is_interface(document) {
+            return Ok(false);
+        }
+        let dir = self.next().dir;
+        let metadata = match fs::symlink_metadata(&dir) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(failed(&dir, READ)(e)),
+        };
+        check_private(&metadata, Part::Named(&dir), &dir, true)?;
+        let pending = |version: &str| {
+            let marker = dir.join(record_id(&bound(document, version), source));
+            match fs::symlink_metadata(&marker) {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(failed(&marker, READ)(e)),
+            }
+        };
+        if pending(interfaces::REMOVED)? {
+            return Ok(true);
+        }
+        match interfaces::version(document) {
+            Some(version) => pending(&version),
+            None => Ok(false),
+        }
+    }
+    // Ordinary reads can finish an interrupted registration update or
+    // remove another pending record. Neither is part of a preview.
+    fn lock_for_set(&self, key: &Key, dry_run: bool) -> Result<Option<File>> {
+        if dry_run {
+            self.preview_lock(&key.document, &key.source)
+        } else {
+            self.lock(true)
+        }
+    }
+
+    fn preview_lock(&self, document: &str, source: &str) -> Result<Option<File>> {
+        let Some(lock) = self.lock_file(false)? else {
+            return Ok(None);
+        };
+        self.wait_for_lock(&lock, READ)?;
+        if self.pending_for_preview(document, source)? {
+            return Err(
+                Error::usage("cannot preview a change while a context update is pending")
+                    .hint("check the record with ob context list and try again"),
+            );
+        }
+        Ok(Some(lock))
+    }
+
+    /// Inspect only the named record. The ordinary lock and read_for finish
+    /// interrupted updates, which can delete files even on a read.
+    pub(super) fn preview_removal(
+        &self,
+        doc: &str,
+        source: &str,
+        operation: Option<&str>,
+    ) -> Result<bool> {
+        let document = document_name(doc)?;
+        let Some(_lock) = self.preview_lock(&document, source)? else {
+            return Ok(false);
+        };
+        let named = |unread: Unread| unread.stored_for(&document, source);
+        let Some((record, at)) = self.read(&record_id(&document, source)).map_err(named)? else {
+            return Ok(false);
+        };
+        if let Some(operation) = operation {
+            let choices = record.choices(&at).map_err(named)?;
+            if !choices.contains_key(operation) {
+                return Ok(false);
+            }
+            record.context(&at).map_err(named)?;
+        }
+        Ok(true)
+    }
     pub fn remove(&self, doc: &str, source: &str) -> Result<bool> {
         let document = document_name(doc)?;
         let Some(_lock) = self.lock(false)? else {
@@ -2717,14 +2881,14 @@ impl Store {
         let (backend, present) = match found {
             Ok(None) => return Ok(false),
             Ok(Some(backend)) if backend.in_its_file() => (backend, true),
-            Ok(Some(backend)) => (backend, backend.read(id)?.is_some()),
+            Ok(Some(backend)) => (backend, backend.read(&self.native_id(id))?.is_some()),
             // What ob cannot read may mark a record in the system's store,
             // which removing one that is absent leaves as it is.
             Err(Unread::Record(record)) if !record.directory() => (self.default_backend(), true),
             Err(unread) => return Err(unread.stored_for(document, source)),
         };
         if present {
-            backend.remove(id)?;
+            backend.remove(&self.native_id(id))?;
         }
         #[cfg(test)]
         crate::loopback::writes();
@@ -3039,6 +3203,7 @@ mod records {
     fn store(root: &Path) -> Store {
         Store {
             dir: root.join("contexts"),
+            profile: None,
             forced_files: true,
         }
     }
@@ -3047,6 +3212,117 @@ mod records {
     }
     fn context(text: &str) -> Context {
         Context::try_from(value(text)).unwrap()
+    }
+
+    #[test]
+    fn removal_preview_waits_for_an_interrupted_unregister() {
+        preview_during_update(true);
+    }
+
+    #[test]
+    fn removal_preview_waits_for_the_registered_version() {
+        preview_during_update(false);
+    }
+
+    fn preview_during_update(unregister: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let store = store(&config);
+        // Give each command its own process so registration lookup also
+        // uses the private fixture directory.
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service_cases::service_driver",
+                    "--nocapture",
+                    "--quiet",
+                ])
+                .current_dir(root.path())
+                .env("OB_CONFIG_DIR", &config)
+                .env(
+                    "OB_SERVICE_FIXTURE_ARGS",
+                    serde_json::to_string(args).unwrap(),
+                )
+                .output()
+                .unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stderr).unwrap(),
+            )
+        };
+        let api = r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"fixture.echo"},"other":{"kind":"fixture.echo"}}}"#;
+        fs::write(root.path().join("api"), api).unwrap();
+        let registered = run(&["runtime", "register", "sample", "api"]);
+        assert_eq!(registered.0, Some(0), "{registered:?}");
+        let registration = config.join("interfaces/sample.obi");
+        let bytes = fs::read_to_string(&registration).unwrap();
+        let facts: serde_json::Value = serde_json::from_str(bytes.lines().next().unwrap()).unwrap();
+        let doc = format!("interface:id:{}", facts["id"].as_str().unwrap());
+        let key = |source| Key::new(&doc, source, "fixture.echo", None).ok().unwrap();
+        let old = context(r#"{"region":"old-marker"}"#);
+        for source in ["s", "other"] {
+            store.set(&key(source), &old, false).ok().unwrap();
+        }
+        let version = if unregister {
+            interfaces::REMOVED
+        } else {
+            facts["digest"].as_str().unwrap()
+        };
+        let next = store.next();
+        next.write_for(version, RecordWrite::nothing(&key("s")))
+            .ok()
+            .unwrap();
+        if unregister {
+            // Store::leave stopped just after saving the removal.
+            fs::remove_file(&registration).unwrap();
+        }
+        let original = store.dir.join(record_id(&doc, "s"));
+        let other = store.dir.join(record_id(&doc, "other"));
+        let marker = next.dir.join(record_id(&bound(&doc, version), "s"));
+        let snapshot = || [&original, &other, &marker].map(|path| fs::read(path).unwrap());
+        let before = snapshot();
+        // A preview for another document must not finish this update.
+        fs::write(root.path().join("answer"), r#"{"note":"unrelated"}"#).unwrap();
+        let set = run(&["context", "set", "api", "s", "--dry-run", "@answer"]);
+        assert_eq!(set.0, Some(0), "{set:?}");
+        assert!(
+            original.exists() && marker.exists(),
+            "preview completed a pending update"
+        );
+        assert!(set.1.contains("context profile default"), "{set:?}");
+        assert_eq!(snapshot(), before);
+        if !unregister {
+            let pending_set = run(&["context", "set", &doc, "s", "--dry-run", "@answer"]);
+            assert_eq!(pending_set.0, Some(2), "{pending_set:?}");
+            assert!(pending_set.1.contains("a context update is pending"));
+            assert_eq!(snapshot(), before);
+        }
+        let preview = |source| run(&["context", "remove", &doc, source, "--dry-run"]);
+        let pending = preview("s");
+        assert_eq!(snapshot(), before);
+        let clear = preview("other");
+        assert_eq!(clear.0, Some(0), "{clear:?}");
+        assert!(clear.1.contains("would remove the context stored for"));
+        assert_eq!(snapshot(), before);
+        assert_eq!(registration.exists(), !unregister);
+        // Ordinary removal completes the pending deletion before lookup.
+        let actual = run(&["context", "remove", &doc, "s"]);
+        assert!(!original.exists() && !marker.exists(), "{actual:?}");
+        assert_eq!(fs::read(&other).unwrap(), before[1]);
+        if unregister {
+            assert_eq!(actual.0, Some(2), "{actual:?}");
+            assert!(
+                actual.1.contains("no interface is registered"),
+                "{actual:?}"
+            );
+        } else {
+            assert_eq!(actual.0, Some(0), "{actual:?}");
+            assert!(actual.1.contains("already absent"), "{actual:?}");
+        }
+        assert_eq!(pending.0, Some(2), "{pending:?}");
+        assert!(pending.1.contains("a context update is pending"));
+        assert!(!pending.1.contains("old-marker"));
     }
 
     #[test]
@@ -3663,6 +3939,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = Store {
             dir: root.path().join("contexts"),
+            profile: None,
             forced_files: true,
         };
         let key = Key::new("/a.obi.json", "s", "k", None).ok().unwrap();
@@ -3672,6 +3949,7 @@ mod tests {
         drop(store.lock(true).ok().unwrap());
         let native = Store {
             dir: store.dir.clone(),
+            profile: None,
             forced_files: false,
         };
         let id = record_id(&key.document, &key.source);

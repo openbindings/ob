@@ -5,6 +5,11 @@
   "required": ["formatVersion", "contexts", "warnings"],
   "properties": {
     "formatVersion": { "const": 1 },
+    "profile": {
+      "description": "The local profile whose contexts are listed, including default when no profile was selected.",
+      "type": "string",
+      "minLength": 1
+    },
     "contexts": {
       "type": "array",
       "items": {

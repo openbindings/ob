@@ -155,7 +155,22 @@ pub(crate) fn dispatch(
         .ok()
         .flatten()
         .is_some_and(|f| f == "json");
+    // Keep registration changes and their context in the same store,
+    // including changes requested through the runtime's own interface.
+    let changes_registration = match id {
+        RuntimeRegister | RuntimeExpose | RuntimeUnexpose | RuntimeRestore | RuntimeUpdate
+        | RuntimeRemove => true,
+        RuntimeCall => !args
+            .get_one::<String>("operation")
+            .is_some_and(|op| interfaces::runtime::only_reads(op)),
+        _ => false,
+    };
     let result = match id {
+        _ if changes_registration
+            && let Err(problem) = crate::service::store::require_default_profile() =>
+        {
+            Err(Unanswered::Problem(problem))
+        }
         RuntimeList => interfaces::commands::list(json),
         RuntimeShow => interfaces::commands::show(args, json),
         RuntimeRemove => interfaces::commands::remove(args),

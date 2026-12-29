@@ -100,6 +100,72 @@ fn the_credential_repair_uses_the_printed_context_pointer() {
 }
 
 #[test]
+#[ignore = "requires loopback to distinguish the file from a working stored credential"]
+fn a_wrong_credential_in_an_explicit_file_is_repaired_in_that_file() {
+    let mut j = Journey::new(
+        "correct a supplied file without replacing the stored login",
+        1,
+    );
+    let saved = "stored-fixture-key";
+    let given = "file-fixture-key";
+    j.protect(&[saved, given]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.2", &host.url, json!({"/read":{"get":empty("read")}}));
+    let scheme = "Key/~";
+    spec["components"] =
+        json!({"securitySchemes":{(scheme):{"type":"apiKey","in":"header","name":"X-Key"}}});
+    spec["security"] = json!([{(scheme):[]}]);
+    add(&j, &spec);
+    let context = |value: Value| json!({"credentials":{(&host.url):{(scheme):value}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context(json!(saved)).to_string()),
+        0,
+    );
+    let mut file = context(json!({"value":given}));
+    let pointer = format!("/credentials/{}/Key~1~0", host.url.replace('/', "~1"));
+    j.file("first.json", file.to_string());
+    let hint = format!("correct {pointer} in the file supplied with --context");
+    let before = call(&j, "read", &["--preflight", "--context", "@first.json"], 3);
+    before.says(&["credential-form-invalid", &hint]);
+    assert!(!before.err.contains("ob context set"));
+
+    std::fs::rename(j.path("first.json"), j.path("moved.json")).unwrap();
+    let args = ["--context", "@moved.json", "-Fjson"];
+    let refused = call(&j, "read", &args, 3);
+    let error = diagnostic(&refused);
+    assert_eq!(error["hints"], json!([hint]));
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    let remedy = &error["diagnostic"]["remedy"];
+    assert_eq!(remedy, &json!({"kind":"context","target":pointer}));
+
+    // The same object on standard input gives no file to edit.
+    let piped = j.input(
+        &["invoke", DOC, "read", "--context", "-", "--no-input"],
+        Some(&file.to_string()),
+        3,
+    );
+    piped.says(&[&format!(
+        "correct {pointer} in the context supplied with --context -"
+    )]);
+    assert!(!piped.err.contains("in the file supplied"));
+    assert!(!piped.err.contains("ob context set"));
+
+    *file
+        .pointer_mut(remedy["target"].as_str().unwrap())
+        .unwrap() = json!(given);
+    j.file("moved.json", file.to_string());
+    for (options, key) in [(&args[..], given), (&[][..], saved)] {
+        host.expect(
+            Wire::new("GET", "/read", "*/*").field("x-key", key),
+            Reply::new(204, ""),
+        );
+        call(&j, "read", options, 0);
+    }
+    j.finish();
+}
+
+#[test]
 #[ignore = "requires loopback to send the string after applying the proposed input"]
 fn the_printed_text_input_proposal_accepts_a_string_after_apply() {
     let j = Journey::new("apply the proposed string input and send it", 1);
@@ -606,7 +672,9 @@ fn a_login_named_by_a_uri_is_exact_only_for_a_program() {
     j.file("ctx.json", context.to_string());
     let given = call(&j, "read", &["--context", "@ctx.json"], 3);
     given.says(&[
-        &format!("hint: supply context member {shown} with --context @FILE, or store it with ob context set. The login's name is a URI"),
+        &format!(
+            "hint: correct {shown} in the file supplied with --context. The login's name is a URI"
+        ),
         "remedy.target with -F json",
     ]);
     hides_the_uri(&given);
@@ -624,6 +692,17 @@ fn a_login_named_by_a_uri_is_exact_only_for_a_program() {
     hides_the_uri(&stored);
 
     let error = diagnostic(&call(&j, "read", &["-Fjson"], 3));
+    // The same wrong value is now also stored. This call still takes the file.
+    let explicit = call(&j, "read", &["--context", "@ctx.json", "-Fjson"], 3);
+    explicit.says(&[&format!(
+        "hint: correct {shown} in the file supplied with --context"
+    )]);
+    let supplied = diagnostic(&explicit);
+    assert!(!supplied["hints"].to_string().contains("hidden-"));
+    assert_eq!(
+        supplied["diagnostic"]["remedy"],
+        error["diagnostic"]["remedy"]
+    );
     let pointer = error["diagnostic"]["remedy"]["target"].as_str().unwrap();
     *context.pointer_mut(pointer).unwrap() = json!("corrected-fixture-credential");
     j.file("ctx.json", context.to_string());
@@ -1925,4 +2004,431 @@ fn redirect_reports_mask_case_folded_credentials_in_each_echoing_host() {
         }
     }
     j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback to check the corrected header and the unaffected stored value"]
+fn an_omitted_header_is_repaired_where_the_call_got_its_value() {
+    let mut j = Journey::new("the mapped input cannot correct this header", 1);
+    let saved = "saved-header-fixture";
+    let supplied = "supplied-header-fixture";
+    j.protect(&[saved, supplied]);
+    let host = &j.servers[0];
+    let mut op = empty("read");
+    op["parameters"] = json!([
+        {"name":"Token","in":"header","schema":{"type":"string"}},
+        {"name":"page","in":"query","schema":{"type":"string"}}
+    ]);
+    let mut spec = api("3.1.2", &host.url, json!({"/read":{"get":op}}));
+    let scheme = "Key/~";
+    spec["components"] =
+        json!({"securitySchemes":{(scheme):{"type":"apiKey","in":"header","name":"Token"}}});
+    spec["security"] = json!([{(scheme):[]}]);
+    let doc = json!({
+        "openbindings":"0.2.0","operations":{"read":{}},
+        "sources":{"kiln":{"kind":"local.openapi-3.1.r3","data":{"document":spec}}},
+        "bindings":{"read.kiln":{"source":"kiln","operation":"read","data":{
+            "method":"get","path":"/read","input":{"query":{"page":"optional"}}
+        }}}
+    });
+    j.file(DOC, doc.to_string());
+    let context = |key: &str| json!({"credentials":{(&host.url):{(scheme):key}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context(saved).to_string()),
+        0,
+    );
+    let mut file = context(&format!("{supplied}é"));
+    j.file("given.json", file.to_string());
+    let pointer = format!("/credentials/{}/Key~1~0", host.url.replace('/', "~1"));
+    let opts = ["--context", "@given.json", "-Fjson"];
+    let from_file = call(&j, "read", &opts, 3);
+    let piped = j.input(
+        &[
+            "invoke",
+            DOC,
+            "read",
+            "--no-input",
+            "--context",
+            "-",
+            "-Fjson",
+        ],
+        Some(&file.to_string()),
+        3,
+    );
+    for (report, where_from) in [
+        (from_file, "in the file supplied with --context"),
+        (piped, "in the context supplied with --context -"),
+    ] {
+        let err = diagnostic(&report);
+        assert_eq!(
+            err["diagnostic"]["reason"],
+            "openbindings.openapi.parameter-value-unsendable"
+        );
+        assert_eq!(
+            err["diagnostic"]["remedy"],
+            json!({"kind":"context","target":pointer})
+        );
+        assert!(err["diagnostic"].get("remedyTargetShortened").is_none());
+        assert_eq!(err["mayHaveTakenEffect"], false);
+        assert_eq!(
+            err["hints"],
+            json!([format!("correct {pointer} {where_from}")])
+        );
+        assert!(!report.err.contains("ob context set"));
+    }
+    *file.pointer_mut(&pointer).unwrap() = json!(supplied);
+    j.file("given.json", file.to_string());
+    for (args, key) in [(&opts[..], supplied), (&[][..], saved)] {
+        host.expect(
+            Wire::new("GET", "/read", "*/*").field("token", key),
+            Reply::new(204, ""),
+        );
+        call(&j, "read", args, 0);
+    }
+    j.finish();
+}
+
+/// A direct shared header has to stay private even when its text occurs
+/// in the description of how to fix an unrelated field.
+fn masked_fields(j: &Journey, query: bool) {
+    let url = &j.servers[0].url;
+    let mut op = empty("read");
+    let form = "application/x-www-form-urlencoded";
+    let other = if query {
+        json!({"in":"querystring","name":"filter","content":{(form):{
+            "schema":{"type":"object","properties":{"from":{"type":"object","properties":{"a":{"type":"string"}}}}},
+            "encoding":{"from":{"contentType":form}}
+        }}})
+    } else {
+        json!({"in":"header","name":"Other","schema":{"type":"string"}})
+    };
+    op["parameters"] = json!([{"name":"Token","in":"header","schema":{"type":"string"}},other]);
+    let mut api = api("3.2.1", url, json!({"/read":{"get":op}}));
+    let scheme = if query {
+        json!({"type":"apiKey","in":"query","name":"from"})
+    } else {
+        json!({"type":"apiKey","in":"header","name":"Other"})
+    };
+    api["components"] = json!({"securitySchemes":{"First":{"type":"apiKey","in":"header","name":"Token"},"Second":scheme}});
+    api["security"] = json!([{"First":[],"Second":[]}]);
+    j.file(DOC,json!({"openbindings":"0.2.0","operations":{"read":{}},
+        "sources":{"kiln":{"kind":"local.openapi-3.2.r4","data":{"document":api}}},
+        "bindings":{"read.kiln":{"source":"kiln","operation":"read","data":{"method":"get","path":"/read"}}}
+    }).to_string());
+}
+
+#[test]
+#[ignore = "requires an isolated loopback origin"]
+fn a_masked_context_root_has_a_readable_file_hint() {
+    let mut j = Journey::new("a masked credential pointer", 1);
+    j.protect(&["second-marker"]);
+    masked_fields(&j, false);
+    let url = &j.servers[0].url;
+    j.file(
+        "file.json",
+        json!({"credentials":{(url):{"Second":"second-markeré"}}}).to_string(),
+    );
+    let report = call(
+        &j,
+        "read",
+        &[
+            "--context",
+            "@file.json",
+            "--input",
+            r#"{"header":{"Token":"credentials"}}"#,
+            "-Fjson",
+        ],
+        3,
+    );
+    let err = diagnostic(&report);
+    assert_eq!(
+        err["diagnostic"]["reason"],
+        "openbindings.openapi.parameter-value-unsendable"
+    );
+    assert_eq!(
+        err["diagnostic"]["remedy"],
+        json!({"kind":"context","target":""})
+    );
+    assert_eq!(
+        err["hints"],
+        json!(["correct the context object in the file supplied with --context"])
+    );
+    assert_eq!(err["diagnostic"]["remedyTargetShortened"], true);
+    assert_eq!(err["mayHaveTakenEffect"], false);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires an isolated loopback origin and synthetic store"]
+fn a_masked_rule_never_suggests_replacing_a_stored_key() {
+    let mut j = Journey::new("an unrelated field cannot change the type a query needs", 1);
+    j.protect(&["second-marker"]);
+    masked_fields(&j, true);
+    let url = &j.servers[0].url;
+    let context = json!({"credentials":{(url):{"Second":"second-marker"}}});
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&context.to_string()),
+        0,
+    );
+    for token in ["ordinary", "OA32", "OA32-030"] {
+        let input = json!({"header":{"Token":token},"querystring":{"filter":{}}});
+        let report = call(&j, "read", &["--input", &input.to_string(), "-Fjson"], 3);
+        let err = diagnostic(&report);
+        assert_eq!(
+            err["diagnostic"]["reason"],
+            "openbindings.openapi.credential-unsendable"
+        );
+        assert_eq!(err["mayHaveTakenEffect"], false);
+        assert_eq!(
+            err["diagnostic"]["remedy"],
+            json!({"kind":"ruledLimit","target":"OA32-030"}),
+            "{err}"
+        );
+        assert_eq!(
+            err["hints"],
+            json!(["keep the call within OpenBindings rule OA32-030"])
+        );
+        assert!(
+            !report.err.contains("ob context set") && !report.err.contains("ob context remove")
+        );
+    }
+    j.finish();
+}
+
+/// A literal <masked> is also a possible key. A redaction must never
+/// redirect an edit from one credential to another.
+#[test]
+#[ignore = "requires an isolated loopback origin"]
+fn a_masked_name_never_sends_the_reader_to_a_sibling() {
+    let mut j = Journey::new("repair a key whose name is another credential", 1);
+    let hidden = "PrivateOverlap573";
+    let marker = "<masked>";
+    let corrected = "FixedValue778";
+    // The document intentionally names a scheme after the second
+    // value. Check this overlap in output separately.
+    j.protect(&[corrected, "InvalidValue834"]);
+    let host = &j.servers[0];
+    let url = &host.url;
+    let mut op = empty("read");
+    op["parameters"] = json!([
+        {"in":"header","name":"Token","schema":{"type":"string"}},
+        {"in":"header","name":"Other","schema":{"type":"string"}}
+    ]);
+    let mut api = api("3.2.1", url, json!({"/read":{"get":op}}));
+    api["components"] = json!({"securitySchemes":{
+        (hidden):{"type":"apiKey","in":"header","name":"Token"},
+        (marker):{"type":"apiKey","in":"header","name":"Other"}
+    }});
+    api["security"] = json!([{(hidden):[],(marker):[]}]);
+    j.file(DOC,json!({"openbindings":"0.2.0","operations":{"read":{}},
+        "sources":{"kiln":{"kind":"local.openapi-3.2.r4","data":{"document":api}}},
+        "bindings":{"read.kiln":{"source":"kiln","operation":"read","data":{"method":"get","path":"/read"}}}
+    }).to_string());
+    let mut file = json!({"credentials":{(url):{(hidden):"InvalidValue834é",(marker):hidden}}});
+    let opts = ["--context", "@file.json", "-Fjson"];
+    j.file("file.json", file.to_string());
+    let doc = std::fs::read(j.path(DOC)).unwrap();
+    let run = |expected: String, status| {
+        let report = call(&j, "read", &opts, status);
+        assert!(!report.err.contains(hidden) && !report.out.contains(hidden));
+        assert!(std::fs::read(j.path(DOC)).unwrap() == doc);
+        assert!(std::fs::read_to_string(j.path("file.json")).unwrap() == expected);
+        report
+    };
+    let err = diagnostic(&run(file.to_string(), 3));
+    assert_eq!(
+        err["diagnostic"]["reason"],
+        "openbindings.openapi.parameter-value-unsendable"
+    );
+    assert_eq!(err["mayHaveTakenEffect"], false);
+    let remedy = &err["diagnostic"]["remedy"];
+    let at = format!("/credentials/{}", url.replace('/', "~1"));
+    assert_eq!(remedy["kind"], "context");
+    let reported = remedy["target"].as_str().unwrap();
+    assert!(
+        file.pointer(reported) != file.pointer(&format!("{at}/{marker}")),
+        "the suggested edit targets the other credential"
+    );
+    assert_eq!(reported, at);
+    assert_eq!(
+        err["hints"],
+        json!([format!(
+            "correct the affected member under {at} in the file supplied with --context"
+        )])
+    );
+    file["credentials"][url][hidden] = json!(corrected);
+    j.file("file.json", file.to_string());
+    host.expect(
+        Wire::new("GET", "/read", "*/*")
+            .field("token", corrected)
+            .field("other", hidden),
+        Reply::new(204, ""),
+    );
+    run(file.to_string(), 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires an isolated loopback origin"]
+fn a_hidden_context_name_does_not_become_an_instruction_to_edit_another_key() {
+    let mut j = Journey::new("the mask is also a real scheme name", 1);
+    let hidden = "OverlapName573";
+    let other = "<masked>";
+    let corrected = "CorrectedOnly571";
+    j.protect(&[corrected, "BadForm574"]);
+    let host = &j.servers[0];
+    let url = &host.url;
+    let mut spec = api("3.1.2", url, json!({"/read":{"get":empty("read")}}));
+    spec["components"] = json!({"securitySchemes":{
+        (hidden):{"type":"apiKey","in":"header","name":"X-One"},
+        (other):{"type":"apiKey","in":"header","name":"X-Other"}
+    }});
+    spec["security"] = json!([{(hidden):[],(other):[]}]);
+    add(&j, &spec);
+    let mut file = json!({"credentials":{(url):{(hidden):{"value":"BadForm574"},(other):hidden}}});
+    j.file("file.json", file.to_string());
+    let parent = format!("/credentials/{}", url.replace('/', "~1"));
+    let opts = ["--context", "@file.json", "-Fjson"];
+    for options in [
+        &opts[..],
+        &["--preflight", "--context", "@file.json", "-Fjson"][..],
+    ] {
+        let report = call(&j, "read", options, 3);
+        let error = diagnostic(&report);
+        assert!(!report.err.contains(hidden) && !report.out.contains(hidden));
+        assert_eq!(
+            error["diagnostic"]["reason"],
+            "openbindings.openapi.credential-form-invalid"
+        );
+        assert_eq!(
+            error["diagnostic"]["remedy"],
+            json!({"kind":"context","target":parent})
+        );
+        assert_eq!(error["diagnostic"]["remedyTargetShortened"], true);
+        assert_eq!(error["mayHaveTakenEffect"], false);
+        assert_eq!(
+            error["hints"],
+            json!([format!(
+                "correct the affected member under {parent} in the file supplied with --context"
+            )])
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(!message.contains(&format!("{parent}/{other}")));
+        assert!(!message.contains("Set context at "));
+    }
+    file["credentials"][url][hidden] = json!(corrected);
+    j.file("file.json", file.to_string());
+    host.expect(
+        Wire::new("GET", "/read", "*/*")
+            .field("x-one", corrected)
+            .field("x-other", hidden),
+        Reply::new(204, ""),
+    );
+    call(&j, "read", &opts, 0);
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires a loopback origin to name the context"]
+fn a_hidden_uri_does_not_direct_a_repair_to_its_display_name() {
+    let j = Journey::new("a displayed URI is also a context member", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.2.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    let scheme = name_login_by_uri(&mut spec);
+    add(&j, &spec);
+    let context = json!({"credentials":{(&host.url):{(&scheme):5,(LOGIN):"hidden-key"}}});
+    j.file("ctx.json", context.to_string());
+    let report = call(&j, "read", &["--context", "@ctx.json", "-Fjson"], 3);
+    hides_the_uri(&report);
+    let error = diagnostic(&report);
+    let origin = format!("/credentials/{}", host.url.replace('/', "~1"));
+    assert_eq!(
+        error["diagnostic"]["remedy"],
+        json!({"kind":"context","target":origin})
+    );
+    assert_eq!(error["diagnostic"]["remedyTargetShortened"], true);
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    assert!(
+        !error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Set context at ")
+    );
+    assert!(!error["hints"].to_string().contains("<masked>"));
+    j.finish();
+}
+
+/// A URI's shortened form can name a real sibling even when none
+/// of its text matches a credential. The machine address stays exact.
+#[test]
+#[ignore = "requires an isolated loopback origin"]
+fn a_displayed_uri_cannot_redirect_a_person_to_another_key() {
+    let j = Journey::new("a URI and its display name both exist", 1);
+    let host = &j.servers[0];
+    let mut spec = api("3.2.0", &host.url, json!({"/read":{"get":empty("read")}}));
+    let scheme = name_login_by_uri(&mut spec);
+    add(&j, &spec);
+    let context = json!({"credentials":{(&host.url):{(&scheme):5,(LOGIN):"other-fixture"}}});
+    j.file("ctx.json", context.to_string());
+    let report = call(&j, "read", &["--context", "@ctx.json", "-Fjson"], 3);
+    let error = diagnostic(&report);
+    let parent = format!("/credentials/{}", host.url.replace('/', "~1"));
+    let pointer = error["diagnostic"]["remedy"]["target"].as_str().unwrap();
+    assert!(context.pointer(pointer) == Some(&json!(5)));
+    assert!(error["diagnostic"].get("remedyTargetShortened").is_none());
+    assert_eq!(error["mayHaveTakenEffect"], false);
+    assert!(
+        !error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Set context at ")
+    );
+    let hints = error["hints"].to_string();
+    assert!(hints.contains(&format!("affected member under {parent}")));
+    assert!(hints.contains("matches another context member"));
+    assert!(hints.contains("remedy.target"));
+    assert!(!hints.contains("<masked>") && !hints.contains("hidden-"));
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires an isolated loopback origin"]
+fn an_empty_uri_query_and_a_second_mask_keep_the_original_machine_address() {
+    for empty_query in [true, false] {
+        let j = Journey::new("check the final displayed context address", 1);
+        let host = &j.servers[0];
+        let mut spec = api("3.2.0", &host.url, json!({"/read":{"get":empty("read")}}));
+        let mut scheme = name_login_by_uri(&mut spec);
+        let (other, value) = if empty_query {
+            scheme = scheme.replace("hidden-key", "");
+            spec["$self"] = json!(scheme.split_once('#').unwrap().0);
+            spec["security"] = json!([{(&scheme):[]}]);
+            (LOGIN.to_owned(), "other-fixture")
+        } else {
+            (LOGIN.replace("<masked>", "<<masked>>"), "masked")
+        };
+        add(&j, &spec);
+        let context = json!({"credentials":{(&host.url):{(&scheme):5,(&other):value}}});
+        j.file("ctx.json", context.to_string());
+        let report = call(&j, "read", &["--context", "@ctx.json", "-Fjson"], 3);
+        let error = diagnostic(&report);
+        let pointer = error["diagnostic"]["remedy"]["target"].as_str().unwrap();
+        assert!(context.pointer(pointer) == Some(&json!(5)));
+        assert_eq!(error["mayHaveTakenEffect"], false);
+        assert!(
+            !error["message"]
+                .as_str()
+                .unwrap()
+                .contains("Set context at ")
+        );
+        let hints = error["hints"].to_string();
+        assert!(!hints.contains(&other.replace('/', "~1")));
+        if !empty_query {
+            assert!(hints.contains("affected member under"));
+            assert!(hints.contains("remedy.target"));
+        }
+        j.finish();
+    }
 }
