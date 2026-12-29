@@ -202,10 +202,14 @@ impl Input {
         }
         next.map(|waiting| (waiting.value, waiting.size))
     }
-    /// An open source can still supply a value later. This only rules out
-    /// a known refusal of an already waiting value at this instant.
-    fn nothing_waiting(&self) -> bool {
-        self.first.is_empty() && self.more.as_ref().is_none_or(mpsc::Receiver::is_empty)
+    /// The call succeeded. An unread value already here stops the run.
+    /// Drop the receiver now so that even while its answer is blocked a
+    /// later sender sees that this call cannot take another value.
+    fn finish(self) -> Result<Rc<Incoming>, Stop> {
+        if !self.first.is_empty() || self.more.is_some_and(|more| !more.is_empty()) {
+            return Err(Stop::not_taken());
+        }
+        Ok(self.incoming)
     }
     /// Whether it is known now that no other value comes.
     pub fn is_whole(&self) -> bool {
@@ -691,7 +695,11 @@ impl Edges<'_> {
     fn end(self) {
         if !*self.stopped.borrow() {
             for (node, _) in &self.nodes {
-                self.incoming[*node].open.update(|open| open - 1);
+                let incoming = &self.incoming[*node];
+                incoming.open.update(|open| open - 1);
+                if incoming.open.get() == 0 {
+                    incoming.ready.notify_one();
+                }
             }
         }
     }
@@ -740,10 +748,10 @@ impl Edges<'_> {
     }
     /// The producer succeeded before these held outputs were released.
     /// Each place can finish as soon as its own final delivery succeeds.
-    async fn last(&self, value: &JsonValue, input: &Input) -> Result<(), Fault> {
+    async fn last(&self, value: &JsonValue) -> Result<(), Fault> {
         let sends = self.nodes.iter().map(|(node, way)| async move {
             self.send(*node, way, value).await?;
-            if !*self.stopped.borrow() && input.nothing_waiting() {
+            if !*self.stopped.borrow() {
                 self.incoming[*node].produced();
             }
             Ok::<(), Fault>(())
@@ -1113,7 +1121,8 @@ impl<'a, C: Calls> Once<'a, C> {
         }
         // An active receiver need not wait for this call's own input source
         // to finish. A later rejection still fails the run, even after a receipt.
-        if held_back.is_empty() && input.nothing_waiting() {
+        let incoming = input.finish().map_err(|stop| Fault(Some(at), stop))?;
+        if held_back.is_empty() {
             edges.produced();
         }
         let mut held = held_back.into_iter();
@@ -1122,9 +1131,9 @@ impl<'a, C: Calls> Once<'a, C> {
             drop(size);
             if held.len() == 0 {
                 if early {
-                    edges.last(&value, &input).await?;
+                    edges.last(&value).await?;
                 } else {
-                    tokio::try_join!(biased; edges.answer(&value), edges.last(&value, &input))?;
+                    tokio::try_join!(biased; edges.answer(&value), edges.last(&value))?;
                 }
             } else if early {
                 edges.feed(&value).await?;
@@ -1132,13 +1141,13 @@ impl<'a, C: Calls> Once<'a, C> {
                 edges.carry(value).await?;
             }
         }
-        match input.take().await {
-            Some(_) => Err(Fault(Some(at), Stop::not_taken())),
-            None => {
-                edges.end();
-                Ok(())
-            }
+        // A producer's success alone does not end its outgoing edges.
+        // Its own upstream edges must still have ended normally.
+        while incoming.open.get() > 0 {
+            incoming.ready.notified().await;
         }
+        edges.end();
+        Ok(())
     }
 
     /// Runs the graph that carries out the node at this place.
