@@ -17,7 +17,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
 };
@@ -51,6 +51,12 @@ pub trait Calls {
 #[derive(Debug, Default)]
 pub struct Tells {
     takes_no_more: AtomicBool,
+    /// A notice from the receiver, distinct from a completed handoff.
+    closed: AtomicBool,
+    /// Values in the graph queue, excluding anything already handed to
+    /// the host. A bridge must report its own known losses separately.
+    waiting: AtomicUsize,
+    lost: Option<(usize, watch::Sender<Option<usize>>)>,
     did_nothing: AtomicBool,
     asked_again: AtomicBool,
     stopped: Arc<AtomicBool>,
@@ -80,6 +86,7 @@ impl Tells {
         if self.stopped.load(SeqCst) {
             return false;
         }
+        self.closed.store(false, SeqCst);
         self.takes_no_more.store(false, SeqCst);
         true
     }
@@ -91,7 +98,7 @@ impl Tells {
             return false;
         }
         close();
-        self.takes_no_more();
+        self.takes_no_more.store(true, SeqCst);
         true
     }
     /// The run has stopped, independently of any one attempt closing input.
@@ -106,9 +113,17 @@ impl Tells {
     pub fn may_close_input(&self) -> bool {
         !self.takes_no_more.load(SeqCst) && !self.stopped.load(SeqCst)
     }
-    /// The call takes no more input. So a stop leaves it to end (OG-033).
+    /// The call has said it takes no more input (OG-033). Keep it open
+    /// for its final reply, but a waiting value already stops the run.
     pub fn takes_no_more(&self) {
         self.takes_no_more.store(true, SeqCst);
+        self.closed.store(true, SeqCst);
+        if self.waiting.load(SeqCst) != 0
+            && let Some((at, lost)) = &self.lost
+            && !self.stopped.swap(true, SeqCst)
+        {
+            lost.send_replace(Some(*at));
+        }
     }
     /// The call was cut off, and nothing of it goes on. It is sure that it had done
     /// nothing until then (OG-035).
@@ -122,6 +137,7 @@ impl Tells {
 /// has succeeded and has finished forwarding all of its output.
 #[derive(Default)]
 struct Incoming {
+    tells: Arc<Tells>,
     open: Cell<usize>,
     multiple: Cell<bool>,
     produced: Cell<bool>,
@@ -160,7 +176,7 @@ impl Input {
         // Here the supplier itself receives the end, or the entire
         // remaining value in a call dispatched with complete input.
         if value.is_none() || self.is_whole() {
-            self.tells.takes_no_more();
+            self.tells.takes_no_more.store(true, SeqCst);
         }
         value
     }
@@ -169,7 +185,13 @@ impl Input {
     /// receiver completion. Check Tells::may_close_input before forwarding it.
     pub async fn next_for_forwarding(&mut self) -> Option<JsonValue> {
         let value = self.read().await;
-        if self.tells.stopped() && !self.tells.takes_no_more.load(SeqCst) {
+        if value.is_some() {
+            self.tells.waiting.fetch_sub(1, SeqCst);
+        }
+        if self.tells.stopped()
+            && (!self.tells.takes_no_more.load(SeqCst)
+                || (value.is_some() && self.tells.closed.load(SeqCst)))
+        {
             std::future::pending::<()>().await;
         }
         value
@@ -658,6 +680,15 @@ impl<C: Calls> Whole<'_, C> {
     }
 }
 impl Fault {
+    fn declined(at: usize) -> Self {
+        Self(
+            Some(at),
+            Stop::said(
+                Cause::NotTaken,
+                "it said it took no more input before taking all of its values",
+            ),
+        )
+    }
     fn around() -> Self {
         let why = "the run that it is a part of has stopped";
         Self(None, Stop::said(Cause::Cancelled, why))
@@ -670,6 +701,7 @@ struct Once<'a, C> {
     nest: &'a Nest,
     ledger: &'a Ledger,
     incoming: Vec<Rc<Incoming>>,
+    lost: watch::Sender<Option<usize>>,
     stopped: watch::Sender<bool>,
     first_failure: watch::Sender<Option<Rc<Origin>>>,
 }
@@ -738,6 +770,13 @@ impl Edges<'_> {
         if !taken {
             return Err(Fault(Some(node), Stop::not_taken()));
         }
+        // Only a successful enqueue counts. A reservation may still be
+        // waiting for room. Match the opposite order in takes_no_more.
+        let tells = &self.incoming[node].tells;
+        tells.waiting.fetch_add(1, SeqCst);
+        if tells.closed.load(SeqCst) {
+            return Err(Fault::declined(node));
+        }
         Ok(())
     }
     async fn feed(&self, value: &JsonValue) -> Result<(), Fault> {
@@ -768,6 +807,7 @@ impl Edges<'_> {
 
 impl<'a, C: Calls> Once<'a, C> {
     fn new(whole: &'a Whole<'a, C>) -> Self {
+        let lost = watch::Sender::new(None);
         Self {
             whole,
             nest: whole.nest,
@@ -777,8 +817,19 @@ impl<'a, C: Calls> Once<'a, C> {
                 .graph
                 .nodes
                 .iter()
-                .map(|_| Rc::default())
+                .enumerate()
+                .map(|(at, _)| {
+                    Rc::new(Incoming {
+                        tells: Arc::new(Tells {
+                            stopped: whole.stopped.clone(),
+                            lost: Some((at, lost.clone())),
+                            ..Tells::default()
+                        }),
+                        ..Incoming::default()
+                    })
+                })
                 .collect(),
+            lost,
             stopped: watch::Sender::new(false),
             first_failure: watch::Sender::new(None),
         }
@@ -854,6 +905,7 @@ impl<'a, C: Calls> Once<'a, C> {
         let (mut came, mut given) = (false, false);
         let (mut fault, mut until) = (None, Instant::now());
         let mut failure = self.first_failure.subscribe();
+        let mut lost = self.lost.subscribe();
         let mut awaiting = None;
         while !(nodes.is_empty() && came && given) {
             let waits = fault.is_some() || awaiting.is_some();
@@ -861,6 +913,7 @@ impl<'a, C: Calls> Once<'a, C> {
             let mut cancelled = false;
             let found = tokio::select! { biased;
                 _ = failure.wait_for(Option::is_some), if !waits => None,
+                _ = lost.wait_for(Option::is_some), if !waits => None,
                 () = &mut around, if self.first_failure.borrow().is_none() => {
                     let left = |(at, cut): (usize, &Option<_>)| cut.is_some() && !self.is_at_work(at);
                     let nothing_left = !cuts.iter().enumerate().any(left);
@@ -909,6 +962,11 @@ impl<'a, C: Calls> Once<'a, C> {
             // for its report while completed calls drain.
             if fault.is_none() {
                 let pending = self.first_failure.borrow().clone();
+                let found = if cancelled {
+                    found
+                } else {
+                    (*self.lost.borrow()).map(Fault::declined).or(found)
+                };
                 let (within, found) = match pending.as_deref() {
                     Some(Origin::Within(child)) => (Some(child.at), found),
                     Some(Origin::Here(cause)) if !cancelled => (None, Some(cause.as_ref().clone())),
@@ -1005,10 +1063,7 @@ impl<'a, C: Calls> Once<'a, C> {
             first: VecDeque::new(),
             more: Some(values),
             incoming: self.incoming[at].clone(),
-            tells: Arc::new(Tells {
-                stopped: self.whole.stopped.clone(),
-                ..Tells::default()
-            }),
+            tells: self.incoming[at].tells.clone(),
         };
         let (whole, kept) = (self.whole, self.whole.needs.kept[at]);
         let first = input.take().await;
@@ -1043,6 +1098,7 @@ impl<'a, C: Calls> Once<'a, C> {
         }
         if takes == Takes::Nothing {
             held.clear();
+            input.tells.waiting.store(0, SeqCst);
         }
         input.first = held;
         if whole.stopped.load(SeqCst) {
