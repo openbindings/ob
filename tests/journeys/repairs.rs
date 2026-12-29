@@ -1036,9 +1036,11 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
     j.file("ctx.json", given.to_string());
     refuse(wire("POST", &[]));
     refuse(wire("POST", &[("x-one", one)]));
+    // The new choice uses a key from the file. The entire answer stays
+    // temporary, so there must be no second menu offering to store it.
     let stopped = j.terminal(
         &["invoke", DOC, "write", "--context", "@ctx.json"],
-        &[("> ", "1"), ("> ", "3"), (ask, ""), (ask, "")],
+        &[("> ", "1"), (ask, ""), (ask, "")],
         3,
     );
     assert!(
@@ -1046,6 +1048,34 @@ fn a_choice_picked_after_a_rejection_governs_the_rest_of_the_call() {
         "{}",
         stopped.err
     );
+
+    stopped.says(&[
+        "ob could not separate this answer from context for this call alone",
+        "the answer was not stored",
+        "rejected the credentials for one",
+        "CONTEXT_REQUIRED",
+    ]);
+    for unexpected in ["Store this", "3) do not store", "two ("] {
+        assert!(!stopped.err.contains(unexpected), "{}", stopped.err);
+    }
+    let listed = j.run(&["context", "list", "-Fjson"], 0).json();
+    assert_eq!(listed["contexts"], json!([]));
+    assert!(std::fs::read(j.path("ctx.json")).unwrap() == given.to_string().as_bytes());
+
+    // A successful retry reaches the delayed save point. The file and
+    // the choice that used its key must still be temporary.
+    refuse(wire("POST", &[]));
+    host.expect(wire("POST", &[("x-one", one)]), Reply::new(204, ""));
+    let success = j.terminal(
+        &["invoke", DOC, "write", "--context", "@ctx.json"],
+        &[("> ", "1")],
+        0,
+    );
+    success.says(&["the answer was not stored"]);
+    assert!(!success.err.contains("Store this"), "{}", success.err);
+    let listed = j.run(&["context", "list", "-Fjson"], 0).json();
+    assert_eq!(listed["contexts"], json!([]));
+    assert!(std::fs::read(j.path("ctx.json")).unwrap() == given.to_string().as_bytes());
 
     // An alternative of two keys is asked about, and asked for, as one.
     pull(json!([{},{"one":[],"two":[]}]));
