@@ -56,6 +56,8 @@ struct Does {
     echoes: bool,
     /// It says that it takes no other value than its first.
     closes: bool,
+    /// It returns after the first value without an earlier input notice.
+    returns_early: bool,
 }
 fn does(values: &[&'static str]) -> Does {
     Does {
@@ -67,6 +69,7 @@ fn does(values: &[&'static str]) -> Does {
         ends: || Ok(()),
         echoes: false,
         closes: false,
+        returns_early: false,
     }
 }
 /// It takes and gives any number of values.
@@ -203,7 +206,11 @@ impl Calls for Lab {
                 value.map_or("nothing".into(), |v| v.text().into_owned())
             ));
             // One that is known to take several answers once its input has closed.
-            while does.takes == Takes::Several && !does.closes && input.next().await.is_some() {}
+            while does.takes == Takes::Several
+                && !does.closes
+                && !does.returns_early
+                && input.next().await.is_some()
+            {}
             if does.closes {
                 input.tells().takes_no_more();
             }
@@ -2497,7 +2504,10 @@ async fn an_unread_value_stops_the_release_of_a_held_answer() {
     for unread in [false, true] {
         let p = Does {
             takes: Takes::Several,
-            closes: unread,
+            // A separate input-closed notice would already stop the
+            // caller before its third poll. Here the reply is the first
+            // evidence of nonacceptance.
+            returns_early: unread,
             before: 5,
             ..does(&["7"])
         };
@@ -2736,6 +2746,12 @@ async fn a_live_call_that_declines_a_value_stops_new_work_on_every_branch() {
                 .await
                 .unwrap();
             assert!(host.finished.get());
+            match second {
+                // When the notice comes first the caller must not be
+                // polled again after reaching the closed receiver.
+                Second::After | Second::None => assert_eq!(sent, 2),
+                Second::Before | Second::Accepted => assert_eq!(sent, 3),
+            }
             if matches!(second, Second::Before | Second::After) {
                 let (ending, report) = result.unwrap_err();
                 assert_eq!(
