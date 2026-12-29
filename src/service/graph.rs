@@ -21,7 +21,7 @@ use crate::{
 };
 use ob_graph::{
     Calls, Cause, Count, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names,
-    Nest, Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look, run,
+    Nest, Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look_with_input, run,
 };
 use ob_tool::{Code, NotStarted, Together};
 use openbindings::{Binding, ConformantDocument, JsonLimits, JsonRef, JsonValue};
@@ -162,7 +162,10 @@ impl Step {
         self.acted.clone()
     }
     pub(super) fn takes_no_more(&self) {
-        self.tells.takes_no_more();
+        // Only an explicit input closure supplies this evidence. A
+        // context challenge by itself can still permit a second attempt.
+        self.tells
+            .takes_no_more_after(self.accepted.load(Ordering::Relaxed));
     }
     /// Whether the supplier may be asked once more, after it refused a sign-in.
     pub(super) fn may_ask_again(&self) -> bool {
@@ -175,8 +178,12 @@ impl Step {
     pub(super) fn saw(&self, seen: Seen) {
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(seen);
     }
-    pub(super) fn begins(&self) {
+    pub(super) fn begins(&self) -> bool {
         self.accepted.store(0, Ordering::Relaxed);
+        self.tells.begin_handoff()
+    }
+    pub(super) fn hand_off_end(&self, close: impl FnOnce()) -> bool {
+        self.tells.hand_off_end(close)
     }
     pub(super) fn accepted(&self) {
         self.accepted.fetch_add(1, Ordering::Relaxed);
@@ -672,6 +679,13 @@ impl Graphs {
             return Err(refused(Cause::Host, why));
         }
         let graph = read(&binding).map_err(|why| refused(Cause::Graph, &why))?;
+        // If the input already broke off, a count of the complete
+        // values before the break cannot explain why the call stops.
+        let count = invoke::graph_input().map_err(|said| {
+            let stop = Stop::said(Cause::Input, &*said.message);
+            session.failed.borrow_mut().push((None, said));
+            session.end(Ending::Refused, &Report::refused(stop))
+        })?;
         let looked = async {
             // A look that takes a day, on a clock that jumps.
             #[cfg(test)]
@@ -679,7 +693,7 @@ impl Graphs {
                 tokio::time::pause();
                 tokio::time::sleep(TIME.0).await;
             }
-            look(&session.binding, graph, session, limits()).await
+            look_with_input(&session.binding, graph, session, limits(), count).await
         };
         let looked = in_time(looked, (!invoke::has_deadline()).then_some(LOOK)).await;
         let nest = looked.map_err(|report| {
@@ -1052,7 +1066,7 @@ impl Session {
         let binding = self.seen.borrow()[&node.names].binding.clone();
         let mut options = vec![format!("--binding={binding}")];
         let (values, stdin) = mpsc::channel(1);
-        let first = input.next().await;
+        let first = input.next_for_forwarding().await;
         let mut given = usize::from(first.is_some());
         match first {
             None => {}
@@ -1099,15 +1113,20 @@ impl Session {
         };
         self.begins();
         let feed = async {
-            while let Some(value) = input.next().await {
+            while let Some(value) = input.next_for_forwarding().await {
                 given += 1;
                 if values.send(Some(value)).await.is_err() {
                     break;
                 }
             }
-            // Only this closes the input. If the call is stopped instead, its
-            // input breaks off, and never looks complete.
-            let _ = values.send(None).await;
+            // The last value can have waited for room through a stop.
+            // This ends the step's stdin. An individual attempt declining
+            // further input does not turn genuine EOF into an interruption.
+            if !input.tells().stopped() {
+                let _ = values.send(None).await;
+            }
+            // An interrupted reader must wake even while the step finishes.
+            drop(values);
             pending::<()>().await;
         };
         let ended = tokio::select! {

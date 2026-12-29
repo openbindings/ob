@@ -15,7 +15,9 @@ mod places;
 mod report;
 mod run;
 pub use graph::{Graph, Names, Node};
-pub use look::{Found, Gives, Limits, Nest, Supplier, Suppliers, Takes, Unsaid, look};
+pub use look::{
+    Found, Gives, Limits, Nest, Supplier, Suppliers, Takes, Unsaid, look, look_with_input,
+};
 pub use report::{Cause, Count, Ending, Needs, Outcome, Report, Stop};
 pub use run::{Calls, Input, Ledger, Pace, Tells, run};
 

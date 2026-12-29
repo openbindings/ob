@@ -1140,6 +1140,11 @@ pub(super) async fn allow_sign_ins(binding: &str) -> std::result::Result<(), Str
 pub(super) fn steps_tell(steps: impl Fn() -> graph::SoFar + 'static) {
     INVOKE_DEADLINE.with(|deadline| deadline.steps.replace(Some(Box::new(steps))));
 }
+/// The prepared graph values, capped at two, or the input failure we
+/// already saw while looking for the first value.
+pub(super) fn graph_input() -> std::result::Result<u8, graph::Said> {
+    INVOKE_DEADLINE.with(|deadline| deadline.graph_input.borrow().clone())
+}
 /// Ends when the input of the call that this is part of breaks off, and says why.
 pub(super) async fn input_breaks_off() -> graph::Said {
     let deadline = INVOKE_DEADLINE.with(Rc::clone);
@@ -1378,6 +1383,8 @@ struct Deadline {
     steps_calls: RefCell<covered::Calls>,
     /// Tells how far a graph got, in lines.
     steps: RefCell<Option<Steps>>,
+    /// What was known about graph input before dispatch.
+    graph_input: RefCell<std::result::Result<u8, graph::Said>>,
     /// Why the input of a graph broke off.
     input_broke: RefCell<Option<graph::Said>>,
     input_changed: tokio::sync::Notify,
@@ -1615,6 +1622,7 @@ impl Deadline {
             guard: RefCell::default(),
             steps_calls: RefCell::default(),
             steps: RefCell::default(),
+            graph_input: RefCell::new(Ok(0)),
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
             outlived: RefCell::default(),
@@ -2021,6 +2029,17 @@ async fn execute(
     let initial_context = context.clone();
     let mut held = call.held(context.as_ref());
     let mut rejected = false;
+    if call.provider.makes_calls() {
+        let prepared = match input::prepared_error(&inputs) {
+            Some(error) => Err(graph::Said {
+                message: error.message.clone(),
+                hints: error.hint.iter().cloned().collect(),
+                ..graph::Said::default()
+            }),
+            None => Ok(input::prepared_count(&inputs)),
+        };
+        *call.deadline.graph_input.borrow_mut() = prepared;
+    }
     // Preflight is advisory: the live call's challenge decides. Ask it first
     // only for --preflight, or at a terminal before streamed input is sent,
     // so what it predicts is acquired before the rest of the stream is read.
@@ -2046,8 +2065,10 @@ async fn execute(
         agreed = agreed || call.agreed(context.as_ref()).await?;
         held.carry(context.as_ref());
         let request = call.request(context.clone());
-        if let Some(step) = run.step() {
-            step.begins();
+        if let Some(step) = run.step()
+            && !step.begins()
+        {
+            return Err(Error::not_begun("the graph has stopped"));
         }
         let invocation = invoker
             .invoke(request, control.clone())
