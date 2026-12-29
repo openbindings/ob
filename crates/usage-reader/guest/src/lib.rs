@@ -203,6 +203,7 @@ impl<'a> Reader<'a> {
             aliases: [&command.aliases[..], &command.hidden_aliases].concat(),
             refusal: self.command_refusal(chain, path).err(),
             mount: !command.mounts.is_empty(),
+            declared_flags: command.flags.len(),
             flags,
             args: command.args.iter().map(arg).collect(),
             outputs: outputs.collect(),

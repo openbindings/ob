@@ -174,3 +174,23 @@ cmd "go" { flag "-n <n>"; arg "<first>"; arg "[rest]" var=#true; }
     let given = outline(r#"{"input": {}}"#);
     assert_eq!((given.words, given.stdin), (vec![], None));
 }
+
+#[test]
+fn a_required_global_declared_again_belongs_to_the_selected_command() {
+    let call = |above: &str, here: &str| {
+        words(
+            &format!("bin \"t\"\n{above}\ncmd \"work\" {{\n{here}\n}}"),
+            r#"{"command":"work"}"#,
+        )
+    };
+    let flag = r#"flag "--confirm" global=#true required=#true"#;
+    let shared = format!("flagset \"common\" {{ {flag}; }}\nuse \"common\"");
+    let needed = Err("t work needs flags.confirm".into());
+    assert_eq!(call(flag, flag), needed);
+    assert_eq!(call(&shared, r#"use "common""#), needed);
+    assert_eq!(call(flag, &format!("{flag} help=\"confirm here\"")), needed);
+    let inherited = Ok(vec!["work".to_owned()]);
+    assert_eq!(call(flag, ""), inherited);
+    assert_eq!(call(&shared, ""), inherited);
+    assert_eq!(call(flag, &format!("{flag} default=#true")), inherited);
+}

@@ -131,6 +131,14 @@ class Handler(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         login = self.headers.get("Authorization")
         state.events.append((self.path, login))
+        if self.path == "/tell" and state.fail_tell_after:
+            # Either branch can arrive first. Fail only once the other request
+            # is waiting for its reply, or the graph can stop before it starts.
+            asked, failed = state.fail_tell_after
+            assert asked.wait(10)
+            self.reply(500, {})
+            failed.set()
+            return
         if self.path == "/pay" and login != "Bearer " + state.accepted:
             self.reply(401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
         else:
@@ -145,6 +153,7 @@ class State:
         self.initial_access = self.accepted = "access-one"
         self.events = []
         self.delay_one_request = None
+        self.fail_tell_after = None
         self.hold_exchange = None
         self.answers_held = False
         self.response = (400, {"error": "invalid_grant"})
@@ -608,12 +617,14 @@ def exercise(binary, stack, scenario):
         Path(doc).write_text(json.dumps(graph))
         asked, answer = threading.Event(), threading.Event()
         state.delay_one_request = asked, answer
+        failed = threading.Event()
+        state.fail_tell_after = asked, failed
         with ThreadPoolExecutor(max_workers=1) as pool:
             waiting = pool.submit(ob, "invoke", doc, "both", "--no-input", "-Fjson", code=1)
             try:
                 assert asked.wait(10)
-                while ("/tell", None) not in state.events:
-                    time.sleep(.005)
+                assert failed.wait(10)
+                assert ("/tell", None) in state.events
                 time.sleep(1)
                 assert not waiting.done()
             finally:

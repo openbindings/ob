@@ -251,10 +251,12 @@ cmd "other" { cmd "below"; }
 "#);
     let above = command(&cli, &["above"]);
     assert_eq!(names(above), ["two", "one", "three"]);
+    assert_eq!(above.declared_flags, 2);
     assert!(flag(above, "one").short.is_empty() && !flag(above, "one").global);
     // It replaces it for the commands below too, though it is not global itself.
     let below = command(&cli, &["above", "below"]);
     assert_eq!(names(below), ["three"]);
+    assert_eq!(below.declared_flags, 0);
     let below = command(&cli, &["other", "below"]);
     assert_eq!(names(below), ["one", "two", "three"]);
 }
@@ -780,6 +782,7 @@ fn every_fact_of_a_command_is_there() {
     let expected = json!({
         "path": ["all"],
         "aliases": ["every"],
+        "declared_flags": 4,
         "refusal": null,
         "mount": false,
         "flags": [
