@@ -746,3 +746,6 @@
 {"name": "describe-stdin", "args": ["describe", "-"], "files": {}}
 {"name": "describe-registered", "args": ["describe", "interface:acme"], "files": {}}
 {"name": "merge-attach-side", "args": ["merge", "doc.obi", "other.obi", "--dry-run"], "files": {"doc.obi": "compare-nonconformant/doc.obi", "other.obi": "merge-attach-side/other.obi"}}
+{"name": "pull-query-key-rule", "args": ["source", "pull", "doc.obi", "api", "--check"], "files": {"doc.obi": "pull-query-key-rule/doc.obi"}}
+{"name": "invoke-query-key-odd", "args": ["invoke", "doc.obi", "odd", "--no-input"], "files": {"doc.obi": "invoke-query-key-rule/doc.obi"}}
+{"name": "invoke-query-key-taken", "args": ["invoke", "doc.obi", "taken", "--no-input"], "files": {"doc.obi": "invoke-query-key-rule/doc.obi"}}

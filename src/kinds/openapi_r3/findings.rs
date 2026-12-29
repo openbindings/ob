@@ -37,6 +37,7 @@ fn source_remedy(remedy: Option<JsonRef<'_>>, hints: &dyn SourceHints) -> Option
             format!("reduce the description to stay within ob's fixed OpenAPI limit {shown}")
         }
         "implementation" => format!("use a source description ob can process without {shown}"),
+        "ruledLimit" if target == "OA31-098" => super::explanation::QUERY_KEY_STEP.into(),
         "ruledLimit" => format!("keep the source within OpenBindings rule {shown}"),
         _ => return None,
     })

@@ -1277,7 +1277,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "openbindings"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "openbindings-internal-json",
  "openbindings-internal-schema",
@@ -1339,7 +1339,7 @@ dependencies = [
 [[package]]
 name = "openbindings-context"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "openbindings",
 ]
@@ -1347,7 +1347,7 @@ dependencies = [
 [[package]]
 name = "openbindings-http-discovery"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "fluent-uri",
  "openbindings",
@@ -1359,7 +1359,7 @@ dependencies = [
 [[package]]
 name = "openbindings-internal-cancellation"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "openbindings",
 ]
@@ -1367,7 +1367,7 @@ dependencies = [
 [[package]]
 name = "openbindings-internal-json"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "base64 0.23.1",
  "itoa",
@@ -1382,7 +1382,7 @@ dependencies = [
 [[package]]
 name = "openbindings-internal-schema"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "fluent-uri",
  "jsonschema",
@@ -1394,7 +1394,7 @@ dependencies = [
 [[package]]
 name = "openbindings-invocation"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "futures-core",
  "openbindings",
@@ -1407,7 +1407,7 @@ dependencies = [
 [[package]]
 name = "openbindings-json-schema-evaluator"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "jsonschema",
  "openbindings",
@@ -1423,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "openbindings-jsonata"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=db973bf233dc73ba16a4606d4a573ff2c25e84df#db973bf233dc73ba16a4606d4a573ff2c25e84df"
+source = "git+https://github.com/openbindings/openapi?rev=f3952af617e894fc6a5671f3200d40ed47bc012f#f3952af617e894fc6a5671f3200d40ed47bc012f"
 dependencies = [
  "openbindings",
  "wasmi",
@@ -1432,7 +1432,7 @@ dependencies = [
 [[package]]
 name = "openbindings-kind-description"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "openbindings",
  "openbindings-context",
@@ -1442,7 +1442,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=db973bf233dc73ba16a4606d4a573ff2c25e84df#db973bf233dc73ba16a4606d4a573ff2c25e84df"
+source = "git+https://github.com/openbindings/openapi?rev=f3952af617e894fc6a5671f3200d40ed47bc012f#f3952af617e894fc6a5671f3200d40ed47bc012f"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",
@@ -1467,7 +1467,7 @@ dependencies = [
 [[package]]
 name = "openbindings-schema-comparison"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "openbindings",
  "openbindings-internal-json",
@@ -1477,7 +1477,7 @@ dependencies = [
 [[package]]
 name = "openbindings-source-pull"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=e4ab134163571de59d07c4f1ec6966b922386e0c#e4ab134163571de59d07c4f1ec6966b922386e0c"
+source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
 dependencies = [
  "openbindings",
  "openbindings-context",
