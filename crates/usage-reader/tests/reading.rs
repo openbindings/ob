@@ -28,12 +28,33 @@ fn refused(file: &str, name: Option<&str>) -> Option<(Class, String)> {
     Some((refusal.class, refusal.message))
 }
 
-/// A file on disk, as a path that a KDL string can hold.
-fn on_disk(name: &str, content: &str) -> (PathBuf, String) {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::write(&path, content).unwrap();
-    let text = path.to_str().unwrap().replace('\\', "\\\\");
-    (path, text)
+/// Own only the directory this test creates, including during unwinding.
+struct TestFiles(PathBuf);
+
+impl TestFiles {
+    fn new() -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("usage-reading-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    /// A file on disk, as a path that a KDL string can hold.
+    fn on_disk(&self, name: &str, content: &str) -> (PathBuf, String) {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).unwrap();
+        let text = path.to_str().unwrap().replace('\\', "\\\\");
+        (path, text)
+    }
+}
+
+impl Drop for TestFiles {
+    fn drop(&mut self) {
+        let result = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            result.unwrap();
+        }
+    }
 }
 
 #[test]
@@ -266,9 +287,10 @@ arg "[c]" required=#true
 
 #[test]
 fn nothing_that_a_file_names_is_run_or_opened() {
-    let (ran, path) = on_disk("ran", "");
+    let files = TestFiles::new();
+    let (ran, path) = files.on_disk("ran", "");
     std::fs::remove_file(&ran).unwrap();
-    let (_, other) = on_disk("other.kdl", "cmd \"from-another-file\"\n");
+    let (_, other) = files.on_disk("other.kdl", "cmd \"from-another-file\"\n");
     let cli = cli(&format!(
         r#"
 bin "x"
