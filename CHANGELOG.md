@@ -961,6 +961,12 @@ and is not kept.
 - A graph stops as soon as a second value reaches a step that takes one. Before, `ob`
   could still read more input or begin another step, and could then name the wrong
   cause. A step that is already at work with all of its input is left to end.
+- The same holds where a step takes no more values, or where more than 256 MiB of
+  values would wait. Before, `ob` cut off the step that gave the value, or
+  everything at work in a graph within, such as a payment. `ob` waits up to 30
+  seconds for the steps at work, and then counts what is left as one that may have
+  acted.
+- A stopped graph no longer waits 30 seconds for a step that has ended already.
 - A graph that failed is reported with the code `openbindings.operation-graph.failed`,
   the name in the rules of the kind. It was `local.operation-graph.r1.failed`.
 - For the kinds that `ob` has itself, `ob invoke` tells three things apart that it

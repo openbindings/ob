@@ -10,8 +10,8 @@ publish = false
 [dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "e4ab134163571de59d07c4f1ec6966b922386e0c" }
-tokio = { version = "1.54.1", features = ["macros", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 serde_json = "1.0.157"
-tokio = { version = "1.54.1", features = ["macros", "rt", "test-util"] }
+tokio = { version = "1.54.1", features = ["test-util"] }

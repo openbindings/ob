@@ -50,6 +50,8 @@ struct Does {
     gives: Gives,
     values: Vec<&'static str>,
     before: u64,
+    /// How long it rests after each value that it gives.
+    between: u64,
     after: u64,
     ends: fn() -> Result<(), Stop>,
     /// It gives back each value that it reads.
@@ -65,6 +67,7 @@ fn does(values: &[&'static str]) -> Does {
         gives: Gives::One,
         values: values.to_vec(),
         before: 0,
+        between: 0,
         after: 0,
         ends: || Ok(()),
         echoes: false,
@@ -220,6 +223,9 @@ impl Calls for Lab {
             if give(json(value)).await.is_break() {
                 return refused();
             }
+            if does.between != 0 {
+                tokio::time::sleep(Duration::from_millis(does.between)).await;
+            }
         }
         tokio::time::sleep(Duration::from_millis(does.after)).await;
         open.2 = true;
@@ -243,12 +249,15 @@ async fn ran(graph: Graph, input: &[&str], lab: &Lab) -> Ran {
     ran_in(&nest, input, lab, 9).await
 }
 async fn ran_in(nest: &Nest, input: &[&str], lab: &Lab, at_once: usize) -> Ran {
+    ran_at(nest, input, lab, pace(at_once)).await
+}
+async fn ran_at(nest: &Nest, input: &[&str], lab: &Lab, pace: Pace) -> Ran {
     let (mut out, ledger) = (Vec::new(), Ledger::default());
     let mut input = input.iter();
     let end = run(
         nest,
         lab,
-        pace(at_once),
+        pace,
         &ledger,
         async || Ok(input.next().map(|value| json(value))),
         async |value| {
@@ -742,6 +751,337 @@ async fn a_call_whose_second_answer_does_not_fit_is_left_to_end() {
         let gets: Vec<_> = calls.iter().map(|name| format!("{name} gets 7")).collect();
         assert_eq!(said, gets, "neither is cancelled, and gate never begins");
     }
+}
+
+/// Runs `feed` in front of `next`, by itself and in a graph within, where a
+/// payment is at work beside it. `next` refuses a value of it, or has no room.
+/// Checks the cause and how the calls count, and returns how long each run took.
+async fn feeds(feed: &Does, pay: u64, next: &[&str], room: usize, cause: &str) -> Vec<u64> {
+    let declines = Does {
+        takes: Takes::Several,
+        closes: true,
+        before: 50,
+        ..does(&[])
+    };
+    let pay = Does {
+        before: pay,
+        ..does(&[])
+    };
+    let mut took = Vec::new();
+    for from in ["feed", "inner"] {
+        let within = [("$input", "feed"), ("feed", "$output"), ("$input", "pay")];
+        let lab = Lab::of(&[
+            ("feed", feed.clone()),
+            ("pay", pay.clone()),
+            ("declines", declines.clone()),
+            ("s", stream()),
+        ])
+        .with("inner", graph(&within));
+        let mut edges = vec![("$input", from)];
+        edges.extend(next.iter().map(|to| (from, *to)));
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        let pace = Pace {
+            size: (room, "it is too much"),
+            ..pace(9)
+        };
+        let began = tokio::time::Instant::now();
+        let ran = ran_at(&nest, &["7"], &lab, pace).await;
+        took.push(u64::try_from(began.elapsed().as_millis()).unwrap());
+        let (ending, report) = ran.failed();
+        assert_eq!(ending, Ending::Failed);
+        assert!(report.starts_with(cause), "{report}");
+
+        let said = lab.said();
+        let cut_off = |name: &str| said.contains(&format!("{name} cancelled"));
+        let in_time = feed.after < 100 && pay.before < 100;
+        assert_eq!(cut_off("feed"), feed.after >= 100, "{said:?}");
+        if from == "inner" {
+            assert!(said.contains(&"pay gets 7".into()), "{said:?}");
+            assert_eq!(cut_off("pay"), pay.before >= 100, "{said:?}");
+        }
+        assert!(!said.iter().any(|it| it.starts_with('s')), "{said:?}");
+        // It counts by its own end, and not by what became of its values.
+        let counted = match in_time && (feed.ends)().is_ok() {
+            true => "completed",
+            false => "mayHaveActed",
+        };
+        let count = format!(r#""{from}":{{"{counted}":1}}"#);
+        assert!(report.contains(&count), "{count}: {report}");
+    }
+    took
+}
+/// A call that has all of its input and gives these values.
+fn feed(values: &[&'static str]) -> Does {
+    Does {
+        gives: Gives::Several,
+        before: 5,
+        after: 20,
+        ..does(values)
+    }
+}
+const ENDS: [fn() -> Result<(), Stop>; 2] = [|| Ok(()), failed];
+const DECLINED: &str = r#"{"cause":"notTaken","node":"declines""#;
+const NO_ROOM: &str = r#"{"cause":"host","node":"s2""#;
+
+/// Its input is complete, so it may act already. That the next step wants none of
+/// its further values is no reason to cut it off, or what runs beside it (OG-033).
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_values_are_declined_is_left_to_end() {
+    // The others wait already when the step declines them, or come after that.
+    for between in [0, 10] {
+        for ends in ENDS {
+            let feed = Does {
+                between,
+                ends,
+                ..feed(&["1", "2", "3"])
+            };
+            feeds(&feed, 60, &["declines"], usize::MAX, DECLINED).await;
+        }
+    }
+}
+
+/// The same where the values that wait have no room for another one.
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_values_have_no_room_is_left_to_end() {
+    let next = ["s1", "s2"];
+    for ends in ENDS {
+        let feed = Does {
+            between: 10,
+            ends,
+            ..feed(&["333", "1"])
+        };
+        feeds(&feed, 60, &next, 5, NO_ROOM).await;
+    }
+
+    // The caller does not get a later value without the one that was too much.
+    let lab = Lab::of(&[("feed", feed(&["1", "55555", "2"]))]);
+    let edges = [("$input", "feed"), ("feed", "$output")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let pace = Pace {
+        size: (4, "it is too much"),
+        ..pace(9)
+    };
+    let ran = ran_at(&nest, &["7"], &lab, pace).await;
+    let report = r#"{"cause":"host","calls":{"feed":{"completed":1}}}"#;
+    assert_eq!(ran.failed(), (Ending::Failed, report.into()));
+    assert_eq!(ran.out, ["1"]);
+}
+
+/// A slow caller has no place for a value that comes after the stop, and a place
+/// again for the one after it. What they get has no gap.
+#[tokio::test(start_paused = true)]
+async fn a_slow_caller_gets_no_value_after_one_that_a_stop_left_out() {
+    // It fills the way to the caller on its own.
+    let large: &'static str = format!(r#""{}""#, "x".repeat(1 << 20)).leak();
+    let feed = Does {
+        between: 10,
+        ..feed(&[large, large, "2", "3"])
+    };
+    let bad = Does {
+        before: 20,
+        ends: failed,
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("feed", feed), ("bad", bad)]);
+    let edges = [("$input", "bad"), ("$input", "feed"), ("feed", "$output")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let (mut one, mut sizes, ledger) = (Some(json("7")), Vec::new(), Ledger::default());
+    let input = async || Ok(one.take());
+    let out = async |value: JsonValue| {
+        sizes.push(value.text().len());
+        if sizes.len() == 1 {
+            // Until after the third value, and before the fourth.
+            tokio::time::sleep(Duration::from_millis(28)).await;
+        }
+        Continue(())
+    };
+    let end = run(&nest, &lab, pace(9), &ledger, input, out).await;
+    let report = plain(&end.unwrap_err().1);
+    assert!(
+        report.contains(r#""calls":{"bad":{"mayHaveActed":1},"feed":{"completed":1}}"#),
+        "{report}"
+    );
+    assert_eq!(sizes, [large.len(); 2]);
+}
+
+/// What bounds the wait is the patience of the host, counted once from the stop.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_never_ends_is_cut_off_after_its_values_went_nowhere() {
+    let never = 1_000_000;
+    let feed = Does {
+        after: never,
+        ..feed(&["333", "1"])
+    };
+    let next = ["s1", "s2"];
+    let took = feeds(&feed, never, &next, 5, NO_ROOM).await;
+    assert_eq!(took, [105, 105]);
+    let declined = Does {
+        between: 10,
+        ..feed
+    };
+    let took = feeds(&declined, never, &["declines"], usize::MAX, DECLINED).await;
+    assert_eq!(took, [115, 115]);
+}
+
+/// Nothing holds back a call whose values go nowhere. The time runs out all the same.
+#[tokio::test]
+async fn a_call_that_gives_without_a_pause_does_not_keep_the_run() {
+    struct Host;
+    impl Calls for Host {
+        async fn call(
+            &self,
+            _: &Node,
+            _: &str,
+            input: &mut Input,
+            mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+        ) -> Result<(), Stop> {
+            assert_eq!(input.next().await.unwrap().text(), "7");
+            // So many that it does not end in time, and that a test ends that waits.
+            for _ in 0..3_000_000 {
+                assert!(give(json("1")).await.is_continue());
+            }
+            Ok(())
+        }
+    }
+    for gives in [Gives::Several, Gives::NotSaid] {
+        let lab = Lab::of(&[("feed", Does { gives, ..feed(&[]) }), ("s", stream())]);
+        let edges = [("$input", "feed"), ("feed", "s1"), ("feed", "s2")];
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        let (mut one, ledger) = (Some(json("7")), Ledger::default());
+        let pace = Pace {
+            size: (1, "it is too much"),
+            ..pace(9)
+        };
+        let input = async || Ok(one.take());
+        let end = run(&nest, &Host, pace, &ledger, input, async |_| Continue(())).await;
+        let report = plain(&end.unwrap_err().1);
+        assert!(report.starts_with(r#"{"cause":"host""#), "{report}");
+        let count = r#""calls":{"feed":{"mayHaveActed":1}}"#;
+        assert!(report.contains(count), "{report}");
+    }
+}
+
+/// Values that no step gets any more take no room, which the answer of a payment
+/// still needs on its way to the caller.
+#[tokio::test(start_paused = true)]
+async fn values_held_back_after_a_stop_take_no_room() {
+    let bad = Does {
+        before: 5,
+        ends: failed,
+        ..does(&[])
+    };
+    let feed = Does {
+        gives: Gives::NotSaid,
+        before: 10,
+        after: 50,
+        ..does(&["1234567890"])
+    };
+    let pay = Does {
+        before: 20,
+        ..does(&["1"])
+    };
+    let lab = Lab::of(&[("bad", bad), ("feed", feed), ("pay", pay), ("s", stream())]);
+    let edges = [
+        ("$input", "bad"),
+        ("$input", "feed"),
+        ("feed", "s"),
+        ("$input", "pay"),
+        ("pay", "$output"),
+    ];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let pace = Pace {
+        size: (10, "it is too much"),
+        ..pace(9)
+    };
+    let ran = ran_at(&nest, &["7"], &lab, pace).await;
+    let (_, report) = ran.failed();
+    assert!(report.starts_with(r#"{"cause":"call","node":"bad""#));
+    let calls =
+        r#""calls":{"bad":{"mayHaveActed":1},"feed":{"completed":1},"pay":{"completed":1}}}"#;
+    assert!(report.ends_with(calls), "{report}");
+    assert_eq!(ran.out, ["1"]);
+}
+
+/// It said that it takes no more, so it does not wait for the end of an input that
+/// stays open. After a stop that end never comes.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_took_enough_does_not_hold_a_stopped_run_after_its_end() {
+    let early = Does {
+        takes: Takes::Several,
+        gives: Gives::Each,
+        closes: true,
+        ..feed(&["1", "2"])
+    };
+    let inner = graph(&[("$input", "early"), ("early", "$output")]);
+    let lab = Lab::of(&[("early", early)]).with("inner", inner);
+    let within = r#""within":[{"node":"inner","report":{"cause":"cancelled","calls":{"early":{"completed":1}}}}],"#;
+    for (from, within, counted) in [
+        ("early", "", "completed"),
+        ("inner", within, "mayHaveActed"),
+    ] {
+        let edges = [("$input", from), (from, "gate")];
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        let (mut one, ledger) = (Some(json("7")), Ledger::default());
+        let input = async || match one.take() {
+            Some(value) => Ok(Some(value)),
+            None => std::future::pending().await,
+        };
+        let began = tokio::time::Instant::now();
+        let end = run(&nest, &lab, pace(9), &ledger, input, async |_| Continue(())).await;
+        assert_eq!(began.elapsed(), Duration::from_millis(25), "{from}");
+        assert_eq!(
+            plain(&end.unwrap_err().1),
+            format!(
+                r#"{{"cause":"several","node":"gate",{within}"calls":{{"{from}":{{"{counted}":1}}}}}}"#
+            )
+        );
+        assert_eq!(lab.said(), ["early gets 7"]);
+    }
+}
+
+/// The next value of the caller can be ready in the very turn that stops the run.
+/// Here no step ends in that turn, so nothing else keeps the run from reading it.
+#[tokio::test(start_paused = true)]
+async fn the_input_is_not_read_in_the_turn_that_stops_the_run() {
+    struct Host(tokio::sync::Notify);
+    impl Calls for Host {
+        async fn call(
+            &self,
+            _: &Node,
+            _: &str,
+            input: &mut Input,
+            mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+        ) -> Result<(), Stop> {
+            assert_eq!(input.next().await.unwrap().text(), "7");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            self.0.notify_one();
+            let _ = give(json("55555")).await;
+            assert!(input.next().await.is_none(), "it is cut off here");
+            Ok(())
+        }
+    }
+    let lab = Lab::of(&[("act", stream()), ("s", stream())]);
+    let edges = [("$input", "act"), ("act", "s")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    let (host, ledger) = (Host(tokio::sync::Notify::new()), Ledger::default());
+    let pace = Pace {
+        size: (4, "it is too much"),
+        ..pace(5)
+    };
+    let mut handed = 0;
+    let input = async || {
+        if handed > 0 {
+            host.0.notified().await;
+        }
+        handed += 1;
+        Ok(Some(json("7")))
+    };
+    let end = run(&nest, &host, pace, &ledger, input, async |_| Continue(())).await;
+    assert_eq!(
+        plain(&end.unwrap_err().1),
+        r#"{"cause":"host","node":"s","calls":{"act":{"mayHaveActed":1}}}"#
+    );
+    assert_eq!(handed, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1501,10 +1841,10 @@ async fn nested_failure_keeps_one_deadline_and_the_uncertain_call() {
     );
 }
 
-/// Failing to deliver a nested output can drop the producing graph
-/// before the parent receives the error. Preserve the actual destination.
+/// The graph within hears of the stop and ends too, as its input is still open.
+/// The report names the place where its output did not fit.
 #[tokio::test(start_paused = true)]
-async fn a_dropped_child_does_not_hide_its_output_delivery_failure() {
+async fn a_child_that_is_stopped_does_not_hide_its_output_delivery_failure() {
     let lab = Lab::of(&[("echo", stream()), ("x", stream()), ("y", stream())])
         .with("inner", graph(&[("$input", "echo"), ("echo", "$output")]));
     let outer = graph(&[("$input", "inner"), ("inner", "x"), ("inner", "y")]);
@@ -1566,6 +1906,82 @@ async fn a_second_value_from_a_binding_that_gives_one_goes_nowhere() {
     let report = r#"{"cause":"host","node":"a","calls":{"a":{"mayHaveActed":1}}}"#;
     assert_eq!(ran.failed(), (Ending::Failed, report.into()));
     assert!(ran.out.is_empty() && lab.said().iter().all(|it| it.starts_with("a ")));
+}
+
+/// A supplier can obey the break and still take its time to clean up. Nothing begins
+/// meanwhile, and the run does not wait longer than the patience of the host.
+#[tokio::test(start_paused = true)]
+async fn a_supplier_that_cleans_up_after_a_break_does_not_hide_why() {
+    struct Host {
+        beside: tokio::sync::Notify,
+        broken: tokio::sync::Notify,
+        cleanup: u64,
+    }
+    impl Calls for Host {
+        async fn call(
+            &self,
+            node: &Node,
+            _: &str,
+            input: &mut Input,
+            mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+        ) -> Result<(), Stop> {
+            assert!(input.next().await.is_some());
+            match node.name.as_str() {
+                "one" => {
+                    // Else the stop comes before the other call begins.
+                    self.beside.notified().await;
+                    assert!(give(json("1")).await.is_continue());
+                    assert!(give(json("2")).await.is_break());
+                    self.broken.notify_one();
+                    tokio::time::sleep(Duration::from_millis(self.cleanup)).await;
+                    Err(Stop::of(Cause::Host))
+                }
+                "beside" => {
+                    self.beside.notify_one();
+                    self.broken.notified().await;
+                    let _ = give(json("1")).await;
+                    Ok(())
+                }
+                name => unreachable!("{name} begins after the break"),
+            }
+        }
+    }
+    let inner = graph(&[("$input", "one"), ("one", "next")]);
+    let lab = Lab::default().with("inner", inner);
+    let beside = [("$input", "beside"), ("beside", "late")];
+    let direct = [&[("$input", "one"), ("one", "next")][..], &beside].concat();
+    let nested = [&[("$input", "inner")][..], &beside].concat();
+    for edges in [direct, nested] {
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        for (cleanup, took) in [(20, 20), (500, 100)] {
+            let host = Host {
+                beside: tokio::sync::Notify::new(),
+                broken: tokio::sync::Notify::new(),
+                cleanup,
+            };
+            let (mut one, ledger) = (Some(json("7")), Ledger::default());
+            let input = async || Ok(one.take());
+            let began = tokio::time::Instant::now();
+            let end = run(
+                &nest,
+                &host,
+                pace(9),
+                &ledger,
+                input,
+                async |_| Continue(()),
+            )
+            .await;
+            assert_eq!(began.elapsed(), Duration::from_millis(took));
+            let report = plain(&end.unwrap_err().1);
+            for part in [
+                r#""cause":"host","node":"one""#,
+                r#""one":{"mayHaveActed":1}"#,
+                r#""beside":{"completed":1}"#,
+            ] {
+                assert!(report.contains(part), "{part}: {report}");
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2202,8 +2618,8 @@ async fn the_input_can_be_output_as_it_is() {
     assert_eq!(ran.out, ["1.0"]);
 }
 
-/// A streaming host can obey Break immediately but still need time to
-/// finish cleanup. The failed delivery is already known to the graph.
+/// The supplier has all of its input, so it goes on after a delivery that failed.
+/// The run knows of that delivery at once, and begins nothing meanwhile.
 #[tokio::test(start_paused = true)]
 async fn a_failed_delivery_stops_dispatch_before_the_supplier_returns() {
     struct Host {
@@ -2211,7 +2627,7 @@ async fn a_failed_delivery_stops_dispatch_before_the_supplier_returns() {
         delivered: tokio::sync::Notify,
         accepted: Cell<Option<bool>>,
         started: RefCell<Vec<String>>,
-        cleanup: u64,
+        rest: u64,
     }
     impl Calls for Host {
         async fn call(
@@ -2230,11 +2646,8 @@ async fn a_failed_delivery_stops_dispatch_before_the_supplier_returns() {
                     let sent = give(json("123456789")).await;
                     self.accepted.set(Some(sent.is_continue()));
                     self.delivered.notify_one();
-                    if sent.is_break() {
-                        if self.cleanup != 0 {
-                            tokio::time::sleep(Duration::from_millis(self.cleanup)).await;
-                        }
-                        return Err(Stop::of(Cause::Host));
+                    if self.rest != 0 {
+                        tokio::time::sleep(Duration::from_millis(self.rest)).await;
                     }
                 }
                 "sibling" => {
@@ -2282,13 +2695,13 @@ async fn a_failed_delivery_stops_dispatch_before_the_supplier_returns() {
         .await
         .unwrap();
     for (nest, inside) in [(&nest, false), (&nested, true)] {
-        for (size, cleanup) in [(64, 20), (4, 0), (4, 20), (4, 500)] {
+        for (size, rest) in [(64, 20), (4, 0), (4, 20), (4, 500)] {
             let host = Host {
                 ready: tokio::sync::Notify::new(),
                 delivered: tokio::sync::Notify::new(),
                 accepted: Cell::default(),
                 started: RefCell::default(),
-                cleanup,
+                rest,
             };
             let mut pace = pace(5);
             pace.size.0 = size;
@@ -2309,16 +2722,15 @@ async fn a_failed_delivery_stops_dispatch_before_the_supplier_returns() {
                 .expect("the run ended");
             let mut starts = host.started.into_inner();
             starts.sort();
+            assert_eq!(host.accepted.get(), Some(true), "it is not cut off");
             if size == 64 {
-                assert_eq!(host.accepted.get(), Some(true));
                 end.unwrap();
                 assert_eq!(starts, ["destination", "late", "producer", "sibling"]);
             } else {
-                assert_eq!(host.accepted.get(), Some(false));
-                assert_eq!(starts, ["producer", "sibling"], "cleanup={cleanup}");
+                assert_eq!(starts, ["producer", "sibling"], "rest={rest}");
                 let (ending, report) = end.unwrap_err();
                 assert_eq!(ending, Ending::Failed);
-                if cleanup == 500 {
+                if rest == 500 {
                     assert_eq!(began.elapsed(), Duration::from_millis(100));
                 }
                 let sibling = report
@@ -2336,6 +2748,11 @@ async fn a_failed_delivery_stops_dispatch_before_the_supplier_returns() {
                 assert_eq!(report.stop.cause, Cause::Host);
                 assert_eq!(report.node.as_deref(), Some("destination"));
                 assert_eq!(report.stop.message.as_deref(), Some("it is too much"));
+                let mut calls = report.calls.iter();
+                let (_, producer) = calls.find(|(name, _)| name == "producer").unwrap();
+                let in_time = usize::from(rest != 500);
+                let ended = (producer.completed, producer.may_have_acted);
+                assert_eq!(ended, (in_time, 1 - in_time), "rest={rest}");
             }
         }
     }
