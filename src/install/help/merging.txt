@@ -19,13 +19,13 @@ where the binding and operation do not conflict.
 
 A new operation still brings all its bindings, even with --attach.
 If one has the key of a binding for another operation, --theirs takes
-the incoming binding and can leave the other operation unbound.
+the incoming binding. A warning names an operation left without one.
 
 Try --dry-run first. When only the attachment remains to decide, ob
-names the binding, its source and both operations. An earlier conflict
-may name just the operation or list the fields that differ. With -F json,
-look in conflicts for the key of each entry reported. Once you choose,
-the preview shows the patch and lists skipped bindings.
+names the binding, its source and both operations. Where the operation
+conflicts too, the hint has --theirs with each --attach that it needs.
+With -F json, each entry of conflicts has their keys in attach. Once you
+choose, the preview shows the patch and lists skipped bindings.
 
 ob never silently rebinds or rewrites a copied schema reference. A
 reference can reach into another operation of <from>, by JSON Pointer,
@@ -142,7 +142,7 @@ kept in a conflict), aliasesAdded
 <from>, with entry and slots, as ob source pull's). When there is nothing
 to bring in, the result is "no change". A merge refused for its conflicts
 prints, with -F json, a report of its own: applied false and conflicts,
-each with part, key, reason, message and locations, and for an operation
-the issues and notCompared ob compat gives.
+each with part, key, reason, message and locations, attach where --attach
+is needed, and for an operation the issues and notCompared ob compat gives.
 
 See 'ob help compatibility' for how ob compares the schemas.

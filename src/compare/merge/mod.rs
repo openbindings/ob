@@ -242,7 +242,8 @@ enum Reason {
     /// side to choose.
     Differs,
     /// A reference or a binding of <from> would be read against another
-    /// entry than in <from>, whichever side is chosen.
+    /// entry than in <from>. Neither side settles that, but --ours leaves a
+    /// binding out that only --attach brings.
     Rebinds,
     /// Bringing in a schema would change operations outside the merge.
     UsedOutside,
@@ -258,7 +259,7 @@ impl Reason {
             Self::Several => "several",
         }
     }
-    /// Whether a merge with either side chosen is refused for it too.
+    /// Whether it is no choice between two sides. Its hints go first.
     fn either_side(self) -> bool {
         matches!(self, Self::Rebinds | Self::Several)
     }
@@ -286,11 +287,13 @@ impl Hint {
             .map(|key| format!("--operation {}", text::shell(key)))
             .collect::<Vec<_>>()
             .join(" ");
+        let also = also + &attach_options(&ways.also_attach);
+        let attach = attach_options(&ways.attach);
         Some(match self {
             Self::Fixed(hint) => hint.clone(),
             Self::Sides => return merge.sides_hint(ways),
             Self::Schema if ways.theirs && !sides => {
-                format!("{}, or choose --theirs", references::RENAME)
+                format!("{}, or choose --theirs{attach}", references::RENAME)
             }
             Self::Schema if !also.is_empty() => format!(
                 "{}, or choose --theirs and also name {also}",
@@ -311,6 +314,10 @@ struct Ways {
     /// The operations of <from> that would have to be named too for --theirs
     /// not to be refused; none where it is not, or would be all the same.
     also: Vec<String>,
+    /// The bindings of <from> that --theirs needs --attach for, and those that
+    /// also naming the operations needs it for.
+    attach: Vec<String>,
+    also_attach: Vec<String>,
 }
 /// One reason a merge cannot be written: the entry that conflicts, and why,
 /// the lines that explain it, and the hints that resolve it.
@@ -322,6 +329,9 @@ struct Conflict {
     message: String,
     details: Vec<String>,
     members: Vec<String>,
+    /// The bindings of <from> that only --attach brings to the operation that
+    /// conflicts, or the binding itself.
+    attach: Vec<String>,
     hints: Vec<Hint>,
     /// The operations of <obi> outside the merge that use the entry.
     outside: Vec<String>,
@@ -341,6 +351,7 @@ impl Conflict {
             message,
             details: Vec::new(),
             members: Vec::new(),
+            attach: Vec::new(),
             hints: Vec::new(),
             outside: Vec::new(),
             places: Vec::new(),
@@ -380,6 +391,10 @@ impl Conflict {
                 "members",
                 report::strings(self.members.iter().map(String::as_str)),
             ));
+        }
+        if !self.attach.is_empty() {
+            let keys = self.attach.iter().map(String::as_str);
+            fields.push(("attach", report::strings(keys)));
         }
         if self.map == "operations" {
             fields.push(("issues", report::issues(&self.issues)));
@@ -513,6 +528,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     }
     let tense = Tense::of(args.get_flag("dry-run"));
     merge.selection_warnings(&mut edits, &checked, tense);
+    merge.unbound_warnings(&mut edits, &checked, tense);
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
         merge.consumer_warnings(&mut edits, &checked);
@@ -572,6 +588,33 @@ impl Merge<'_> {
     ) -> Result<std::result::Result<Candidate, Conflicts>> {
         Merge { choice, ..*self }.candidate(keys)
     }
+    /// The same, also naming each binding that nobody has chosen and that it
+    /// would be refused for: their keys, and what the merge then gives.
+    fn attaching(
+        &self,
+        choice: Choice,
+        keys: &BTreeSet<String>,
+    ) -> (
+        Vec<String>,
+        Result<std::result::Result<Candidate, Conflicts>>,
+    ) {
+        let found = self.under(choice, keys);
+        let named: Vec<String> = match &found {
+            Ok(Err(refused)) => refused.0.iter().flat_map(|c| &c.attach).cloned().collect(),
+            _ => Vec::new(),
+        };
+        if named.is_empty() {
+            return (named, found);
+        }
+        let attach: BTreeSet<String> = self.attach.iter().chain(&named).cloned().collect();
+        let merge = Merge {
+            choice,
+            attach: &attach,
+            ..*self
+        };
+        let found = merge.candidate(keys);
+        (named, found)
+    }
     /// What to choose, or also to name, for this merge, refused for
     /// `conflicts`, not to be refused, where one of their hints asks.
     fn ways(&self, keys: &BTreeSet<String>, conflicts: &Conflicts) -> Ways {
@@ -589,10 +632,10 @@ impl Merge<'_> {
                 .any(|hint| matches!(hint, Hint::Sides | Hint::Schema))
         {
             ways.ours = matches!(self.under(Choice::Ours, keys), Ok(Ok(_)));
-            match self.under(Choice::Theirs, keys) {
-                Ok(Ok(_)) => ways.theirs = true,
-                Ok(Err(conflicts)) => theirs = conflicts.0,
-                Err(_) => {}
+            match self.attaching(Choice::Theirs, keys) {
+                (attach, Ok(Ok(_))) => (ways.theirs, ways.attach) = (true, attach),
+                (_, Ok(Err(conflicts))) => theirs = conflicts.0,
+                (_, Err(_)) => {}
             }
         }
         // For a refused replacement we may be offering --theirs, while a
@@ -607,8 +650,8 @@ impl Merge<'_> {
         let also = references::also_named(self, &outside);
         if !keys.is_empty() && !also.is_empty() {
             let named = keys.iter().chain(&also).cloned().collect();
-            if matches!(self.under(choice, &named), Ok(Ok(_))) {
-                ways.also = also;
+            if let (attach, Ok(Ok(_))) = self.attaching(choice, &named) {
+                (ways.also, ways.also_attach) = (also, attach);
             }
         }
         ways
@@ -789,6 +832,41 @@ impl Merge<'_> {
                 text::visible(key),
                 now.len(),
                 text::series(&names, "and")
+            )));
+        }
+    }
+    /// An incoming binding that --theirs takes can have the key of <obi>'s
+    /// binding for another operation, so name each operation that loses its
+    /// last binding by that.
+    fn unbound_warnings(&self, e: &mut Edits, checked: &ConformantDocument, tense: Tense) {
+        let (has, gave) = match tense {
+            Tense::Done => ("now has", "gave"),
+            Tense::Would => ("would have", "would give"),
+        };
+        let ours = &self.ours.doc;
+        for key in crate::names::keys(ours.document().value().view(), "operations") {
+            let (Some(before), Some(after)) = (ours.operation(key), checked.operation(key)) else {
+                continue;
+            };
+            let had = before.bindings();
+            if had.is_empty() || !after.bindings().is_empty() {
+                continue;
+            }
+            let taken: Vec<String> = (had.iter())
+                .filter_map(|binding| {
+                    let now = checked.binding(binding.key())?;
+                    let to = now.operation_key();
+                    Some(format!(
+                        "binding {} to {}",
+                        merge_key(binding.key()),
+                        merge_key(&to)
+                    ))
+                })
+                .collect();
+            e.warnings.push(Warning::new(format!(
+                "{} {has} no binding, because --theirs {gave} {}",
+                merge_key(key),
+                text::series(&taken, "and")
             )));
         }
     }
@@ -1010,8 +1088,7 @@ impl Merge<'_> {
         let before = e.bindings_skipped.len();
         for binding in incoming.bindings() {
             let new = attached(&binding, local.key())?;
-            let old = self.ours.doc.binding(binding.key());
-            if old.is_some_and(|old| old.value().to_owned().semantic_eq(&new) == Some(true)) {
+            if !self.changes(binding.key(), &new) {
                 continue;
             }
             e.bindings_skipped
@@ -1026,6 +1103,25 @@ impl Merge<'_> {
             e.left_by_schemas = true;
         }
         Ok(())
+    }
+    /// Whether <obi> has no binding `key`, or another one than `new`.
+    fn changes(&self, key: &str, new: &JsonValue) -> bool {
+        let old = self.ours.doc.binding(key);
+        old.is_none_or(|old| old.value().to_owned().semantic_eq(new) != Some(true))
+    }
+    /// The bindings of `incoming` that only --attach brings to `local`, and that
+    /// nobody has named.
+    fn attachable(&self, incoming: &Operation, local: &Operation) -> Result<Vec<String>> {
+        let mut keys = Vec::new();
+        if self.bindings {
+            for binding in incoming.bindings() {
+                let (key, new) = (binding.key(), attached(&binding, local.key())?);
+                if can_attach(key) && !self.attach.contains(key) && self.changes(key, &new) {
+                    keys.push(key.to_owned());
+                }
+            }
+        }
+        Ok(keys)
     }
     /// Why `incoming`'s bindings cannot come with `local`, an operation the
     /// merge keeps: a binding of <from>'s operation must take <obi>'s inputs
@@ -1103,6 +1199,7 @@ impl Merge<'_> {
                 self.bind(e, incoming, key)?;
             }
             Choice::Neither => {
+                let attach = self.attachable(incoming, local)?;
                 let key = text::visible(key);
                 let published = text::visible(&row.required);
                 let matched = if local.key() == incoming.key() {
@@ -1133,6 +1230,7 @@ impl Merge<'_> {
                 .at(self.from, [row.required.as_str()])
                 .at(self.ours, [local.key()])
                 .compared(row);
+                conflict.attach = attach;
                 // The lines compat prints for the pair, where they are why it
                 // conflicts: each schema only <from> states, then whose
                 // callers each side breaks, with that side's issues.
@@ -1276,8 +1374,9 @@ impl Merge<'_> {
             text::visible(&self.ours.name)
         );
         let theirs = format!(
-            "take what {} has with --theirs",
-            text::visible(&self.from.name)
+            "take what {} has with --theirs{}",
+            text::visible(&self.from.name),
+            attach_options(&ways.attach)
         );
         match (ways.ours, ways.theirs) {
             (true, true) => Some(format!("{ours}, or {theirs}")),
@@ -1294,9 +1393,7 @@ impl Merge<'_> {
         for binding in incoming.bindings() {
             let new = attached(&binding, key)?;
             let existing = self.ours.doc.binding(binding.key());
-            let changed = existing
-                .as_ref()
-                .is_none_or(|old| old.value().to_owned().semantic_eq(&new) != Some(true));
+            let changed = self.changes(binding.key(), &new);
             let needs_choice = local.is_some() && changed && !self.attach.contains(binding.key());
             // Choosing a side settles collisions. Only the author can decide
             // that a donor binding implements an operation already here.
@@ -1321,7 +1418,8 @@ impl Merge<'_> {
                         let mut conflict =
                             self.differing("bindings", binding.key(), old.value(), new.view());
                         if needs_choice {
-                            conflict.details.push(attach_hint(binding.key()));
+                            conflict.details.push(attach_hint(binding.key(), true));
+                            conflict.attach = attach_keys(binding.key());
                         }
                         e.conflict(conflict.hint(Hint::Sides));
                     }
@@ -1356,7 +1454,8 @@ impl Merge<'_> {
                         .details
                         .push("the two operations have different descriptions".into());
                 }
-                conflict.details.push(attach_hint(binding.key()));
+                conflict.details.push(attach_hint(binding.key(), false));
+                conflict.attach = attach_keys(binding.key());
                 e.conflict(conflict.hint(Hint::Fixed(
                     "repeat --attach for each binding you choose for existing operations, or use --no-bindings to omit all bindings".into()
                 )));
@@ -1448,19 +1547,40 @@ fn merge_key(key: &str) -> Cow<'_, str> {
     }
 }
 
-fn attach_hint(key: &str) -> String {
-    if key.contains('\0') {
+/// An option with a key as its value, for a command to copy.
+fn option(name: &str, key: &str) -> String {
+    let between = if key.starts_with('-') { '=' } else { ' ' };
+    format!("{name}{between}{}", text::visible(&text::shell(key)))
+}
+fn attach_option(key: &str) -> String {
+    option("--attach", key)
+}
+/// The options for these bindings, each after a space.
+fn attach_options(keys: &[String]) -> String {
+    let options = keys.iter().map(|key| format!(" {}", attach_option(key)));
+    options.collect()
+}
+/// Whether a command line can hold the key.
+fn can_attach(key: &str) -> bool {
+    !key.contains('\0')
+}
+fn attach_keys(key: &str) -> Vec<String> {
+    can_attach(key)
+        .then(|| key.to_owned())
+        .into_iter()
+        .collect()
+}
+/// How to bring a binding that nobody has chosen. One that `replaces` a binding of
+/// <obi> also needs that side.
+fn attach_hint(key: &str, replaces: bool) -> String {
+    if !can_attach(key) {
         return "this binding key contains a null character. Rename it in your editor before using --attach".into();
     }
-    let flag = if key.starts_with('-') {
-        "--attach="
-    } else {
-        "--attach "
-    };
-    format!(
-        "to allow this binding, use {flag}{}",
-        text::visible(&text::shell(key))
-    )
+    let option = attach_option(key);
+    match replaces {
+        true => format!("to replace your binding with this one, use --theirs {option}"),
+        false => format!("to allow this binding, use {option}"),
+    }
 }
 fn descriptions_differ(incoming: &Operation, local: &Operation) -> bool {
     matches!((incoming.description(), local.description()), (Some(a), Some(b)) if a != b)

@@ -745,3 +745,4 @@
 {"name": "describe-nothing", "args": ["describe", "doc.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
 {"name": "describe-stdin", "args": ["describe", "-"], "files": {}}
 {"name": "describe-registered", "args": ["describe", "interface:acme"], "files": {}}
+{"name": "merge-attach-side", "args": ["merge", "doc.obi", "other.obi", "--dry-run"], "files": {"doc.obi": "compare-nonconformant/doc.obi", "other.obi": "merge-attach-side/other.obi"}}
