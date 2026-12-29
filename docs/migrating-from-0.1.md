@@ -354,7 +354,7 @@ would send in an address, or to another server. It says so.
 | `ob operation add`, `rename` or `remove`, `ob source remove` | Edit the file, then `ob validate x.json` |
 | `ob validate x.json --strict` | `ob validate x.json`, which has no `--strict` or `--skip-roles` |
 | `ob compat target.json candidate.json` | `ob compat candidate.json target.json`. **The order is reversed.** |
-| `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all` or `--yes`. Add `--dry-run` to look first. |
+| `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all` or `--yes`. Add `--dry-run` to look first. A new binding for an operation that you already have is refused until you name it with `--attach <binding>`, or leave it out with `--ours`. One that differs from yours under the same key needs `--theirs` and `--attach`. |
 | `ob diff a.json b.json` | `git diff`, or `ob compat` for what matters to callers |
 | `ob fetch <url>` | `ob get <url> x.json` |
 | `ob context set <url> --bearer-token -` | `ob context set x.json api @context.json` |

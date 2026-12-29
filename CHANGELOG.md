@@ -43,7 +43,10 @@ and is not kept.
   names the path and calls nothing. `ob shortcut remove` removes the word alone.
 - `ob describe ./tasks.obi.json` prints an OBI of the commands that a file has in
   `ob`, for scripts and other programs. Save it and call it with `ob invoke`. It
-  also takes a shortcut to a file, and names each operation that it leaves out.
+  also takes a shortcut to a file. It names each operation that it leaves out and
+  the reason, also where none remains and it ends with status 2. A file that is
+  missing or that `ob` cannot read is named with the reason (status 2), and so is
+  one that does not conform (status 3).
   The saved OBI holds the full path of the file and reads the file again at each
   call. So it follows later edits, not a shortcut that moves, and a call fails
   when the file is gone. An address is refused. Without a file, `ob describe`
@@ -53,7 +56,8 @@ and is not kept.
   shortcut. `ob` then runs neither (status 2), names what the shortcut stands for
   and says how to give it another word. The file path or the address still works,
   and so does the help of the command. A command of a registered interface that
-  begins with the word `describe` stops `ob describe` in the same way.
+  begins with the word `describe` stops `ob describe` in the same way, and `ob`
+  gives the `ob runtime unexpose` command that frees the word.
 - `ob list` shows the interfaces in this folder, and every shortcut with the file
   or address it stands for. `ob list <folder>` shows that folder alone. It looks at
   `.json` files, decides by the member `openbindings`, and lists one that breaks a
@@ -473,10 +477,19 @@ and is not kept.
 
 - `ob merge` asks which bindings may serve an operation that you already have. The
   same name and the same schemas do not show that two operations do the same job.
-  A binding that would be new or different there is refused (status 3) until you
-  name it with `--attach <binding>`, once for each. `--ours` leaves it out, and
-  `--no-bindings` leaves out all bindings. `--theirs` alone does not allow it.
-  An operation that is new to your document brings its bindings as before.
+  A binding that would be new there is refused (status 3) until you name it with
+  `--attach <binding>`, once for each. One that differs from yours under the same
+  key needs `--theirs` as well. `--ours` leaves both out, and `--no-bindings`
+  leaves out all bindings. `--theirs` alone allows neither. Where the operation
+  conflicts too, the hint has `--theirs` with each `--attach` that it needs. In
+  JSON, a conflict has the keys of those bindings in `attach`.
+  An operation that is new to your document brings its bindings as before. If one
+  of them takes the key of your binding for another operation with `--theirs`, a
+  warning names an operation that has no binding after that.
+- `ob merge` warns about a graph that comes without an operation that one of its
+  steps names, or whose step names an operation that you already had and that is
+  not the same. The warning names the graph, the step and the operation. The merge
+  goes on and changes neither.
 - Where both documents have a source of the same name with other content, `ob merge`
   no longer suggests replacing yours, which could send your bindings to another
   service. It says how to rename the source in a copy of the incoming document.
