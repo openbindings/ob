@@ -101,7 +101,11 @@ tar -xzf cli/aarch64-apple-darwin/ob-*.tar.gz -C "$HOME/ob-0.2" --strip-componen
 export PATH="$HOME/ob-0.2:$PATH"
 ```
 
-Then, in either case, give 0.2 a folder of its own while you try it.
+For this trial, choose a new configuration folder. If the path below already
+exists, choose an unused one. These examples use the default profile.
+Leave `OB_PROFILE` unset or set it to `default` in this terminal. With
+`OB_CONFIG_DIR` set, programs running as you can read the context files in
+that folder. Use only practice data.
 
 ```sh
 export OB_CONFIG_DIR="$HOME/ob-0.2-trial"
@@ -447,23 +451,36 @@ $ ob-0.1 operation exec interface.json getTask --input '{"id":"t_1"}'
 {"id":"t_1","title":"Fix the gate"}
 ```
 
-To make plain `ob` mean 0.1 again, open a new terminal, or remove the `export
-PATH` line for 0.2 if you added one to your shell's startup file. If you
-replaced the old program, copy the saved one back over it.
+If you want to remove the practice credential, do it while `ob` still runs
+0.2. Check with `ob --version` and return to the folder with the
+`tasks.obi.json` you made in step 4. Use the same account, `OB_PROFILE` and
+`OB_CONFIG_DIR` settings as in step 6. Leave any setting you did not use
+unset.
 
-To remove what 0.2 stored, first remove each credential, then delete the
-folder:
+Preview what would be removed. This leaves the stored context in place.
+
+```console
+$ ob context remove tasks.obi.json api --dry-run
+context profile default
+would remove the context stored for tasks.obi.json api, including any operation choices and renewal tokens
+```
+
+If the preview identifies the right document and source, remove their
+stored context from this profile. This does not revoke credentials at the
+service.
 
 ```console
 $ ob context remove tasks.obi.json api
 removed the context stored for tasks.obi.json api
-$ rm -r "$OB_CONFIG_DIR"
 ```
 
-If you ran 0.2 without `OB_CONFIG_DIR`, use the same `ob context remove`
-commands, then delete the `ob` folder named under [What 0.1 left on your
-machine](#what-01-left-on-your-machine). Leave the `openbindings` folder in the
-same table. It belongs to 0.1, and on macOS it is in a different place.
+If the context is already absent, there is nothing to remove. If removal
+fails, keep the 0.2 program and configuration folder so you can try again.
+Leave shared and default configuration folders in place.
+
+To make plain `ob` mean 0.1 again, open a new terminal, or remove the `export
+PATH` line for 0.2 if you added one to your shell's startup file. If you
+replaced the old program, copy the saved one back over it.
 
 Two limits on going back:
 
