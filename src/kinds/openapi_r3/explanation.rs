@@ -1787,7 +1787,14 @@ fn describe(
         && remedy.target() == "/media"
         && says("Set the binding's media to ")
         && (says("The selected request media ") || says(" to send the value as JSON."));
+    // A different body may satisfy the very same header declaration.
+    // Keep its diagnostic pointer without recommending source replacement.
+    // Only the adapter's fixed words can identify this case.
+    let generated_header_conflict = code == "body-unsendable"
+        && remedy.kind() == "description"
+        && says("does not match the pattern for header parameter ");
     if explanation.hints.is_empty()
+        && !generated_header_conflict
         && !omit_optional_body
         && !body_media_named
         && (diagnostic.response().is_none()
