@@ -740,3 +740,8 @@
 {"name": "invoke-encoded-query-unused", "args": ["invoke", "doc.obi", "read", "--no-input", "--input", "{\"q\":\"a\"}"], "files": {"doc.obi": "invoke-encoded-query-unused/doc.obi"}}
 {"name": "address-calls-inside", "args": ["invoke", "http://127.0.0.1:19940/calls-inside.obi", "read", "--no-input", "--yes"], "files": {}}
 {"name": "address-starts-program", "args": ["invoke", "http://127.0.0.1:19940/calls-inside.obi", "run", "--no-input", "--yes"], "files": {}}
+{"name": "describe-missing", "args": ["describe", "gone.obi"], "files": {}}
+{"name": "describe-nonconformant", "args": ["describe", "doc.obi"], "files": {"doc.obi": "round13/dangling.obi"}}
+{"name": "describe-nothing", "args": ["describe", "doc.obi"], "files": {"doc.obi": "compare-nonconformant/doc.obi"}}
+{"name": "describe-stdin", "args": ["describe", "-"], "files": {}}
+{"name": "describe-registered", "args": ["describe", "interface:acme"], "files": {}}

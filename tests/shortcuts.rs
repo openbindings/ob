@@ -366,6 +366,131 @@ fn a_new_builtin_and_a_saved_shortcut_cannot_silently_trade_places() {
     assert_eq!(fs::read(work.path("a.json")).unwrap(), original);
 }
 
+/// As a direct call does, and with the same words for a file and for a shortcut to it.
+#[test]
+fn describe_names_the_file_that_it_cannot_describe_and_why() {
+    let work = Work::new();
+    let dangling = json!({
+        "openbindings": "0.2.0", "operations": {"read": {}},
+        "bindings": {"read.api": {"operation": "read", "source": "gone"}}
+    });
+    for (word, content, code, says) in [
+        (
+            "gone",
+            None,
+            2,
+            &["does not exist (ERR_DOCUMENT_UNREADABLE)"][..],
+        ),
+        (
+            "broken",
+            Some(r#"{"openbindings":"#.to_owned()),
+            3,
+            &["is non-conformant (OBI-01)", ":1:"],
+        ),
+        (
+            "dangling",
+            Some(dangling.to_string()),
+            3,
+            &["is non-conformant (", "/bindings/read.api/source"],
+        ),
+        (
+            "older",
+            Some(r#"{"openbindings": "0.1.0", "operations": {}}"#.to_owned()),
+            3,
+            &["declares OpenBindings 0.1.0"],
+        ),
+    ] {
+        let file = format!("{word}.json");
+        work.file(&file, document("A", &["one"]));
+        work.ends(&["shortcut", "add", word, &file], 0);
+        match content {
+            Some(content) => work.file(&file, content),
+            None => fs::remove_file(work.path(&file)).unwrap(),
+        }
+        work.refuses(
+            &["describe", &file],
+            code,
+            &[&[&*format!("error: {file} ")][..], says].concat(),
+        );
+        let whole = format!("error: {} ", work.shown(&file));
+        work.refuses(&["describe", word], code, &[&[&*whole][..], says].concat());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn describe_says_that_it_may_not_read_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::new();
+    work.file("a.json", document("A", &["one"]));
+    let closed = fs::Permissions::from_mode(0o000);
+    fs::set_permissions(work.path("a.json"), closed).unwrap();
+    if fs::read(work.path("a.json")).is_ok() {
+        // Nothing is closed to this user.
+        return;
+    }
+    let says = ["cannot read a.json: permission denied (ERR_DOCUMENT_UNREADABLE)"];
+    work.refuses(&["describe", "a.json"], 2, &says);
+}
+
+#[test]
+fn describe_gives_the_reasons_where_it_leaves_out_every_operation() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["one", "two"]));
+    let left_out = |operation: &str| {
+        format!(
+            "warning: left out {operation}: cannot be called: the document has no binding for it\n"
+        )
+    };
+    let run = work.ends(&["describe", "a.json"], 2);
+    assert_eq!(
+        run.err,
+        format!(
+            "{}{}error: a.json has no command that can be described\nhint: ob show a.json shows its operations\n",
+            left_out("one"),
+            left_out("two")
+        )
+    );
+    assert!(run.out.is_empty());
+
+    let unknown = json!({
+        "openbindings": "0.2.0", "operations": {"read": {}},
+        "sources": {"api": {"kind": "acme.custom"}},
+        "bindings": {"read.api": {"operation": "read", "source": "api"}}
+    });
+    work.file("b.json", unknown.to_string());
+    let run = work.ends(&["describe", "b.json"], 2);
+    let why = "warning: left out read: cannot be called: this ob does not support the kind ";
+    assert!(run.err.starts_with(why), "{run:?}");
+    assert!(run.err.contains("acme.custom"), "{run:?}");
+}
+
+/// Nobody asked for a shortcut there.
+#[test]
+fn describe_refuses_what_is_no_file_in_its_own_words() {
+    let work = Work::new();
+    for (given, says) in [
+        (
+            "-",
+            [
+                "ob describe needs a local file, not standard input",
+                "hint: save the document to a file first",
+            ],
+        ),
+        (
+            "interface:tasks",
+            [
+                "ob describe needs a local file, not a registered interface",
+                "hint: ob runtime describe <name> prints an interface for its commands",
+            ],
+        ),
+    ] {
+        work.refuses(&["describe", given], 2, &says);
+        let run = work.ends(&["describe", given], 2);
+        assert!(!run.err.contains("shortcut"), "{run:?}");
+    }
+}
+
 #[test]
 fn a_store_that_ob_cannot_read_is_named_and_kept() {
     let work = Work::new();

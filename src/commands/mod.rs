@@ -96,7 +96,7 @@ pub(crate) fn root() -> Command {
         page(
             "describe",
             "Print an interface for the commands of ob or of a local file",
-            "Print an interface for the commands of ob or of a local file\n\nUsage: ob describe [<obi>]\n\nWith no argument, print the built-in command interface. With a file,\nprint its commands.\nThe result names the full file path. Edits at that path count at the next\ncall. As with ob invoke, a local file takes precedence over a shortcut of\nthe same name here.\n\nArguments:\n  <obi>    A local interface file or a shortcut to a file\n\nOptions:\n  -h, --help    Print help (see a summary with '-h')\n\nExit status:\n  0    Wrote the command interface\n  2    Bad arguments, a command conflict or a file ob cannot read or describe\n  See 'ob help exit-codes'.",
+            "Print an interface for the commands of ob or of a local file\n\nUsage: ob describe [<obi>]\n\nWith no argument, print the built-in command interface. With a file,\nprint its commands.\nThe result names the full file path. Edits at that path count at the next\ncall. As with ob invoke, a local file takes precedence over a shortcut of\nthe same name here.\n\nArguments:\n  <obi>    A local interface file or a shortcut to a file\n\nOptions:\n  -h, --help    Print help (see a summary with '-h')\n\nExit status:\n  0    Wrote the command interface\n  2    Bad arguments, a command conflict or a file ob cannot read or describe\n  3    The file declares a version outside the 0.2 line, does not conform or\n       cannot be judged\n  See 'ob help exit-codes'.",
             "ob describe [<obi>]",
         )
         .arg(positional("obi", false, false)),

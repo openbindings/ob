@@ -332,6 +332,10 @@ pub(super) fn target(given: &str) -> Result<String> {
     if obi::is_url(given) {
         return Ok(given.to_owned());
     }
+    full_path(given)
+}
+/// The full path of the file that a person's argument names.
+pub(super) fn full_path(given: &str) -> Result<String> {
     // An empty one, and a URL that ob does not read, are no path.
     if given.is_empty() || given.contains("://") {
         return Err(obi::missing(given));
@@ -372,7 +376,7 @@ fn look(given: &str, warnings: &Warnings) -> Result<std::result::Result<String, 
             read => read?,
         }
     } else {
-        Versioned::from_bytes(obi::file_bytes(given, &Run::here())?).loaded(given)?
+        file(given)?
     };
     match describe(&loaded) {
         Some(found) => Ok(Ok(found)),
@@ -383,6 +387,11 @@ fn look(given: &str, warnings: &Warnings) -> Result<std::result::Result<String, 
             "it can have no shortcut",
         )),
     }
+}
+/// A file as a command takes it that opens no pipe and no device: what it says, or
+/// why ob cannot read it.
+pub(super) fn file(given: &str) -> Result<Loaded> {
+    Versioned::from_bytes(obi::file_bytes(given, &Run::here())?).loaded(given)
 }
 /// Whether the same address could give a document at another time.
 fn passing(problem: &Problem) -> bool {

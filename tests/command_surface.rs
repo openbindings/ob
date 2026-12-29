@@ -203,7 +203,7 @@ fn describe_has_help_and_refuses_unknown_options_and_unreadable_files() {
         ),
         (
             ".",
-            "error: cannot read a conformant interface from the file\n",
+            "error: cannot read .: it is a directory (ERR_DOCUMENT_UNREADABLE)\nhint: give the path of a document inside the directory\n",
         ),
     ] {
         let output = ob().args(["describe", arg]).output().unwrap();

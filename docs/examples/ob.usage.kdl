@@ -736,6 +736,7 @@ cmd describe display_order=16 args_override_self=#false help="Print an interface
     arg "[obi]" help="A local interface file or a shortcut to a file" required=#false
     exit_code 0 "Wrote the command interface"
     exit_code 2 "Bad arguments, a command conflict or a file ob cannot read or describe"
+    exit_code 3 "The file declares a version outside the 0.2 line, does not conform or cannot be judged"
     complete obi type=path
 }
 cmd completion display_order=17 args_override_self=#false help="Print a shell completion script" unknown_flags=error {

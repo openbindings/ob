@@ -888,15 +888,13 @@ pub(super) fn described(
     checked_description(told)
 }
 
+/// The commands of a file in the same way. `path` leads to it from any folder.
 pub(in crate::install) fn described_file(
     path: &str,
+    document: &ConformantDocument,
 ) -> Result<(ConformantDocument, Vec<String>), String> {
-    let mut taken = Taken::of_file(path);
-    let document = taken
-        .conformant()
-        .ok_or("cannot read a conformant interface from the file")?;
     let support = Supported::new(path.to_owned(), None);
-    let commands = Exposure::new(&document, document_limits::preparation(), |operation| {
+    let commands = Exposure::new(document, document_limits::preparation(), |operation| {
         support.operation(operation)
     })
     .bare_is_no_input();
