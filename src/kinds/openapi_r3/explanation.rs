@@ -1650,10 +1650,7 @@ fn stopped_redirect(
         None => vec![hint.into()],
     };
     let remedy = diagnostic.remedy();
-    fields.insert(
-        "remedy".into(),
-        json!({"kind": remedy.kind(), "target": reported_target(remedy.kind(), remedy.target(), mask)}),
-    );
+    report_remedy(&mut fields, remedy, mask);
     fields.insert(
         "clientCause".into(),
         json!({"code": code, "reason": reason, "message": cause}),
@@ -1736,7 +1733,8 @@ fn describe(
     let remedy = diagnostic.remedy();
     let message = match (diagnostic.limit(), status) {
         _ if remedy.kind() == "context"
-            && (mask.context_pointer(remedy.target()) != remedy.target()
+            && (remedy.target_was_shortened()
+                || mask.context_pointer(remedy.target()) != remedy.target()
                 || (remedy.target().starts_with("/credentials/")
                     && !raw_message
                         .ends_with(&format!("Set context at {:?}.", remedy.target()))))
@@ -1774,13 +1772,7 @@ fn describe(
     // Keep a real context pointer for a program. A credential match
     // shortens it to a containing object. URI display alone only affects
     // the text for people, through [context_target].
-    fields.insert(
-        "remedy".into(),
-        json!({
-            "kind": remedy.kind(),
-            "target": reported_target(remedy.kind(), remedy.target(), mask),
-        }),
-    );
+    report_remedy(&mut fields, remedy, mask);
     let omit_optional_body = code == "body-unsendable"
         && remedy.kind() == "input"
         && raw_message.ends_with(" Leave the body out.");
@@ -1990,6 +1982,24 @@ fn describe(
     explanation.diagnostic = Some(fields);
 }
 
+// A context pointer may already have been shortened by the adapter.
+// The host may also withhold a member. A display-only abbreviation
+// does not change the address reported to programs.
+fn report_remedy(
+    fields: &mut Map<String, serde_json::Value>,
+    remedy: &openbindings_openapi::Remedy,
+    mask: &MessageMask,
+) {
+    let target = reported_target(remedy.kind(), remedy.target(), mask);
+    if remedy.kind() == "context" && (remedy.target_was_shortened() || target != remedy.target()) {
+        fields.insert("remedyTargetShortened".into(), true.into());
+    }
+    fields.insert(
+        "remedy".into(),
+        json!({"kind":remedy.kind(),"target":target}),
+    );
+}
+
 // The pinned adapter gives these rules fixed names. A credential can
 // coincide with part or all of a name. Keep other targets protected,
 // including a context member that happens to be named after a rule.
@@ -2015,7 +2025,7 @@ fn call_remedy(
     } else {
         remedy.target()
     };
-    let shortened = pointer != remedy.target();
+    let shortened = pointer != remedy.target() || remedy.target_was_shortened();
     let target = match kind {
         "resource" => mask.words(&crate::text::resource_url(remedy.target())),
         // The names of ob's settings.
@@ -2023,7 +2033,10 @@ fn call_remedy(
         "context" => mask.words(&context_target(pointer)),
         _ => reported_target(kind, remedy.target(), mask),
     };
-    let left_out = if shortened && mask.context_pointer(remedy.target()) == remedy.target() {
+    let left_out = if shortened
+        && !remedy.target_was_shortened()
+        && mask.context_pointer(remedy.target()) == remedy.target()
+    {
         ". The displayed name matches another context member. Use the exact name in the description or remedy.target with -F json"
     } else if kind == "context" {
         context_note(pointer)

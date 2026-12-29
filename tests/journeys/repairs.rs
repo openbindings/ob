@@ -2069,6 +2069,7 @@ fn an_omitted_header_is_repaired_where_the_call_got_its_value() {
             err["diagnostic"]["remedy"],
             json!({"kind":"context","target":pointer})
         );
+        assert!(err["diagnostic"].get("remedyTargetShortened").is_none());
         assert_eq!(err["mayHaveTakenEffect"], false);
         assert_eq!(
             err["hints"],
@@ -2153,6 +2154,7 @@ fn a_masked_context_root_has_a_readable_file_hint() {
         err["hints"],
         json!(["correct the context object in the file supplied with --context"])
     );
+    assert_eq!(err["diagnostic"]["remedyTargetShortened"], true);
     assert_eq!(err["mayHaveTakenEffect"], false);
     j.finish();
 }
@@ -2304,6 +2306,7 @@ fn a_hidden_context_name_does_not_become_an_instruction_to_edit_another_key() {
             error["diagnostic"]["remedy"],
             json!({"kind":"context","target":parent})
         );
+        assert_eq!(error["diagnostic"]["remedyTargetShortened"], true);
         assert_eq!(error["mayHaveTakenEffect"], false);
         assert_eq!(
             error["hints"],
@@ -2345,6 +2348,7 @@ fn a_hidden_uri_does_not_direct_a_repair_to_its_display_name() {
         error["diagnostic"]["remedy"],
         json!({"kind":"context","target":origin})
     );
+    assert_eq!(error["diagnostic"]["remedyTargetShortened"], true);
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(
         !error["message"]
@@ -2373,6 +2377,7 @@ fn a_displayed_uri_cannot_redirect_a_person_to_another_key() {
     let parent = format!("/credentials/{}", host.url.replace('/', "~1"));
     let pointer = error["diagnostic"]["remedy"]["target"].as_str().unwrap();
     assert!(context.pointer(pointer) == Some(&json!(5)));
+    assert!(error["diagnostic"].get("remedyTargetShortened").is_none());
     assert_eq!(error["mayHaveTakenEffect"], false);
     assert!(
         !error["message"]
