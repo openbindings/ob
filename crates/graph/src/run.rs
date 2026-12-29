@@ -56,6 +56,9 @@ pub struct Tells {
     /// Values in the graph queue, excluding anything already handed to
     /// the host. A bridge must report its own known losses separately.
     waiting: AtomicUsize,
+    /// Values handed to the host, including any awaiting its next handoff.
+    /// A retry reuses these values without reading them from the graph again.
+    forwarded: AtomicUsize,
     lost: Option<(usize, watch::Sender<Option<usize>>)>,
     did_nothing: AtomicBool,
     asked_again: AtomicBool,
@@ -116,9 +119,19 @@ impl Tells {
     /// The call has said it takes no more input (OG-033). Keep it open
     /// for its final reply, but a waiting value already stops the run.
     pub fn takes_no_more(&self) {
+        self.decline(None);
+    }
+    /// The invocation explicitly closed input after accepting this many
+    /// values from the bridge. Include queued values it accepted even if
+    /// the host cannot yet tell whether the supplier read them.
+    pub fn takes_no_more_after(&self, accepted: usize) {
+        self.decline(Some(accepted));
+    }
+    fn decline(&self, accepted: Option<usize>) {
         self.takes_no_more.store(true, SeqCst);
         self.closed.store(true, SeqCst);
-        if self.waiting.load(SeqCst) != 0
+        if (self.waiting.load(SeqCst) != 0
+            || accepted.is_some_and(|n| self.forwarded.load(SeqCst) > n))
             && let Some((at, lost)) = &self.lost
             && !self.stopped.swap(true, SeqCst)
         {
@@ -186,6 +199,9 @@ impl Input {
     pub async fn next_for_forwarding(&mut self) -> Option<JsonValue> {
         let value = self.read().await;
         if value.is_some() {
+            // A concurrent decline checks the queue first. Make the host's
+            // receipt visible before the value leaves the queue count.
+            self.tells.forwarded.fetch_add(1, SeqCst);
             self.tells.waiting.fetch_sub(1, SeqCst);
         }
         if self.tells.stopped()

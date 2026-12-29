@@ -162,7 +162,10 @@ impl Step {
         self.acted.clone()
     }
     pub(super) fn takes_no_more(&self) {
-        self.tells.takes_no_more();
+        // Only an explicit input closure supplies this evidence. A
+        // context challenge by itself can still permit a second attempt.
+        self.tells
+            .takes_no_more_after(self.accepted.load(Ordering::Relaxed));
     }
     /// Whether the supplier may be asked once more, after it refused a sign-in.
     pub(super) fn may_ask_again(&self) -> bool {

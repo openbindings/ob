@@ -2655,6 +2655,8 @@ async fn a_live_call_that_declines_a_value_stops_new_work_on_every_branch() {
     enum Second {
         None,
         Accepted,
+        Buffered,
+        Forwarded,
         Before,
         After,
     }
@@ -2682,7 +2684,7 @@ async fn a_live_call_that_declines_a_value_stops_new_work_on_every_branch() {
             assert_eq!(input.next().await.unwrap().text(), "1");
             if node.name == "p" {
                 match self.second {
-                    Second::Accepted => {
+                    Second::Accepted | Second::Buffered | Second::Forwarded => {
                         // The bridge already took this value. The graph
                         // cannot infer what the supplier did with it.
                         assert_eq!(input.next_for_forwarding().await.unwrap().text(), "2");
@@ -2690,7 +2692,20 @@ async fn a_live_call_that_declines_a_value_stops_new_work_on_every_branch() {
                     Second::Before => self.queued.notified().await,
                     _ => {}
                 }
-                input.tells().takes_no_more();
+                // What reached the host can still be waiting there when
+                // the receiver declines the rest of the input.
+                let tells = input.tells();
+                match self.second {
+                    Second::Buffered => {
+                        tells.takes_no_more_after(1);
+                        assert!(!tells.may_ask_again());
+                    }
+                    Second::Forwarded => {
+                        tells.takes_no_more_after(2);
+                        assert!(tells.may_ask_again());
+                    }
+                    _ => tells.takes_no_more(),
+                }
                 self.closed.notify_one();
             } else {
                 while input.next().await.is_some() {}
@@ -2711,6 +2726,8 @@ async fn a_live_call_that_declines_a_value_stops_new_work_on_every_branch() {
         for second in [
             Second::None,
             Second::Accepted,
+            Second::Buffered,
+            Second::Forwarded,
             Second::Before,
             Second::After,
         ] {
@@ -2750,9 +2767,11 @@ async fn a_live_call_that_declines_a_value_stops_new_work_on_every_branch() {
                 // When the notice comes first the caller must not be
                 // polled again after reaching the closed receiver.
                 Second::After | Second::None => assert_eq!(sent, 2),
-                Second::Before | Second::Accepted => assert_eq!(sent, 3),
+                Second::Before | Second::Accepted | Second::Buffered | Second::Forwarded => {
+                    assert_eq!(sent, 3)
+                }
             }
-            if matches!(second, Second::Before | Second::After) {
+            if matches!(second, Second::Before | Second::After | Second::Buffered) {
                 let (ending, report) = result.unwrap_err();
                 assert_eq!(
                     (ending, report.stop.cause),
