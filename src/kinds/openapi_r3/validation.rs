@@ -197,13 +197,23 @@ fn refusal_problem(refusal: &openbindings_openapi::Refusal, message: String) -> 
         at: None,
         message: message.clone(),
         code: qualified(refusal.code()),
-        hint: (remedy.kind() == "context").then(|| {
+        hint: if super::explanation::generated_header_conflict(refusal) {
+            Some("check which declared media types satisfy the Content-Type pattern for the intended body".into())
+        } else if remedy.kind() == "context" {
             let note = super::explanation::context_note(target);
             let target = super::explanation::context_target(target);
             let target = crate::text::visible(&target);
-            let member = if target == "/server/baseUrl" { "server.baseUrl" } else { &target };
-            format!("supply context member {member} with --context @FILE or store it with ob context set{note}")
-        }),
+            let member = if target == "/server/baseUrl" {
+                "server.baseUrl"
+            } else {
+                &target
+            };
+            Some(format!(
+                "supply context member {member} with --context @FILE or store it with ob context set{note}"
+            ))
+        } else {
+            None
+        },
         explanation: Some(BindingExplanation {
             at: at.into(),
             message,

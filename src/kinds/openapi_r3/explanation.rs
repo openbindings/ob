@@ -1698,6 +1698,24 @@ fn without_context_edit(
     )
 }
 
+fn fixed_words(refusal: &openbindings_openapi::Refusal, phrase: &str) -> bool {
+    refusal.message_spans().is_some_and(|spans| {
+        spans.iter().any(|span| {
+            matches!(span, openbindings_openapi::MessageSpan::Fixed(words)
+                if words.contains(phrase))
+        })
+    })
+}
+
+// A different body or media choice may satisfy the same header declaration.
+// Identify this before converting a typed refusal to a binding finding.
+// Document text in a value span cannot suppress a genuine source repair.
+pub(super) fn generated_header_conflict(refusal: &openbindings_openapi::Refusal) -> bool {
+    refusal.code() == "body-unsendable"
+        && refusal.remedy().kind() == "description"
+        && fixed_words(refusal, "does not match the pattern for header parameter ")
+}
+
 fn describe(
     diagnostic: &OpenApiDiagnostic,
     exchange: &Exchange,
@@ -1754,17 +1772,7 @@ fn describe(
     let omit_optional_body = code == "body-unsendable"
         && remedy.kind() == "input"
         && raw_message.ends_with(" Leave the body out.");
-    let says = |phrase| {
-        diagnostic
-            .refusal()
-            .and_then(|refusal| refusal.message_spans())
-            .is_some_and(|spans| {
-                spans.iter().any(|span| {
-                    matches!(span, openbindings_openapi::MessageSpan::Fixed(words)
-                        if words.contains(phrase))
-                })
-            })
-    };
+    let says = |phrase| diagnostic.refusal().is_some_and(|r| fixed_words(r, phrase));
     if matches!(code, "security-unusable" | "parameter-required-absent")
         && let Some(binding) = hints.and_then(CallHints::binding)
         && let Some(operation) = super::description::bound_operation(binding)
@@ -1787,14 +1795,8 @@ fn describe(
         && remedy.target() == "/media"
         && says("Set the binding's media to ")
         && (says("The selected request media ") || says(" to send the value as JSON."));
-    // A different body may satisfy the very same header declaration.
-    // Keep its diagnostic pointer without recommending source replacement.
-    // Only the adapter's fixed words can identify this case.
-    let generated_header_conflict = code == "body-unsendable"
-        && remedy.kind() == "description"
-        && says("does not match the pattern for header parameter ");
     if explanation.hints.is_empty()
-        && !generated_header_conflict
+        && !diagnostic.refusal().is_some_and(generated_header_conflict)
         && !omit_optional_body
         && !body_media_named
         && (diagnostic.response().is_none()
