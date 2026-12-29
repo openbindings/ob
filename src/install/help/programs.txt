@@ -18,8 +18,18 @@ address ob starts none (see "An interface at an address").
 
 A file is yours, wherever its content came from: ob does not ask about an OBI
 that you saved with ob get or curl, nor about what ob merge or ob source add
-brought into your own. ob get, ob merge and ob source add warn when they bring a
-binding that runs a program, and name the program.
+brought into your own.
+
+ob get warns about Usage bindings. When ob merge reads the other OBI from
+an address, it warns about new Usage bindings and changes to their operation
+name, binding data or source data. Changing only the source key does not
+trigger this warning. ob source add can also warn when a copied source
+changes what a binding runs. The warning lists the tool names ob can read
+from the Usage files.
+
+If you merge from a file or standard input or copy a source from a file,
+you get no such warning. Use --preflight to check the program, arguments
+and working folder before calling the saved file.
 
 For an interface that you registered from an address, ob shows the program, its
 words, its folder, which variables it gets and the start of its input first, and

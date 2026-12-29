@@ -173,7 +173,10 @@ impl Edits {
             .sort_by_cached_key(|(pointer, _)| place(from, pointer));
     }
     fn conflict(&mut self, conflict: Conflict) {
-        if !self.conflicts.iter().any(|c| c.message == conflict.message) {
+        // Escaped display text can coincide for distinct document keys.
+        if !self.conflicts.iter().any(|c| {
+            c.map == conflict.map && c.key == conflict.key && c.message == conflict.message
+        }) {
             self.conflicts.push(conflict);
         }
     }
@@ -422,6 +425,8 @@ struct Merge<'a> {
     roles: &'a Roles,
     choice: Choice,
     bindings: bool,
+    /// Exact incoming binding keys the author chose for existing operations.
+    attach: &'a BTreeSet<String>,
 }
 pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let path = arg(args, "obi");
@@ -453,6 +458,23 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
         },
     )?;
     let keys = selected(args, &from)?;
+    let mut attach = BTreeSet::new();
+    for name in args.get_many::<String>("attach").into_iter().flatten() {
+        let Some(binding) = from.doc.binding(name) else {
+            return Err(trouble(format!(
+                "no binding {} in {}",
+                merge_key(name),
+                text::visible(&from.name)
+            )));
+        };
+        if !keys.is_empty() && !keys.contains(&*binding.operation_key()) {
+            return Err(trouble(format!(
+                "binding {} is outside the operations selected by --operation",
+                merge_key(name)
+            )));
+        }
+        attach.insert(name.clone());
+    }
     let merge = Merge {
         from: &from,
         ours: &ours,
@@ -467,6 +489,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
             Choice::Neither
         },
         bindings: !args.get_flag("no-bindings"),
+        attach: &attach,
     };
     let (mut edits, result, checked) = match merge.candidate(&keys)? {
         Ok(candidate) => candidate,
@@ -760,7 +783,7 @@ impl Merge<'_> {
                 Tense::Done => "now has",
                 Tense::Would => "would have",
             };
-            let names: Vec<_> = now.iter().map(|b| text::visible(b)).collect();
+            let names: Vec<_> = now.iter().map(|b| merge_key(b)).collect();
             e.warnings.push(Warning::new(format!(
                 "{} {has} {} bindings, {}; a call must choose one with --binding",
                 text::visible(key),
@@ -936,7 +959,13 @@ impl Merge<'_> {
         if self.from.doc.retains_native_chains() && descriptions_differ(incoming, local) {
             return Ok(false);
         }
-        let has_bindings = self.bindings && !incoming.bindings().is_empty();
+        // A binding explicitly left out cannot force --theirs to replace
+        // an otherwise compatible operation for its sake.
+        let has_bindings = self.bindings
+            && incoming
+                .bindings()
+                .iter()
+                .any(|binding| self.attach.is_empty() || self.attach.contains(binding.key()));
         let kept_out = if has_bindings {
             self.unbindable(incoming, local, row, affected)
         } else {
@@ -1198,34 +1227,16 @@ impl Merge<'_> {
             .at(self.from, [key.as_str()])
             .at(self.ours, [key.as_str()])
     }
-    /// The route that takes <from>'s source `key`, of `kind` in both
-    /// documents, where a merge never swaps one (choice 79): replace <obi>'s
-    /// with it through source add, which reports what it removes, then merge
-    /// again. Source add copies kind and data. Without a side, other
-    /// differences still need --theirs. The command, too
-    /// long for the hint's line, goes on the next (STYLE S6); each argument
-    /// is quoted for the shell, and a document read from standard input,
-    /// which cannot be read again, is its placeholder.
-    fn take_source(&self, key: &str, other_differences: bool) -> String {
-        let (file, save) = if self.from.argument == "-" || obi::read_only(&self.from.argument) {
-            ("<file>", "save the donor to a file, ")
+    /// A source edit takes effect independently of any later merge. Keep the
+    /// original file intact while the author separates the two sources.
+    fn source_hint(&self) -> String {
+        let copy = if self.from.argument == "-" || obi::read_only(&self.from.argument) {
+            "save the donor to a file of its own"
         } else {
-            (self.from.argument.as_str(), "")
-        };
-        let selector = text::document_argument(&format!("{file}#/sources/{key}")).into_owned();
-        let retry = match self.choice {
-            Choice::Ours => "merge again with --ours",
-            Choice::Neither if other_differences => {
-                "rerun the same merge with --theirs, which applies to every remaining conflict"
-            }
-            _ => "merge again",
+            "work on a copy of the incoming file"
         };
         format!(
-            "to take {}'s source {}, {save}replace yours with it, then {retry}:\n    ob source add {} {} --from {selector} --replace",
-            text::visible(&self.from.name),
-            text::visible(key),
-            validate::operand(&self.ours.argument, self.ours.placeholder),
-            text::shell(key)
+            "{copy}. In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run"
         )
     }
     /// A binding or source the two documents hold differently.
@@ -1249,7 +1260,7 @@ impl Merge<'_> {
             format!(
                 "{} {} differs between {} and {} in {names}",
                 noun(map),
-                text::visible(key),
+                merge_key(key),
                 text::visible(&self.ours.name),
                 text::visible(&self.from.name)
             ),
@@ -1279,11 +1290,27 @@ impl Merge<'_> {
         if !self.bindings {
             return Ok(());
         }
+        let local = self.ours.doc.operation(key);
         for binding in incoming.bindings() {
             let new = attached(&binding, key)?;
             let existing = self.ours.doc.binding(binding.key());
+            let changed = existing
+                .as_ref()
+                .is_none_or(|old| old.value().to_owned().semantic_eq(&new) != Some(true));
+            let needs_choice = local.is_some() && changed && !self.attach.contains(binding.key());
+            // Choosing a side settles collisions. Only the author can decide
+            // that a donor binding implements an operation already here.
+            if needs_choice && (!self.attach.is_empty() || self.choice == Choice::Ours) {
+                if self.choice == Choice::Ours && existing.is_some() {
+                    e.keep("bindings", binding.key());
+                } else {
+                    e.bindings_skipped
+                        .push((entry("bindings", binding.key()), "not chosen with --attach"));
+                }
+                continue;
+            }
             if let Some(old) = &existing
-                && old.value().to_owned().semantic_eq(&new) != Some(true)
+                && changed
             {
                 match self.choice {
                     Choice::Ours => {
@@ -1291,13 +1318,49 @@ impl Merge<'_> {
                         continue;
                     }
                     Choice::Neither => {
-                        e.conflict(
-                            self.differing("bindings", binding.key(), old.value(), new.view())
-                                .hint(Hint::Sides),
-                        );
+                        let mut conflict =
+                            self.differing("bindings", binding.key(), old.value(), new.view());
+                        if needs_choice {
+                            conflict.details.push(attach_hint(binding.key()));
+                        }
+                        e.conflict(conflict.hint(Hint::Sides));
                     }
                     Choice::Theirs => {}
                 }
+            }
+            if needs_choice && (existing.is_none() || self.choice == Choice::Theirs) {
+                let source = binding.source();
+                let mut conflict = Conflict::new(
+                    "bindings",
+                    binding.key(),
+                    Reason::Rebinds,
+                    format!(
+                        "binding {} for {} in {} would let {} in {} call source {}",
+                        merge_key(binding.key()),
+                        merge_key(incoming.key()),
+                        text::visible(&self.from.name),
+                        merge_key(key),
+                        text::visible(&self.ours.name),
+                        merge_key(source.key())
+                    ),
+                )
+                .at(self.from, [binding.key()]);
+                conflict
+                    .places
+                    .extend(Location::new(self.ours, &entry("operations", key)));
+                if local
+                    .as_ref()
+                    .is_some_and(|op| descriptions_differ(incoming, op))
+                {
+                    conflict
+                        .details
+                        .push("the two operations have different descriptions".into());
+                }
+                conflict.details.push(attach_hint(binding.key()));
+                e.conflict(conflict.hint(Hint::Fixed(
+                    "repeat --attach for each binding you choose for existing operations, or use --no-bindings to omit all bindings".into()
+                )));
+                continue;
             }
             e.from_bindings.insert(binding.key().to_owned());
             e.set(
@@ -1339,16 +1402,19 @@ impl Merge<'_> {
                             text::visible(&self.ours.name)
                         ),
                     ))
+                    .hint(Hint::Fixed(self.source_hint()))
                     .hint(Hint::Fixed(
-                        "rename one of the two sources in your editor, with the bindings that name it, to make room"
-                            .into(),
+                        "replacing a source can redirect or break existing bindings even if the next merge fails".into(),
                     ));
-                if old.kind() == source.kind() && source.data().is_some() {
-                    let differences = differing_members(old.value(), new.view());
-                    let other_differences = differences
+                if old.kind() == source.kind()
+                    && source.data().is_some()
+                    && differing_members(old.value(), new.view())
                         .iter()
-                        .any(|name| name != "kind" && name != "data");
-                    conflict = conflict.hint(Hint::Fixed(self.take_source(key, other_differences)));
+                        .any(|name| name != "kind" && name != "data")
+                {
+                    conflict = conflict.hint(Hint::Fixed(
+                        "review the other source fields too, including any pull settings. Copying kind and data alone omits them".into(),
+                    ));
                 }
                 e.conflict(conflict);
                 return Ok(());
@@ -1371,6 +1437,30 @@ impl Merge<'_> {
         e.set("sources", key, new, existing.as_ref().map(|s| s.value()));
         Ok(())
     }
+}
+/// Keep a key distinct from an escape sequence or a list of keys, including
+/// when showing which bindings were brought and which stayed out.
+fn merge_key(key: &str) -> Cow<'_, str> {
+    if key.contains(['\\', '"', ',']) || key.chars().any(text::needs_escape) {
+        Cow::Owned(crate::json::quoted(key))
+    } else {
+        Cow::Borrowed(key)
+    }
+}
+
+fn attach_hint(key: &str) -> String {
+    if key.contains('\0') {
+        return "this binding key contains a null character. Rename it in your editor before using --attach".into();
+    }
+    let flag = if key.starts_with('-') {
+        "--attach="
+    } else {
+        "--attach "
+    };
+    format!(
+        "to allow this binding, use {flag}{}",
+        text::visible(&text::shell(key))
+    )
 }
 fn descriptions_differ(incoming: &Operation, local: &Operation) -> bool {
     matches!((incoming.description(), local.description()), (Some(a), Some(b)) if a != b)
@@ -1651,7 +1741,14 @@ fn summary(e: &Edits, changed: bool, tense: Tense, from: &str) -> String {
             continue;
         }
         let part = noun(map);
-        let keys_text = text::visible(&keys.join(", ")).into_owned();
+        let keys_text = if map == "bindings" {
+            keys.iter()
+                .map(|key| merge_key(key))
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            text::visible(&keys.join(", ")).into_owned()
+        };
         let action = tense.verb(action);
         parts.push(match keys.len() {
             1 => format!("{action} {part} {keys_text}{fact}"),

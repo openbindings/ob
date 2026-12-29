@@ -195,6 +195,9 @@ cmd merge display_order=5 args_override_self=#false help="Bring operations in fr
     flag --operation help="Merge only this operation of <from>, named by key or alias (repeatable)" var=#true {
         arg <name>
     }
+    flag --attach help="Allow this binding of <from> for an existing operation (repeatable)" var=#true conflicts=--no-bindings {
+        arg <binding>
+    }
     flag --no-bindings help="Bring in no bindings or sources" default="false"
     flag --ours help="Where the documents conflict, keep what <obi> has" conflicts=--theirs default="false"
     flag --theirs help="Where the documents conflict, take what <from> has" default="false"
@@ -217,6 +220,7 @@ cmd merge display_order=5 args_override_self=#false help="Bring operations in fr
     complete obi type=path
     complete from type=path
     complete name type=none
+    complete binding type=none
     complete format type=none
 }
 cmd bundle display_order=6 args_override_self=#false help="Embed the external schemas the document references" unknown_flags=error {

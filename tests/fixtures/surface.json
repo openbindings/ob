@@ -414,7 +414,7 @@
       "id": "merge",
       "usage": "ob merge [options] <obi> <from>",
       "summary": "Bring operations in from another document",
-      "description": "Copy operations from <from> into <obi>, with the named schemas, bindings\nand sources they need. Each keeps its key and aliases, so an operation\ncopied from a shared contract claims correspondence with it. --ours or\n--theirs settles a conflict. To claim a shared contract's name for an\noperation you already have instead, add the name to its aliases in your\neditor; ob compat checks the claim.\n\nUse --operation to copy selected operations. By default they bring the\nnamed schemas their input and output reach, plus their bindings and the\nsources those use. Use --no-bindings to copy just operations and schemas.\nDependencies stay in the original document.\n\nob leaves identical entries in place and skips operations that are\nalready compatible and have the schemas the incoming operations state.\nIf entries conflict, choose --ours to keep yours or --theirs to take\nthe incoming entries where possible. A source with the same key and\ndifferent data still needs an edit before the merge can proceed.\n\nUse --dry-run to see what would change. See 'ob help merging' for\nconflicts, references, aliases and reports.",
+      "description": "Copy operations from <from> into <obi>, with the named schemas, bindings\nand sources they need. Each keeps its key and aliases, so an operation\ncopied from a shared contract claims correspondence with it. --ours or\n--theirs settles a conflict. To claim a shared contract's name for an\noperation you already have instead, add the name to its aliases in your\neditor; ob compat checks the claim.\n\nUse --operation to copy selected operations. New operations bring their\nbindings and sources. For an operation you already have, use --attach\nwith each incoming binding key you want to add or replace. Without it,\nob refuses the attachment unless you use --ours to leave it out.\n--theirs alone never authorizes it. Use --no-bindings to copy just\noperations and schemas. Dependencies stay in the original document.\n\nob leaves identical entries in place and skips operations that are\nalready compatible and have the schemas the incoming operations state.\nIf entries conflict, choose --ours to keep yours or --theirs to take\nthe incoming entries where possible. A source with the same key and\ndifferent data still needs an edit before the merge can proceed.\n\nUse --dry-run to see what would change. See 'ob help merging' for\nconflicts, references, aliases and reports.",
       "examples": "  # Copy in the operation that Acme's shared contract adds\n  ob merge tasks.obi.json acme-tasks.obi.json \\\n    --operation acme.tasks.deleteTask --no-bindings\n\n  # Preview: add what is missing, keep your own where they conflict\n  ob merge tasks.obi.json acme-tasks.obi.json --ours --dry-run\n\n  # Start a new document from a shared contract\n  ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json",
       "exitStatus": "  0    merged, or \"no change\"\n  1    no document is published at the origin given as <from>\n  2    bad arguments, a name that does not exist, or unreadable input\n  3    refused, nothing written: a conflict, a reference that would\n       change meaning, an unsafe schema change, or a document that\n       does not conform or uses an unsupported version\n  See 'ob help exit-codes'.",
       "arguments": [
@@ -479,6 +479,15 @@
         },
         {
           "name": "operation",
+          "short": null,
+          "takesValue": true,
+          "optionalValue": false,
+          "repeatable": true,
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "attach",
           "short": null,
           "takesValue": true,
           "optionalValue": false,

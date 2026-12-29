@@ -710,6 +710,31 @@ fn brought(what: &str, them: &str) -> String {
 }
 const EMPTY: &str = r#"{"openbindings":"0.2.0","operations":{}}"#;
 
+#[test]
+fn programs_help_distinguishes_a_local_merge_from_a_fetched_one() {
+    let desk = Desk::new();
+    desk.write("mine.json", EMPTY);
+    let preview = desk.run(&["merge", "mine.json", "notes.obi.json", "--dry-run"]);
+    assert_eq!(preview.code, Some(0), "{preview:?}");
+    assert!(preview.err.contains("addNote"), "{preview:?}");
+    assert!(!preview.err.contains("on this computer"), "{preview:?}");
+    assert_eq!(desk.read("mine.json"), EMPTY);
+
+    let help = desk.run(&["help", "programs"]);
+    assert_eq!(help.code, Some(0), "{help:?}");
+    let text = help.out.replace('\n', " ");
+    for part in [
+        "ob merge reads the other OBI from an address, it warns about new Usage bindings",
+        "changes to their operation name, binding data or source data",
+        "Changing only the source key does not trigger this warning",
+        "merge from a file or standard input or copy a source from a file, you get no such warning",
+        "Use --preflight to check the program, arguments and working folder",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(desk.starts(), 0);
+}
+
 /// ob writes the merged file itself and knows where the program came from, so
 /// it says that it will not ask, and then does not.
 #[test]
@@ -752,8 +777,30 @@ fn a_merge_says_that_a_fetched_program_will_run_without_a_question() {
         let mut mine = obi();
         mine["bindings"]["addNote.notes"]["data"]["input"] = json!({"args": {"title": "title"}});
         desk.write("mine.json", &mine.to_string());
-        let theirs = done(&[&merge[..], &["--theirs", "-F", "json"]].concat());
+        // Choosing a side does not attach a changed binding to an existing operation.
+        let original = desk.read("mine.json");
+        let refused = desk.run(&[&merge[..], &["--theirs", "-F", "json"]].concat());
+        assert_eq!(refused.code, Some(3), "{refused:?}");
+        assert!(
+            refused.err.contains("--attach addNote.notes"),
+            "{refused:?}"
+        );
+        let conflict: Value = serde_json::from_str(&refused.out).unwrap();
+        assert_eq!(conflict["applied"], false, "{conflict}");
+        let binding = &conflict["conflicts"][0];
+        assert_eq!(binding["part"], "binding", "{conflict}");
+        assert_eq!(binding["key"], "addNote.notes", "{conflict}");
+        assert_eq!(binding["reason"], "rebinds", "{conflict}");
+        assert_eq!(desk.read("mine.json"), original);
+        assert_eq!(desk.starts(), before + 1);
+
+        let choose = ["--theirs", "--attach", "addNote.notes", "-F", "json"];
+        let theirs = done(&[&merge[..], &choose].concat());
         let report: Value = serde_json::from_str(&theirs.out).unwrap();
+        assert_eq!(report["applied"], true, "{report}");
+        let saved: Value = serde_json::from_str(&desk.read("mine.json")).unwrap();
+        assert_eq!(saved, obi());
+        assert_eq!(desk.starts(), before + 1);
         let what =
             format!("mine.json now has 1 binding of {about} that runs a program on this computer");
         assert!(theirs.err.contains(&brought(&what, "it")), "{theirs:?}");

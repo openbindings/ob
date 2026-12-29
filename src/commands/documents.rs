@@ -426,6 +426,7 @@ pub(super) fn cmd_merge() -> Command {
     .arg(positional("obi", true, false))
     .arg(positional("from", true, false))
     .arg(repeated("operation").value_name("name"))
+    .arg(repeated("attach").value_name("binding"))
     .arg(boolean("no-bindings"))
     .arg(boolean("ours"))
     .arg(boolean("theirs"))
@@ -443,10 +444,12 @@ copied from a shared contract claims correspondence with it. --ours or
 operation you already have instead, add the name to its aliases in your
 editor; ob compat checks the claim.
 
-Use --operation to copy selected operations. By default they bring the
-named schemas their input and output reach, plus their bindings and the
-sources those use. Use --no-bindings to copy just operations and schemas.
-Dependencies stay in the original document.
+Use --operation to copy selected operations. New operations bring their
+bindings and sources. For an operation you already have, use --attach
+with each incoming binding key you want to add or replace. Without it,
+ob refuses the attachment unless you use --ours to leave it out.
+--theirs alone never authorizes it. Use --no-bindings to copy just
+operations and schemas. Dependencies stay in the original document.
 
 ob leaves identical entries in place and skips operations that are
 already compatible and have the schemas the incoming operations state.
@@ -464,6 +467,8 @@ Arguments:
 Options:
       --operation <name>   Merge only this operation of <from>, named by
                            key or alias (repeatable)
+      --attach <binding>   Allow this binding of <from> for an existing
+                           operation (repeatable)
       --no-bindings        Bring in no bindings or sources
       --ours               Where the documents conflict, keep what <obi>
                            has
