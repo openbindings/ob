@@ -7041,3 +7041,93 @@ fn named_profile_pulled_context_commands_preview_their_original_scope() {
         assert!(!hint.contains("ob context set doc api"), "{hint}");
     }
 }
+
+/// A header pattern constrains what the client will actually write.
+/// The same binding and description can also admit an ordinary ASCII body.
+#[test]
+#[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
+fn a_swagger_header_pattern_conflict_does_not_require_source_replacement() {
+    let server = Server::start(|_| (204, None));
+    let host = server.origin.strip_prefix("http://").unwrap();
+    let work = Work::new();
+    let mut spec = notes_swagger("http", host);
+    let op = &mut spec["paths"]["/notes"]["post"];
+    op["consumes"] = json!(["text/plain"]);
+    op["parameters"][0]["schema"] = json!({"type":"string"});
+    op["parameters"][1] =
+        json!({"name":"Content-Type","in":"header","type":"string","pattern":"^text/plain$"});
+    let (pulled, _) = pull_notes(&work, &spec);
+    assert!(!notes(&pulled).contains("cannot both be respected"));
+    author_notes(&work);
+    let before = work.read(NOTES_DOC);
+    for json in [false, true] {
+        let mut args = vec![
+            "invoke",
+            NOTES_DOC,
+            "writeNote",
+            "--binding",
+            NATIVE_NOTE,
+            "--input",
+            r#"{"body":"café"}"#,
+            "--timeout",
+            "8s",
+        ];
+        if json {
+            args.push("-Fjson");
+        }
+        let output = work.run(&args, 3);
+        let said = notes(&output);
+        assert!(
+            said.contains("Content-Type") && said.contains("pattern"),
+            "{said}"
+        );
+        for claim in [
+            "correct the OpenAPI description",
+            "source add --replace",
+            "cannot both be respected",
+            "Change either declaration",
+        ] {
+            assert!(!said.contains(claim), "{said}");
+        }
+        if json {
+            let report: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "ERR_REFUSED", "{said}");
+            assert_eq!(report["mayHaveTakenEffect"], false, "{said}");
+            assert_eq!(
+                report["diagnostic"]["reason"], "openbindings.openapi.body-unsendable",
+                "{said}"
+            );
+            assert_eq!(
+                report["diagnostic"]["remedy"]["kind"], "description",
+                "{said}"
+            );
+            assert!(
+                report["diagnostic"]["remedy"]["target"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/pattern"),
+                "{said}"
+            );
+        }
+        server.empty();
+    }
+    work.run(
+        &[
+            "invoke",
+            NOTES_DOC,
+            "writeNote",
+            "--binding",
+            NATIVE_NOTE,
+            "--input",
+            r#"{"body":"abc"}"#,
+            "--timeout",
+            "8s",
+        ],
+        0,
+    );
+    let sent = server.request();
+    assert_eq!(sent.field("content-type"), Some("text/plain"));
+    assert_eq!(sent.body.as_slice(), b"abc");
+    server.empty();
+    assert_eq!(work.read(NOTES_DOC), before);
+}
