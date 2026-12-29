@@ -2690,6 +2690,68 @@ impl Store {
         }
         Ok(())
     }
+    /// A preview cannot finish a registration update. After unregistering,
+    /// there is no current version for waiting to find, but leave's removal
+    /// note still applies. Check both markers without reading their values.
+    fn pending_for_preview(&self, document: &str, source: &str) -> Result<bool> {
+        if !interfaces::is_interface(document) {
+            return Ok(false);
+        }
+        let dir = self.next().dir;
+        let metadata = match fs::symlink_metadata(&dir) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(failed(&dir, READ)(e)),
+        };
+        check_private(&metadata, Part::Named(&dir), &dir, true)?;
+        let pending = |version: &str| {
+            let marker = dir.join(record_id(&bound(document, version), source));
+            match fs::symlink_metadata(&marker) {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(failed(&marker, READ)(e)),
+            }
+        };
+        if pending(interfaces::REMOVED)? {
+            return Ok(true);
+        }
+        match interfaces::version(document) {
+            Some(version) => pending(&version),
+            None => Ok(false),
+        }
+    }
+    /// Inspect only the named record. The ordinary lock and read_for finish
+    /// interrupted updates, which can delete files even on a read.
+    pub(super) fn preview_removal(
+        &self,
+        doc: &str,
+        source: &str,
+        operation: Option<&str>,
+    ) -> Result<bool> {
+        let document = document_name(doc)?;
+        let Some(lock) = self.lock_file(false)? else {
+            return Ok(false);
+        };
+        self.wait_for_lock(&lock, READ)?;
+        if self.pending_for_preview(&document, source)? {
+            return Err(
+                Error::usage("cannot preview removal while a context update is pending")
+                    .hint("check the record with ob context list and try again"),
+            );
+        }
+        let named = |unread: Unread| unread.stored_for(&document, source);
+        let Some((record, at)) = self.read(&record_id(&document, source)).map_err(named)? else {
+            return Ok(false);
+        };
+        if let Some(operation) = operation {
+            let choices = record.choices(&at).map_err(named)?;
+            if !choices.contains_key(operation) {
+                return Ok(false);
+            }
+            record.context(&at).map_err(named)?;
+        }
+        Ok(true)
+    }
     pub fn remove(&self, doc: &str, source: &str) -> Result<bool> {
         let document = document_name(doc)?;
         let Some(_lock) = self.lock(false)? else {
@@ -3047,6 +3109,101 @@ mod records {
     }
     fn context(text: &str) -> Context {
         Context::try_from(value(text)).unwrap()
+    }
+
+    #[test]
+    fn removal_preview_waits_for_an_interrupted_unregister() {
+        preview_during_update(true);
+    }
+
+    #[test]
+    fn removal_preview_waits_for_the_registered_version() {
+        preview_during_update(false);
+    }
+
+    fn preview_during_update(unregister: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let store = store(&config);
+        // Give each command its own process so registration lookup also
+        // uses the private fixture directory.
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service_cases::service_driver",
+                    "--nocapture",
+                    "--quiet",
+                ])
+                .current_dir(root.path())
+                .env("OB_CONFIG_DIR", &config)
+                .env(
+                    "OB_SERVICE_FIXTURE_ARGS",
+                    serde_json::to_string(args).unwrap(),
+                )
+                .output()
+                .unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stderr).unwrap(),
+            )
+        };
+        let api = r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"fixture.echo"},"other":{"kind":"fixture.echo"}}}"#;
+        fs::write(root.path().join("api"), api).unwrap();
+        let registered = run(&["runtime", "register", "sample", "api"]);
+        assert_eq!(registered.0, Some(0), "{registered:?}");
+        let registration = config.join("interfaces/sample.obi");
+        let bytes = fs::read_to_string(&registration).unwrap();
+        let facts: serde_json::Value = serde_json::from_str(bytes.lines().next().unwrap()).unwrap();
+        let doc = format!("interface:id:{}", facts["id"].as_str().unwrap());
+        let key = |source| Key::new(&doc, source, "fixture.echo", None).ok().unwrap();
+        let old = context(r#"{"region":"old-marker"}"#);
+        for source in ["s", "other"] {
+            store.set(&key(source), &old, false).ok().unwrap();
+        }
+        let version = if unregister {
+            interfaces::REMOVED
+        } else {
+            facts["digest"].as_str().unwrap()
+        };
+        let next = store.next();
+        next.write_for(version, RecordWrite::nothing(&key("s")))
+            .ok()
+            .unwrap();
+        if unregister {
+            // Store::leave stopped just after saving the removal.
+            fs::remove_file(&registration).unwrap();
+        }
+        let original = store.dir.join(record_id(&doc, "s"));
+        let other = store.dir.join(record_id(&doc, "other"));
+        let marker = next.dir.join(record_id(&bound(&doc, version), "s"));
+        let snapshot = || [&original, &other, &marker].map(|path| fs::read(path).unwrap());
+        let before = snapshot();
+        let preview = |source| run(&["context", "remove", &doc, source, "--dry-run"]);
+        let pending = preview("s");
+        assert_eq!(snapshot(), before);
+        let clear = preview("other");
+        assert_eq!(clear.0, Some(0), "{clear:?}");
+        assert!(clear.1.contains("would remove the context stored for"));
+        assert_eq!(snapshot(), before);
+        assert_eq!(registration.exists(), !unregister);
+        // Ordinary removal completes the pending deletion before lookup.
+        let actual = run(&["context", "remove", &doc, "s"]);
+        assert!(!original.exists() && !marker.exists(), "{actual:?}");
+        assert_eq!(fs::read(&other).unwrap(), before[1]);
+        if unregister {
+            assert_eq!(actual.0, Some(2), "{actual:?}");
+            assert!(
+                actual.1.contains("no interface is registered"),
+                "{actual:?}"
+            );
+        } else {
+            assert_eq!(actual.0, Some(0), "{actual:?}");
+            assert!(actual.1.contains("already absent"), "{actual:?}");
+        }
+        assert_eq!(pending.0, Some(2), "{pending:?}");
+        assert!(pending.1.contains("a context update is pending"));
+        assert!(!pending.1.contains("old-marker"));
     }
 
     #[test]

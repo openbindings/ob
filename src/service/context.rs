@@ -633,13 +633,24 @@ pub(super) fn run(
             }
         }
         CommandId::ContextRemove if let Some(name) = operation_arg() => {
-            remove_choice(&store, doc, source, name, warnings)?;
+            remove_choice(&store, doc, source, name, m.get_flag("dry-run"), warnings)?;
         }
         CommandId::ContextRemove => {
             // A stored record is removed whatever the document now holds,
             // so a stale one is removed too (choice 73).
             let (shown, key) = (obi::label(doc), text::visible(source));
-            if store.remove(doc, source)? {
+            let dry_run = m.get_flag("dry-run");
+            let found = if dry_run {
+                store.preview_removal(doc, source, None)?
+            } else {
+                store.remove(doc, source)?
+            };
+            if found && dry_run {
+                writeln!(
+                    crate::output::stderr(),
+                    "would remove the context stored for {shown} {key}, including any operation choices and renewal tokens"
+                )?;
+            } else if found {
                 writeln!(
                     crate::output::stderr(),
                     "removed the context stored for {shown} {key}"
@@ -727,22 +738,31 @@ fn remove_choice(
     doc: &str,
     source: &str,
     name: &str,
+    dry_run: bool,
     warnings: &Warnings,
 ) -> Result<()> {
     let (shown, key) = (obi::label(doc), text::visible(source));
+    let apply = |operation: &str| {
+        if dry_run {
+            store.preview_removal(doc, source, Some(operation))
+        } else {
+            store.remove_choice(doc, source, operation)
+        }
+    };
     let mut operation = name.to_owned();
-    let mut removed = store.remove_choice(doc, source, name)?;
-    if !removed {
+    let mut found = apply(name)?;
+    if !found {
         let loaded = read(doc, warnings)?;
         entry(doc, &loaded, source, false)?;
         operation = self::operation(doc, &loaded, name, source)?;
         if operation != name {
-            removed = store.remove_choice(doc, source, &operation)?;
+            found = apply(&operation)?;
         }
     }
     let operation = text::visible(&operation);
-    let line = if removed {
-        format!("removed the choices stored for operation {operation} of {shown} {key}")
+    let line = if found {
+        let action = if dry_run { "would remove" } else { "removed" };
+        format!("{action} the choices stored for operation {operation} of {shown} {key}")
     } else {
         format!("already absent: choices for operation {operation} of {shown} {key}")
     };

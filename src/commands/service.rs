@@ -426,6 +426,7 @@ pub(super) fn cmd_context_remove() -> Command {
     .arg(positional("obi", true, false))
     .arg(positional("source", true, false))
     .arg(text("operation").value_name("name"))
+    .arg(boolean("dry-run"))
 }
 const PAGE_CONTEXT_REMOVE: &str = r####"Remove the context stored for a source
 
@@ -437,6 +438,12 @@ object again with ob context set. A stored record is removed whatever the
 document now holds, so a record ob context list marks stale is removed the
 same way. Removing the record also deletes any renewal token kept with it.
 A call that still waits for an answer or for its input no longer uses it.
+
+To clear a document's context, run ob context list <obi> and remove each
+source you choose. Use --dry-run first to see what ob would remove without
+deleting anything. Another call can change the record between commands.
+Only the current context store is affected. Removing local context does
+not revoke access at the service.
 
 When nothing is stored, ob reads the document. For a source it has, the
 record is already absent: ob says so and exits 0, so a script that removes
@@ -457,22 +464,25 @@ Arguments:
 Options:
       --operation <name>    Remove only the choices stored for this
                             operation, by key or alias
+      --dry-run             Preview the removal without deleting anything
   -h, --help                Print help (see a summary with '-h')
 
 Examples:
-  # Remove what is stored for one source
+  # List the sources, preview one removal, then remove that source's context
+  ob context list tasks.obi.json
+  ob context remove tasks.obi.json httpApi --dry-run
   ob context remove tasks.obi.json httpApi
 
   # Remove the choices stored for one operation
   ob context remove tasks.obi.json httpApi --operation listTasks
 
 Exit status:
-  0    removed, or already absent
+  0    removed, previewed, or already absent
   1    nothing is stored, and no OBI is published at the origin given as
        <obi>
   2    bad arguments; or nothing is stored, and <obi> cannot be read or
        has no source <source>, or --operation names no operation bound to
-       <source>
+       <source>, or ob cannot preview the record
   3    refused: nothing is stored, and <obi> declares a version outside
        the 0.2 line, or --operation names several operations (OBI-05)
   See 'ob help exit-codes'."####;

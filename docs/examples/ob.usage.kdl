@@ -470,11 +470,12 @@ cmd context display_order=10 args_override_self=#false help="Store what calls ne
         flag --operation help="Remove only the choices stored for this operation, by key or alias" {
             arg <name>
         }
+        flag --dry-run help="Preview the removal without deleting anything" default="false"
         arg <obi> help="The document: a path or a URL, as ob context list shows it"
         arg <source> help="The source's key in the document"
-        exit_code 0 "removed, or already absent"
+        exit_code 0 "removed, previewed, or already absent"
         exit_code 1 "nothing is stored, and no OBI is published at the origin given as <obi>"
-        exit_code 2 "bad arguments; or nothing is stored, and <obi> cannot be read or has no source <source>, or --operation names no operation bound to <source>"
+        exit_code 2 "bad arguments; or nothing is stored, and <obi> cannot be read or has no source <source>, or --operation names no operation bound to <source>, or ob cannot preview the record"
         exit_code 3 "refused: nothing is stored, and <obi> declares a version outside the 0.2 line, or --operation names several operations (OBI-05)"
         complete obi type=path
         complete source type=none

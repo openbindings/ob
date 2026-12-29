@@ -2151,6 +2151,88 @@ fn removed_while_answering(d: &Dir, stale: bool, extra: &[&str]) {
     empty_context_list(d);
 }
 
+/// A preview names only the requested record, even if the file is gone.
+/// It must not finish or sweep an interrupted write in the context store.
+#[test]
+fn context_remove_dry_run_leaves_every_source_intact() {
+    let d = Dir::new();
+    let api = r#"{"openbindings":"0.2.0","operations":{},"sources":{"s":{"kind":"fixture.echo"},"other":{"kind":"fixture.echo"}}}"#;
+    for doc in ["api", "copy"] {
+        fs::write(d.path(doc), api).unwrap();
+    }
+    let preview = ["context", "remove", "api", "s", "--dry-run"];
+    d.run(&preview, "")
+        .exact(0, "", "already absent: context for api s\n");
+    for (doc, source, region) in [
+        ("api", "s", "one"),
+        ("api", "other", "two"),
+        ("copy", "s", "three"),
+    ] {
+        let value = serde_json::json!({"region":region}).to_string();
+        assert_eq!(d.run(&["context", "set", doc, source, "-"], &value).code, 0);
+    }
+    assert_eq!(d.run(&["context", "remove", "api"], "").code, 2);
+    assert_eq!(
+        d.run(&["context", "remove", "api", "unknown", "--dry-run"], "")
+            .code,
+        2
+    );
+    fs::remove_file(d.path("api")).unwrap();
+    let interrupted = d.path("config/contexts/.ob-interrupted");
+    fs::write(&interrupted, "unchanged").unwrap();
+    d.run(&preview, "").exact(0, "", "would remove the context stored for api s, including any operation choices and renewal tokens\n");
+    assert_eq!(fs::read_to_string(interrupted).unwrap(), "unchanged");
+    fs::write(d.path("api"), api).unwrap();
+    assert_eq!(d.stored_json("api", "s")["region"], "one");
+    d.run(&["context", "remove", "api", "s"], "").exact(
+        0,
+        "",
+        "removed the context stored for api s\n",
+    );
+    assert!(d.stored("api", "s").is_none());
+    assert_eq!(d.stored_json("api", "other")["region"], "two");
+    assert_eq!(d.stored_json("copy", "s")["region"], "three");
+}
+
+#[test]
+fn context_remove_dry_run_resolves_an_alias_and_keeps_the_last_choice() {
+    let d = Dir::new();
+    d.api(&[("report", "servers:api_key")]);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(d.path("api")).unwrap()).unwrap();
+    doc["operations"]["report"]["aliases"] = serde_json::json!(["getReport"]);
+    fs::write(d.path("api"), doc.to_string()).unwrap();
+    let choice = r#"{"server":{"url":"https://b.test"}}"#;
+    let set = ["context", "set", "api", "s", "--operation", "report", "-"];
+    assert_eq!(d.run(&set, choice).code, 0);
+    let preview = [
+        "context",
+        "remove",
+        "api",
+        "s",
+        "--operation",
+        "getReport",
+        "--dry-run",
+    ];
+    d.run(&preview, "").exact(
+        0,
+        "",
+        "would remove the choices stored for operation report of api s\n",
+    );
+    d.run(&set, choice).exact(0, "", "no change\n");
+    d.run(&preview[..6], "").exact(
+        0,
+        "",
+        "removed the choices stored for operation report of api s\n",
+    );
+    d.run(&preview, "").exact(
+        0,
+        "",
+        "already absent: choices for operation report of api s\n",
+    );
+    assert!(d.stored("api", "s").is_none());
+}
+
 /// A save after the second question must leave the first answer temporary.
 /// Queue a yes with the zone in case a regression asks to store both.
 #[test]
