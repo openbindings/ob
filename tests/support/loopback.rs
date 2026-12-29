@@ -205,8 +205,11 @@ fn pair(words: Vec<OsString>) -> u8 {
         {
             let stopped = std::pin::pin!(call(other, "feed"));
             let both_are_there = async {
+                // The child emits each value before recording it. Receipt can
+                // precede even the first append. Stop with a real baseline.
                 while !record.join(format!("from-{other}")).exists()
                     || !record.join("met-ACCOUNT-one").exists()
+                    || !fs::metadata(record.join("fed")).is_ok_and(|file| file.len() > 0)
                 {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
@@ -219,6 +222,7 @@ fn pair(words: Vec<OsString>) -> u8 {
         }
         let fed = || fs::read(record.join("fed")).unwrap().len();
         let before = fed();
+        assert!(before > 0, "the feed never recorded a value");
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(fed(), before, "it went on after the stop");
         fs::write(record.join("met-ACCOUNT-two"), "").unwrap();
