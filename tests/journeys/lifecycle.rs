@@ -1061,11 +1061,15 @@ fn copy_a_source_from_another_document() {
         ),
         json_reply(&remote),
     );
-    j.run(&["merge", copy, &format!("{origin}/donor")], 3)
-        .says(&[
-            "save the donor to a file",
-            "--from '<file>#/sources/provider' --replace",
-        ]);
+    let before = std::fs::read(j.path(copy)).unwrap();
+    let refused = j.run(&["merge", copy, &format!("{origin}/donor")], 3);
+    refused.says(&[
+        "save the donor to a file of its own",
+        "In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run",
+        "replacing a source can redirect or break existing bindings even if the next merge fails",
+    ]);
+    assert!(!refused.err.contains("--replace"));
+    assert_eq!(std::fs::read(j.path(copy)).unwrap(), before);
     let mut donor = j.obi();
     donor["sources"]["rates"]["data"]["document"]["info"]["version"] = json!("2");
     j.file(DOC, donor.to_string());
@@ -1145,7 +1149,7 @@ fn preview_then_select_prefixed_additions() {
 }
 
 #[test]
-fn merge_retry_uses_the_printed_copy_and_side() {
+fn merge_keeps_source_replacement_separate_from_the_choice_of_side() {
     let source = |title| {
         json!({"kind":"local.openapi-3.1.r3","data":{"document":{
             "openapi":"3.1.0","info":{"title":title,"version":"1"},"paths":{}
@@ -1155,7 +1159,7 @@ fn merge_retry_uses_the_printed_copy_and_side() {
     incoming["x-ob-pull"] = json!({"prefix":"fx_"});
     let ours = json!({"input":{"type":"object","properties":{"local":{"type":"string"}}}});
     let theirs = json!({"input":{"type":"object","properties":{"incoming":{"type":"integer"}}}});
-    let j = Journey::new("follow the merge source copy and retry", 0);
+    let j = Journey::new("preview a separate source before choosing a side", 0);
     let original = json!({"openbindings":"0.2.0", "operations":{"report":ours},
         "sources":{"rates":source("destination")}
     });
@@ -1177,29 +1181,56 @@ fn merge_retry_uses_the_printed_copy_and_side() {
         "--operation",
         "report",
     ];
-    for (before, retry, instruction, operation) in [
-        (
-            &[][..],
-            "--theirs",
-            "rerun the same merge with --theirs, which applies to every remaining conflict",
-            &theirs,
-        ),
-        (&["--ours"][..], "--ours", "merge again with --ours", &ours),
+    for (before, retry, operation) in [
+        (&[][..], "--theirs", &theirs),
+        (&["--ours"][..], "--ours", &ours),
     ] {
         j.file(DOC, original.to_string());
         let refused = j.run(&[&args[..], before].concat(), 3);
-        refused.says(&[instruction]);
-        let copy = refused
-            .err
-            .lines()
-            .find(|line| line.trim_start().starts_with("ob source add"))
-            .unwrap();
-        let copy: Vec<_> = copy
-            .split_whitespace()
-            .skip(1)
-            .map(|arg| arg.trim_matches(['\'', '"']))
-            .collect();
-        j.run(&copy, 0);
+        refused.says(&["work on a copy of the incoming file", "In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run", "review the other source fields too, including any pull settings. Copying kind and data alone omits them", "replacing a source can redirect or break existing bindings even if the next merge fails"]);
+        assert!(!refused.err.contains("--replace"));
+        assert!(!refused.err.contains("merge again"));
+        assert_eq!(j.obi(), original);
+        // Follow the advice on a separate copy with a distinct source key.
+        let mut separate: Value =
+            serde_json::from_slice(&std::fs::read(j.path("rates.obi")).unwrap()).unwrap();
+        separate["sources"] = json!({"other":incoming});
+        separate["bindings"]["pairRate.rates"]["source"] = json!("other");
+        j.file("copy.obi", separate.to_string());
+        let preview = j.run(
+            &[
+                "merge",
+                DOC,
+                "copy.obi",
+                "--operation",
+                "pairRate",
+                "--dry-run",
+                "-F",
+                "json",
+            ],
+            0,
+        );
+        let proposed = preview.json();
+        assert_eq!(proposed["applied"], false);
+        let added = proposed["added"].as_array().unwrap();
+        for pointer in ["/sources/other", "/bindings/pairRate.rates"] {
+            assert!(added.iter().any(|location| location["pointer"] == pointer));
+        }
+        assert_eq!(j.obi(), original);
+        // The author can still choose an independent edit and a side. Here
+        // the destination has no existing binding to redirect.
+        j.run(
+            &[
+                "source",
+                "add",
+                DOC,
+                "rates",
+                "--from",
+                "rates.obi#/sources/rates",
+                "--replace",
+            ],
+            0,
+        );
         j.run(&[&args[..], &[retry]].concat(), 0);
         let doc = j.obi();
         assert_eq!(doc["bindings"]["pairRate.rates"]["operation"], "pairRate");

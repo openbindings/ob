@@ -195,6 +195,9 @@ cmd merge display_order=5 args_override_self=#false help="Bring operations in fr
     flag --operation help="Merge only this operation of <from>, named by key or alias (repeatable)" var=#true {
         arg <name>
     }
+    flag --attach help="Allow this binding of <from> for an existing operation (repeatable)" var=#true conflicts=--no-bindings {
+        arg <binding>
+    }
     flag --no-bindings help="Bring in no bindings or sources" default="false"
     flag --ours help="Where the documents conflict, keep what <obi> has" conflicts=--theirs default="false"
     flag --theirs help="Where the documents conflict, take what <from> has" default="false"
@@ -217,6 +220,7 @@ cmd merge display_order=5 args_override_self=#false help="Bring operations in fr
     complete obi type=path
     complete from type=path
     complete name type=none
+    complete binding type=none
     complete format type=none
 }
 cmd bundle display_order=6 args_override_self=#false help="Embed the external schemas the document references" unknown_flags=error {
@@ -728,7 +732,14 @@ cmd runtime display_order=15 args_override_self=#false help="Register interfaces
         complete format type=none
     }
 }
-cmd completion display_order=16 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
+cmd describe display_order=16 args_override_self=#false help="Print an interface for the commands of ob or of a local file" unknown_flags=error {
+    arg "[obi]" help="A local interface file or a shortcut to a file" required=#false
+    exit_code 0 "Wrote the command interface"
+    exit_code 2 "Bad arguments, a command conflict or a file ob cannot read or describe"
+    exit_code 3 "The file declares a version outside the 0.2 line, does not conform or cannot be judged"
+    complete obi type=path
+}
+cmd completion display_order=17 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
     arg <shell> help="bash, zsh, fish, or powershell" {
         choices bash zsh fish powershell
     }

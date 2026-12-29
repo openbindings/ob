@@ -5270,6 +5270,65 @@ fn a_conflict_stays_a_conflict_during_replacement() {
     assert_eq!(during_gap(&work, "two", &args, 2), refused);
 }
 
+/// A record of an earlier ob can have a path that begins with the later command
+/// `describe`. Neither runs, the hint frees the word, and help is there meanwhile.
+#[test]
+fn a_registered_command_that_is_also_describe_stops_the_call_and_not_its_help() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    let register = |name: &str| {
+        let args = ["runtime", "register", name, "tasks.obi", "--at", name];
+        work.run(&args, 0);
+    };
+    let helps = || {
+        for args in [&["describe", "--help"][..], &["help", "describe"]] {
+            let help = work.run(args, 0);
+            assert!(
+                help.out.contains("Usage: ob describe [<obi>]") && help.err.is_empty(),
+                "{args:?}: {help:?}"
+            );
+        }
+    };
+    for (name, address) in [("one", ["describe", "one"]), ("two", ["describe", "two"])] {
+        register(name);
+        rewrite(&work, name, |facts| {
+            facts["exposures"][0]["address"] = json!(address);
+        });
+    }
+    helps();
+    let [one, two] = [
+        ["runtime", "unexpose", "one", "--at", "describe one"],
+        ["runtime", "unexpose", "two", "--at", "describe two"],
+    ];
+    let both = Run {
+        out: String::new(),
+        err: "error: ob describe is also a command of interface:one. Nothing ran\nhint: to free the word describe, run ob runtime unexpose one --at 'describe one' and ob runtime unexpose two --at 'describe two'\n".into(),
+    };
+    for args in [&["describe"][..], &["describe", "tasks.obi"]] {
+        assert_eq!(work.run(args, 2), both, "{args:?}");
+    }
+    work.run(&one, 0);
+    let left = work.run(&["describe"], 2);
+    assert!(
+        left.err
+            .contains("run ob runtime unexpose two --at 'describe two'\n"),
+        "{left:?}"
+    );
+    work.run(&two, 0);
+    work.run(&["describe"], 0);
+
+    // One that ob cannot read may have such a path.
+    fs::write(work.record("two"), "damaged").unwrap();
+    let unclear = work.run(&["describe"], 2);
+    assert!(
+        unclear
+            .err
+            .contains("cannot check whether describe already names a command"),
+        "{unclear:?}"
+    );
+    helps();
+}
+
 fn during_gap(work: &Work, name: &str, call: &[&str], code: i32) -> Run {
     let lock = writers_lock(work);
     let away = work.record(name).with_extension("away");

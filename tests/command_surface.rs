@@ -187,6 +187,32 @@ fn group_verbs_from_other_clis_name_the_command_they_mean() {
     }
 }
 
+#[test]
+fn describe_has_help_and_refuses_unknown_options_and_unreadable_files() {
+    let help = ob().args(["describe", "--help"]).output().unwrap();
+    assert!(help.status.success() && help.stderr.is_empty());
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("Usage: ob describe [<obi>]")
+    );
+    for (arg, message) in [
+        (
+            "--unknown",
+            "error: ob describe takes no --unknown option\nhint: ob describe --help shows the syntax\n",
+        ),
+        (
+            ".",
+            "error: cannot read .: it is a directory (ERR_DOCUMENT_UNREADABLE)\nhint: give the path of a document inside the directory\n",
+        ),
+    ] {
+        let output = ob().args(["describe", arg]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), message);
+    }
+}
+
 /// The sources, service and installation commands the command audit
 /// removed (choice 62), each with its fixed hint from the draft's table
 /// (README section 3), exit 2.
@@ -277,10 +303,6 @@ fn removed_service_commands_get_the_drafted_hint() {
         (
             vec!["fetch", "https://api.example.com"],
             "ob get <url> <file> saves a copy; every command reads a URL",
-        ),
-        (
-            vec!["describe"],
-            "ob --version prints the version; ob help interfaces lists what ob follows",
         ),
         (
             vec!["source", "inspect", "tasks.obi.json"],

@@ -88,6 +88,24 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces
     let Some(first) = named.first() else {
         return Words::Ob(args);
     };
+    // Check the caller's own word, before parsing either command's
+    // arguments or rewriting a file invocation into an internal call.
+    let page = help || matches!(named, [_, flag] if flag == "--help" || flag == "-h");
+    if !page
+        && known(first)
+        && let Some(usage) = shortcuts::conflict(first)
+    {
+        return Words::Refused {
+            usage,
+            invoke: if options.is_empty() {
+                given
+            } else {
+                let mut invoke = vec!["invoke".to_owned()];
+                invoke.extend_from_slice(options);
+                invoke
+            },
+        };
+    }
     let file = paths::is_file(first);
     if !file && (paths::fixed(first) || !names::shaped(first)) {
         return Words::Ob(args);
@@ -106,9 +124,40 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces
         };
         return asked_for(args, invoke, asked);
     }
+    // Help for ob's own command stays, also where the word is taken twice.
+    if first == "describe" && page {
+        return Words::Ob(args);
+    }
     // Dispatch needs the complete set, including a second, conflicting path.
     // Release the shared lock before asking for input or starting any call.
     let (all, unread) = interfaces(Look::Sure);
+    if first == "describe" {
+        let taken: Vec<_> = accepted(&all)
+            .filter(|(_, exposed)| overlaps_describe(exposed))
+            .collect();
+        if let Some((facts, _)) = taken.first() {
+            let name = &facts.registration.name;
+            let message = format!("ob describe is also a command of interface:{name}. Nothing ran");
+            let steps: Vec<_> = taken.into_iter().map(unexpose).collect();
+            let steps = text::series(&steps, "and");
+            let hint = format!("to free the word describe, run {steps}");
+            return Words::Refused {
+                usage: refused(message, hint),
+                invoke,
+            };
+        }
+        if let Some(unread) = unread {
+            let message = format!(
+                "ob cannot check whether describe already names a command: {}",
+                unread.why
+            );
+            return Words::Refused {
+                usage: refused(message, RECORDS.into()),
+                invoke,
+            };
+        }
+        return Words::Ob(args);
+    }
     let asked = match find(&all, named) {
         Found::Nothing => {
             // No command of ob is ever a shortcut's.
@@ -217,11 +266,7 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces
                 two.1.address,
                 leads(two.1.operation.as_deref(), &two.0.registration.name),
             ),
-            format!(
-                "ob runtime unexpose {} --at {} removes the first",
-                one.0.registration.name,
-                text::shell(&one.1.address.to_string())
-            ),
+            format!("{} removes the first", unexpose(one)),
         )),
         Found::One(facts, exposed) => {
             let after = &named[exposed.address.words().len()..];
@@ -513,13 +558,17 @@ pub(in crate::install) fn reserve_shortcut(word: &str) -> super::Result<std::fs:
 
 fn held_by(all: &[Facts], word: &str) -> Option<(String, String)> {
     let (facts, exposed) = every(all).find(|(_, exposed)| exposed.address.words()[0] == word)?;
-    let name = &facts.registration.name;
-    let leads = leads(exposed.operation.as_deref(), name);
-    let path = text::shell(&exposed.address.to_string()).into_owned();
+    let leads = leads(exposed.operation.as_deref(), &facts.registration.name);
     Some((
         text::visible(&format!("ob {} leads to {leads}", exposed.address)).into_owned(),
-        format!("ob runtime unexpose {name} --at {path} removes that command"),
+        format!("{} removes that command", unexpose((facts, exposed))),
     ))
+}
+/// The command that takes this path away.
+fn unexpose((facts, exposed): Accepted) -> String {
+    let path = exposed.address.to_string();
+    let (name, path) = (&facts.registration.name, text::shell(&path));
+    format!("ob runtime unexpose {name} --at {path}")
 }
 /// The same after the words that lead to a document or one operation of it. A
 /// command that ob cannot call is offered too, as the listing names it.
@@ -601,7 +650,20 @@ fn read_interfaces(store: &Store) -> Interfaces {
 
 type Accepted<'a> = (&'a Facts, &'a Exposed<Path>);
 fn every(all: &[Facts]) -> impl Iterator<Item = Accepted<'_>> {
+    accepted(all).filter(|(_, exposed)| !overlaps_describe(exposed))
+}
+/// Those that ob can call, and those that stand in the way of its own `describe`.
+fn accepted(all: &[Facts]) -> impl Iterator<Item = Accepted<'_>> {
     (all.iter()).flat_map(|facts| facts.exposures.iter().map(move |exposed| (facts, exposed)))
+}
+/// A saved caller of this path and a caller of the built-in command
+/// could give ob exactly the same words. Neither may run as the other.
+fn overlaps_describe(exposed: &Exposed<Path>) -> bool {
+    exposed
+        .address
+        .words()
+        .first()
+        .is_some_and(|word| word == "describe")
 }
 enum Found<'a> {
     Nothing,
@@ -679,11 +741,7 @@ fn replaced(root: &Command, page: &str, all: &[Facts]) -> String {
             shown.push('\n');
         }
         let note = match &yours[..] {
-            [(facts, exposed)] => format!(
-                "yours takes its place; ob runtime unexpose {} --at {} frees it",
-                facts.registration.name,
-                text::shell(&exposed.address.to_string())
-            ),
+            [one] => format!("yours takes its place; {} frees it", unexpose(*one)),
             _ => "yours take its place; ob runtime unexpose frees it once it has taken each away"
                 .to_owned(),
         };
@@ -816,6 +874,9 @@ pub(super) fn described(
     exposures: &[Exposed<Path>],
     bytes: &[u8],
 ) -> Result<(ConformantDocument, Vec<String>), String> {
+    if exposures.iter().any(overlaps_describe) {
+        return Err("a command conflicts with ob describe".into());
+    }
     let document = conformant(bytes).ok_or("its document cannot be read")?;
     let supported = supported(registration);
     let limits = document_limits::preparation();
@@ -828,6 +889,30 @@ pub(super) fn described(
         operation: exposed.operation.as_deref(),
     });
     let told = commands.describe("ob", &mounts.collect::<Vec<_>>())?;
+    checked_description(told)
+}
+
+/// The commands of a file in the same way. `path` leads to it from any folder.
+pub(in crate::install) fn described_file(
+    path: &str,
+    document: &ConformantDocument,
+) -> Result<(ConformantDocument, Vec<String>), String> {
+    let support = Supported::new(path.to_owned(), None);
+    let commands = Exposure::new(document, document_limits::preparation(), |operation| {
+        support.operation(operation)
+    })
+    .bare_is_no_input();
+    let words = [path.to_owned()];
+    let mount = ob_expose::Mount {
+        words: &words,
+        operation: None,
+    };
+    checked_description(commands.describe("ob", &[mount])?)
+}
+
+fn checked_description(
+    told: ob_expose::Description,
+) -> Result<(ConformantDocument, Vec<String>), String> {
     for source in told.document.sources().into_iter().flatten() {
         let data = source.data();
         let data = data.as_ref().map(JsonValue::view);
@@ -1069,6 +1154,36 @@ mod tests {
     fn read(root: &Command, words: &[&str]) -> Words {
         let args = std::iter::once("ob").chain(words.iter().copied());
         among(root, args.map(OsString::from).collect(), interfaces)
+    }
+
+    #[test]
+    fn describe_does_not_choose_between_two_commands_with_the_same_words() {
+        fn conflict(_: Look) -> Interfaces {
+            let (mut all, _) = interfaces(Look::Sure);
+            all[0].exposures = serde_json::from_value(serde_json::json!([
+                {"address":["describe"]}, {"address":["kept"]}
+            ]))
+            .unwrap();
+            (all, None)
+        }
+        let root = commands::root();
+        for args in [
+            vec!["ob", "describe"],
+            vec!["ob", "describe", "orders.json"],
+        ] {
+            let args = args.into_iter().map(OsString::from).collect();
+            assert!(matches!(
+                among(&root, args, conflict),
+                Words::Refused { .. }
+            ));
+        }
+        let (all, _) = conflict(Look::Sure);
+        assert!(matches!(find(&all, &["kept".to_owned()]), Found::One(..)));
+        assert!(matches!(read(&root, &["describe"]), Words::Ob(..)));
+        let err = described(&all[0].registration, &all[0].exposures, b"{}")
+            .err()
+            .unwrap();
+        assert!(err.contains("conflicts with ob describe"));
     }
 
     /// A saved key can be an alias in a later document of the interface. The

@@ -2155,8 +2155,15 @@ fn a_document_on_one_line_stays_on_it_until_fmt() {
         "spaced.json",
         r#"{ "openbindings": "0.2.0", "operations": { "a": {}, "b": { "input": true } }, "x-z": 1 }"#,
     );
-    d.run(&["merge", "spaced.json", "from.json", "--theirs"], "")
-        .code(0);
+    let theirs = [
+        "merge",
+        "spaced.json",
+        "from.json",
+        "--theirs",
+        "--attach",
+        "b.s",
+    ];
+    d.run(&theirs, "").code(0);
     assert_eq!(
         d.get("spaced.json"),
         r##"{ "openbindings": "0.2.0", "operations": { "a": {}, "b": {"description":"Two  spaces,\n: and a \"quote\".","output":{"$ref":"#/schemas/T"},"x-e":[1.50,{"y":{}},[]]} }, "sources":{"s":{"kind":"k@1","data":[1,2]}},"bindings":{"b.s":{"operation":"b","source":"s"}},"schemas":{"T":{"type":"string"}},"x-z": 1 }"##

@@ -14,7 +14,7 @@ use super::{
 use crate::{
     exit::Status,
     install::{
-        Answer, arg,
+        Answer, arg, description,
         folder::{self, Unreadable},
         read, shortcuts, table, uncoded,
     },
@@ -977,24 +977,16 @@ pub(in crate::install) fn describe(args: &ArgMatches, warnings: &Warnings) -> Re
             )),
         );
     }
-    let (document, left_out) = run::described(&facts.registration, &facts.exposures, &bytes)
-        .map_err(|why| {
-            let why = text::visible(&why);
-            trouble(format!(
-                "cannot describe the commands of {interface}: {why}"
-            ))
-        })?;
-    let left_out = left_out.iter().map(|what| {
-        let what = text::visible(what);
-        Warning::new(format!("left out {what}"))
-    });
-    if document.operations().is_empty() {
-        left_out.for_each(|warning| warnings.warn(warning));
+    let told = run::described(&facts.registration, &facts.exposures, &bytes).map_err(|why| {
+        let why = text::visible(&why);
+        trouble(format!(
+            "cannot describe the commands of {interface}: {why}"
+        ))
+    })?;
+    description(told, warnings, || {
         let message = format!("{interface} has no command that can be described");
-        return Err(trouble(message).hint(format!("ob runtime show {name} lists its commands")));
-    }
-    let text = crate::json::member_text(&Json::Laid(document.value().to_owned()), 0);
-    Ok(Answer::text(text + "\n").warnings(left_out.collect()))
+        trouble(message).hint(format!("ob runtime show {name} lists its commands"))
+    })
 }
 
 pub(in crate::install) fn show(args: &ArgMatches, json: bool) -> Called {

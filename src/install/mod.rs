@@ -19,11 +19,13 @@ use crate::{
     command_id::CommandId,
     exit::Status,
     json::{self, Json, Members},
-    obi::Problem,
+    obi::{self, Problem},
     output::{Warning, Warnings},
+    text,
 };
 use clap::ArgMatches;
 use interfaces::own::Unanswered;
+use openbindings::ConformantDocument;
 use std::io::{self, Write};
 
 type Result<T> = std::result::Result<T, Problem>;
@@ -198,6 +200,7 @@ fn compiled(
 ) -> Option<Result<Answer>> {
     use CommandId::*;
     Some(match id {
+        Describe => describe_commands(args, warnings),
         List => list::list(args, json),
         ShortcutAdd => shortcuts::add(args, warnings),
         ShortcutRemove => shortcuts::remove(args),
@@ -213,6 +216,68 @@ fn compiled(
         _ => return None,
     })
 }
+fn describe_commands(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
+    let Some(given) = args.get_one::<String>("obi") else {
+        let bytes = crate::commands::own_description::document()
+            .map_err(|_| uncoded("cannot describe the built-in commands"))?;
+        return String::from_utf8(bytes)
+            .map(Answer::text)
+            .map_err(|_| uncoded("cannot print the built-in command interface"));
+    };
+    if obi::is_url(given) {
+        return Err(uncoded(
+            "ob describe needs a local file. A call from a file can run programs without asking. See ob help programs.",
+        ));
+    }
+    if given == "-" {
+        return Err(
+            uncoded("ob describe needs a local file, not standard input")
+                .hint("save the document to a file first".into()),
+        );
+    }
+    if interfaces::is_interface(given) {
+        return Err(
+            uncoded("ob describe needs a local file, not a registered interface")
+                .hint("ob runtime describe <name> prints an interface for its commands".into()),
+        );
+    }
+    let loaded = shortcuts::file(given)?;
+    let document = (loaded.validation.conformant()).ok_or_else(|| {
+        let so = "its commands cannot be described";
+        read::unfit(&loaded, given, "<obi>", so)
+    })?;
+    let file = shortcuts::full_path(given)?;
+    let told = interfaces::run::described_file(&file, &document).map_err(|why| {
+        let (file, why) = (obi::label(given), text::visible(&why));
+        uncoded(format!("cannot describe the commands of {file}: {why}"))
+    })?;
+    description(told, warnings, || {
+        let file = obi::label(given);
+        uncoded(format!("{file} has no command that can be described")).hint(format!(
+            "ob show {} shows its operations",
+            text::document_argument(given)
+        ))
+    })
+}
+/// The answer that prints a description, with a warning for each thing that it
+/// leaves out. Where no operation remains, the reasons go before the refusal
+/// `none`, and nothing is printed that a script could save.
+fn description(
+    (document, left_out): (ConformantDocument, Vec<String>),
+    warnings: &Warnings,
+    none: impl FnOnce() -> Problem,
+) -> Result<Answer> {
+    let left_out = left_out
+        .iter()
+        .map(|what| Warning::new(format!("left out {}", text::visible(what))));
+    if document.operations().is_empty() {
+        left_out.for_each(|warning| warnings.warn(warning));
+        return Err(none());
+    }
+    let text = json::member_text(&Json::Laid(document.value().to_owned()), 0);
+    Ok(Answer::text(text + "\n").warnings(left_out.collect()))
+}
+
 fn print(
     result: Result<Answer>,
     out: &mut impl Write,

@@ -337,7 +337,8 @@ A path is up to 8 words, given as one argument. Each has lowercase
 letters, digits and hyphens, and starts with a letter. ob refuses one that
 starts with a command of ob, and one that equals, begins or continues the
 path of another command. A path that an interface has stays its own when
-a later ob gains a command of that name.
+a later ob gains a command of that name. Only where it starts with
+describe, ob describe stops until ob runtime unexpose frees the word.
 
 At a terminal, ob asks for each required option that is left out, before it
 calls anything. Without one, or with --no-input, it refuses the command.

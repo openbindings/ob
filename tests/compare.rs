@@ -496,6 +496,9 @@ fn help_prints_the_compare_pages() {
     }
     let merging = f.run(&["help", "merging"], 0);
     assert!(stdout(&merging).contains("bindingsSkipped"));
+    assert!(stdout(&merging).contains("work on a separate copy"));
+    assert!(stdout(&merging).contains("even if a later merge fails"));
+    assert!(!stdout(&merging).contains("--replace"));
     let topic = f.run(&["help", "exit-codes"], 0);
     assert!(!stdout(&topic).contains("warns when that hides a definite no"));
 }
@@ -1378,7 +1381,12 @@ fn merge_alias_union_retargets_bindings_and_keeps_dependency_keys() {
     b["bindings"] =
         json!({"binding":{"operation":"published","source":"s","data":{"operation":"published"}}});
     f.two(a, b);
-    let r = report(&f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0));
+    let r = report(&f.run(
+        &[
+            "merge", "a", "b", "--theirs", "--attach", "binding", "-F", "json",
+        ],
+        0,
+    ));
     let result: Value = serde_json::from_str(&f.read("a")).unwrap();
     assert_eq!(
         result["operations"]["keep"]["aliases"],
@@ -1406,7 +1414,7 @@ fn merge_checks_both_directions_before_bringing_bindings() {
     b["sources"] = json!({"s":{"kind":"k"}});
     b["bindings"] = json!({"b":{"operation":"public","source":"s"}});
     f.two(a.clone(), b.clone());
-    let cmd = ["merge", "a", "b", "-F", "json"];
+    let cmd = ["merge", "a", "b", "--attach", "b", "-F", "json"];
     let out = f.run(&cmd, 0);
     let r = report(&out);
     assert_eq!(r["skipped"], json!(["local"]));
@@ -1543,15 +1551,17 @@ fn a_slot_only_one_document_states_brings_no_binding() {
         stderr(&out),
         "no change; skipped operation op as already compatible\n"
     );
-    // --theirs takes <from>'s operation, and its bindings with it.
-    f.run(&[&cmd[..], &["--theirs"]].concat(), 0);
+    // A side choice cannot supply the missing authorization.
+    let chosen = ["--attach", "op.s", "--attach", "op.t"];
+    f.run(&[&cmd[..], &["--theirs"]].concat(), 3);
+    f.run(&[&cmd[..], &["--theirs"], &chosen].concat(), 0);
     let result: Value = serde_json::from_str(&f.read("a")).unwrap();
     assert_eq!(result["operations"]["op"], b["operations"]["op"]);
     assert_eq!(result["bindings"], b["bindings"]);
     // A slot both state, or neither, was compared or says nothing.
     b["operations"]["op"] = a["operations"]["op"].clone();
     f.two(a, b);
-    let out = f.run(&cmd, 0);
+    let out = f.run(&[&cmd[..], &chosen].concat(), 0);
     assert!(
         stderr(&out).contains("added 2 bindings: op.s, op.t") && !stderr(&out).contains("hint:"),
         "{}",
@@ -1566,7 +1576,7 @@ fn a_slot_only_one_document_states_brings_no_binding() {
     b["bindings"] = json!({"op.s":{"operation":"op","source":"s"}});
     f.two(a, b);
     assert_eq!(
-        stderr(&f.run(&cmd, 0)),
+        stderr(&f.run(&[&cmd[..], &["--attach", "op.s"]].concat(), 0)),
         "no change; skipped binding op.s (compatible one way only); skipped operation op as already compatible\nhint: take the incoming schemas with --theirs, or write the binding in your editor\n"
     );
 }
@@ -1610,7 +1620,7 @@ hint: keep what a has with --ours, or take what b has with --theirs
             let refused = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
             assert!(
                 stderr(&refused).contains(
-                    "hint: rename one of the two sources in your editor, with the bindings that name it, to make room\n"
+                    "hint: work on a copy of the incoming file. In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run\n"
                 ),
                 "{}",
                 stderr(&refused)
@@ -1620,13 +1630,10 @@ hint: keep what a has with --ours, or take what b has with --theirs
         f.run(&["merge", "a", "b", "--no-bindings"], 0);
     }
 }
-/// A source both documents hold with the same kind and different data is
-/// refused either way, with the route that takes <from>'s: replace it through
-/// source add with a source selector, then merge again, which brings
-/// the rest (choice 79). A source
-/// of another kind gets no such hint.
+/// A separate source edit is possible, but must not be offered as a safe
+/// retry. A refused merge cannot undo an earlier replacement.
 #[test]
-fn a_source_clash_hints_the_route_that_takes_from_s_source() {
+fn a_source_clash_keeps_the_replacement_a_separate_edit() {
     let f = Files::new();
     let api = |version: &str| {
         json!({"kind":"local.openapi-3.1.r3",
@@ -1642,18 +1649,25 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
         "track.api":{"operation":"track","source":"api"}});
     f.json("a", a.clone());
     f.json("the b", b.clone());
-    const ROUTE: &str = "hint: to take the b's source api, replace yours with it, then merge again:\n    ob source add a api --from 'the b#/sources/api' --replace\n";
+    const ROUTE: &str = "hint: work on a copy of the incoming file. In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run\nhint: replacing a source can redirect or break existing bindings even if the next merge fails\n";
+    let original = f.read("a");
     for extra in [&[][..], &["--theirs"]] {
         let out = f.run(&[&["merge", "a", "the b"][..], extra].concat(), 3);
         assert!(stderr(&out).ends_with(ROUTE), "{}", stderr(&out));
+        assert!(!stderr(&out).contains("--replace"));
+        assert_eq!(f.read("a"), original);
     }
     let piped = f.stdin(&["merge", "a", "-"], &b.to_string(), 3);
     assert!(
-        stderr(&piped).contains("save the donor to a file")
-            && stderr(&piped).contains("--from '<file>#/sources/api'"),
+        stderr(&piped).contains("save the donor to a file of its own")
+            && stderr(&piped).contains("In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run")
+            && stderr(&piped).contains("replacing a source can redirect or break existing bindings even if the next merge fails")
+            && !stderr(&piped).contains("--replace"),
         "{}",
         stderr(&piped)
     );
+    assert_eq!(f.read("a"), original);
+    // Deliberately replace the source here, independently of the advice.
     f.run(
         &[
             "source",
@@ -1678,6 +1692,54 @@ fn a_source_clash_hints_the_route_that_takes_from_s_source() {
     let out = f.run(&["merge", "a", "b"], 3);
     assert!(!stderr(&out).contains("to take"), "{}", stderr(&out));
 }
+/// A source shared with an unselected local binding can change that
+/// binding's destination while its declaration remains byte-for-byte equal.
+#[test]
+fn merge_does_not_recommend_changing_a_shared_source_before_retrying() {
+    let f = Files::new();
+    let mut a = doc(json!({"list":{}, "mine":{}}));
+    a["sources"] = json!({"api":{"kind":"k","data":{"host":"one.invalid"}}});
+    a["bindings"] = json!({
+        "list.api":{"operation":"list","source":"api"},
+        "mine.api":{"operation":"mine","source":"api"}
+    });
+    a["x-local"] = json!([9_007_199_254_740_993_u64, "keep"]);
+    let mut b = doc(json!({"list":{}}));
+    b["sources"] = json!({"api":{"kind":"k","data":{"host":"two.invalid"}}});
+    b["bindings"] = json!({"list.api":a["bindings"]["list.api"]});
+    f.two(a, b);
+    let original = f.read("a");
+    let donor = f.read("b");
+    for extra in [
+        &[][..],
+        &["--ours"],
+        &["--theirs"],
+        &["--theirs", "--dry-run"],
+    ] {
+        let args = ["merge", "a", "b", "--operation", "list", "-F", "json"];
+        let out = f.run(&[&args[..], extra].concat(), 3);
+        let summary = report(&out);
+        assert_eq!(summary["applied"], false);
+        let conflicts = summary["conflicts"].as_array().unwrap();
+        assert_eq!(conflicts.len(), 1);
+        let conflict = &conflicts[0];
+        assert_eq!(conflict["part"], "source");
+        assert_eq!(conflict["key"], "api");
+        assert_eq!(conflict["reason"], "rebinds");
+        let locations = conflict["locations"].as_array().unwrap();
+        assert_eq!(locations.len(), 2);
+        for (location, name) in locations.iter().zip(["b", "a"]) {
+            assert_eq!(location["document"], name);
+            assert_eq!(location["pointer"], "/sources/api");
+        }
+        assert!(stderr(&out).contains("work on a copy of the incoming file"));
+        assert!(stderr(&out).contains("replacing a source can redirect or break existing bindings even if the next merge fails"));
+        assert!(!stderr(&out).contains("--replace"));
+        assert!(!stderr(&out).contains("merge again"));
+        assert_eq!(f.read("a"), original);
+        assert_eq!(f.read("b"), donor);
+    }
+}
 /// A call that names no binding takes the operation's only one, so a merge
 /// that gives an operation with one binding a second warns that a call must
 /// then choose, naming both, and in a dry run says it would (choice 79). An
@@ -1701,7 +1763,20 @@ fn merge_warns_of_an_operation_that_gains_a_second_binding() {
     f.two(a, b);
     const WARNING: &str =
         "ship now has 2 bindings, ship.mine and ship.api2; a call must choose one with --binding";
-    let dry = f.run(&["merge", "a", "b", "--dry-run"], 0);
+    let cmd = [
+        "merge",
+        "a",
+        "b",
+        "--attach",
+        "quote.api2",
+        "--attach",
+        "ship.api2",
+        "--attach",
+        "track.api2",
+        "--attach",
+        "track.api3",
+    ];
+    let dry = f.run(&[&cmd[..], &["--dry-run"]].concat(), 0);
     assert!(
         stderr(&dry).ends_with(&format!(
             "\nwarning: {}\n",
@@ -1710,7 +1785,7 @@ fn merge_warns_of_an_operation_that_gains_a_second_binding() {
         "{}",
         stderr(&dry)
     );
-    let out = f.run(&["merge", "a", "b", "-F", "json"], 0);
+    let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 0);
     let messages: Vec<_> = report(&out)["warnings"]
         .as_array()
         .unwrap()
@@ -1892,13 +1967,16 @@ fn merge_ours_names_the_bindings_of_an_operation_kept_in_a_conflict() {
         "a.s":{"operation":"pub","source":"s"},
         "list.s":{"operation":"list","source":"s"}}}"#,
     );
-    let dry = f.run(&["merge", "a", "b", "--ours", "--dry-run"], 0);
+    let cmd = [
+        "merge", "a", "b", "--ours", "--attach", "list.s", "--attach", "z.s", "--attach", "a.s",
+    ];
+    let dry = f.run(&[&cmd[..], &["--dry-run"]].concat(), 0);
     assert!(
         stderr(&dry).starts_with("would add binding list.s; would skip 2 bindings (kept in a conflict): z.s, a.s; would keep operation mine in a conflict; would skip operation list as already compatible\n"),
         "{}",
         stderr(&dry)
     );
-    let out = f.run(&["merge", "a", "b", "--ours", "-F", "json"], 0);
+    let out = f.run(&[&cmd[..], &["-F", "json"]].concat(), 0);
     assert_eq!(
         stderr(&out),
         "added binding list.s; skipped 2 bindings (kept in a conflict): z.s, a.s; kept operation mine in a conflict; skipped operation list as already compatible\nhint: take the incoming schemas with --theirs, or write the binding in your editor\n"
@@ -2536,6 +2614,35 @@ fn merge_conflict_offers_theirs_only_where_it_would_succeed() {
         0,
     );
 }
+/// Also naming an operation can need its binding with it.
+#[test]
+fn merge_names_the_binding_of_an_operation_that_the_hint_also_names() {
+    let f = Files::new();
+    let with = |ops: Value, t: &str| {
+        let mut d = doc(ops);
+        d["schemas"] = json!({"T": {"type": t}});
+        d
+    };
+    let t = json!({"output": {"$ref": "#/schemas/T"}});
+    // A key that begins with a hyphen would read as an option.
+    for (login, option) in [
+        ("login", "--operation login"),
+        ("-login", "--operation=-login"),
+    ] {
+        let mut from = with(json!({"get": t, login: t}), "number");
+        from["sources"] = json!({"s": {"kind": "k"}});
+        from["bindings"] = json!({"login.s": {"operation": login, "source": "s"}});
+        f.two(with(json!({ login: t }), "string"), from);
+        let get = ["merge", "a", "b", "--operation", "get"];
+        let out = f.run(&get, 3);
+        let hint = format!("or choose --theirs and also name {option} --attach login.s\n");
+        assert!(stderr(&out).ends_with(&hint), "{}", stderr(&out));
+        let named = format!("--operation={login}");
+        let theirs = ["--theirs", &named];
+        f.run(&[&get[..], &theirs].concat(), 3);
+        f.run(&[&get[..], &theirs, &["--attach", "login.s"]].concat(), 0);
+    }
+}
 /// Whatever conflicts, a refused merge offers a side only where the same
 /// merge with it would not be refused, one command once, and what refuses
 /// either side first (STYLE S6; e2e10-integrator 8, e2e10-steward 11).
@@ -2562,9 +2669,9 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
     let theirs = "take what b has with --theirs";
     let schema =
         "rename one of the two schemas in your editor, with the references to it, to make room";
-    let named = "rename one of the two sources in your editor, with the bindings that name it, to make room";
-    // The two sources share a kind, so the route that takes b's (choice 79).
-    let route = "to take b's source s, replace yours with it, then merge again:";
+    let named = "work on a copy of the incoming file. In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run";
+    let route =
+        "replacing a source can redirect or break existing bindings even if the next merge fails";
     let mut held = source(json!({"op": string, "new":{}}), 1);
     held["bindings"] =
         json!({"new.s":{"operation":"new","source":"s"},"o":{"operation":"op","source":"s"}});
@@ -2631,13 +2738,16 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
             bound(ops, "integer", "m"),
             bound(json!({"op": s}), "number", "n"),
         );
-        let out = f.run(&["merge", "a", "b", "--dry-run"], 0);
+        let out = f.run(&["merge", "a", "b", "--attach", "n", "--dry-run"], 0);
         assert!(
             stderr(&out).ends_with(&format!("\nhint: {hint}\n")),
             "{}",
             stderr(&out)
         );
-        f.run(&["merge", "a", "b", "--theirs", "--dry-run"], code);
+        f.run(
+            &["merge", "a", "b", "--attach", "n", "--theirs", "--dry-run"],
+            code,
+        );
     }
 }
 /// The operations an incoming operation's names identify are in the merge,
@@ -3453,7 +3563,7 @@ fn imported_bindings_are_checked_against_the_final_reference_target() {
     b["sources"] = json!({"s":{"kind":"k"}});
     b["bindings"] = json!({"wire":{"operation":"keep","source":"s"}});
     f.two(a, b);
-    f.run(&["merge", "a", "b", "--theirs"], 0);
+    f.run(&["merge", "a", "b", "--theirs", "--attach", "wire"], 0);
     let actual: Value = serde_json::from_str(&f.read("a")).unwrap();
     assert_eq!(
         actual["operations"]["keep"]["input"],
@@ -3482,7 +3592,7 @@ fn a_kept_operation_the_merge_widens_is_replaced_to_take_the_binding() {
     b["sources"] = json!({"s":{"kind":"k"}});
     b["bindings"] = json!({"wire":{"operation":"keep","source":"s"}});
     f.two(a, b);
-    f.run(&["merge", "a", "b", "--theirs"], 0);
+    f.run(&["merge", "a", "b", "--theirs", "--attach", "wire"], 0);
     let actual: Value = serde_json::from_str(&f.read("a")).unwrap();
     // Replaced, not left as the reference that now reaches a number.
     assert_eq!(
@@ -3524,8 +3634,9 @@ fn colliding_binding_keeps_its_original_source_or_brings_the_selected_replacemen
     f.run(&["merge", "a", "b"], 3);
     f.run(&["merge", "a", "b", "--ours"], 0);
     let kept: Value = serde_json::from_str(&f.read("a")).unwrap();
-    assert_eq!(kept["bindings"]["b"]["source"], "s");
-    assert!(kept["sources"].get("t").is_none());
+    assert_eq!(kept["bindings"], a["bindings"]);
+    assert_eq!(kept["sources"], a["sources"]);
+    assert_eq!(kept["operations"]["new"], b["operations"]["new"]);
     f.two(a, b);
     let r = report(&f.run(&["merge", "a", "b", "--theirs", "-F", "json"], 0));
     assert_eq!(r["replaced"][0]["pointer"], "/bindings/b");
@@ -4492,7 +4603,7 @@ fn merge_theirs_lists_the_fields_it_drops() {
     b["sources"] = json!({"s": {"kind": "k"}});
     b["bindings"] = json!({"x.s": {"operation": "x", "source": "s", "idempotent": true}});
     f.two(a, b);
-    let out = f.run(&["merge", "a", "b", "--theirs"], 0);
+    let out = f.run(&["merge", "a", "b", "--theirs", "--attach", "x.s"], 0);
     assert!(
         stderr(&out).contains("replaced binding x.s; dropped 1 field of x.s: description"),
         "{}",
@@ -4663,4 +4774,493 @@ fn a_merge_dry_run_says_what_it_would_do_in_every_clause() {
         .replace("would add", "added")
         .replace("would skip", "skipped");
     assert!(String::from_utf8_lossy(&applied.stderr).starts_with(&done));
+}
+
+fn cancel_documents() -> (Value, Value) {
+    let ours = doc(json!({"cancel":{"description":"Cancel a draft invoice","input":true}}));
+    let mut from = doc(json!({"cancel":{"description":"End a contract","input":true}}));
+    from["sources"] = json!({"crm":{"kind":"k"}});
+    from["bindings"] = json!({"cancel.crm":{"operation":"cancel","source":"crm"}});
+    (ours, from)
+}
+
+#[test]
+fn merge_never_attaches_by_name_shape_or_alias() {
+    let f = Files::new();
+    let (mut ours, from) = cancel_documents();
+    for operation in [
+        ours["operations"].clone(),
+        from["operations"].clone(),
+        json!({"draft":{"aliases":["cancel"],"input":true}}),
+    ] {
+        ours["operations"] = operation;
+        f.two(ours.clone(), from.clone());
+        let before = f.read("a");
+        for extra in [
+            &[][..],
+            &["--operation", "cancel"],
+            &["--dry-run"],
+            &["--theirs"],
+            &["--native", "--theirs"],
+        ] {
+            let out = f.run(&[&["merge", "a", "b", "-F", "json"][..], extra].concat(), 3);
+            assert_eq!(f.read("a"), before);
+            let r = report(&out);
+            assert_eq!(r["applied"], false);
+            assert_eq!(r["conflicts"][0]["part"], "binding");
+            assert_eq!(r["conflicts"][0]["key"], "cancel.crm");
+            assert_eq!(r["conflicts"][0]["attach"], json!(["cancel.crm"]));
+            assert!(
+                stderr(&out).contains("--attach cancel.crm"),
+                "{}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
+#[test]
+fn merge_distinguishes_a_control_character_from_its_literal_escape() {
+    let f = Files::new();
+    let (ours, mut from) = cancel_documents();
+    let binding = from["bindings"]["cancel.crm"].clone();
+    let keys = ["a\nb", r"a\u000ab"];
+    from["bindings"] = json!({});
+    for key in keys {
+        from["bindings"][key] = binding.clone();
+    }
+    f.two(ours.clone(), from.clone());
+    let before = f.read("a");
+    let out = f.run(&["merge", "a", "b", "-F", "json"], 3);
+    assert_eq!(f.read("a"), before);
+    let r = report(&out);
+    let conflicts = r["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 2);
+    for key in keys {
+        let one = conflicts.iter().find(|it| it["key"] == key).unwrap();
+        let pointer = format!("/bindings/{key}");
+        assert_eq!(
+            pointers(&one["locations"]),
+            [pointer.as_str(), "/operations/cancel"]
+        );
+        let shown = serde_json::to_string(key).unwrap();
+        assert!(stderr(&out).contains(&shown));
+        assert!(one["message"].as_str().unwrap().contains(&shown));
+
+        f.two(ours.clone(), from.clone());
+        let chosen = f.run(&["merge", "a", "b", "--attach", key], 0);
+        assert!(stderr(&chosen).contains(&format!("added binding {shown}")));
+        let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+        assert_eq!(got["bindings"].as_object().unwrap().len(), 1);
+        assert_eq!(got["bindings"][key], binding);
+    }
+}
+
+#[test]
+fn merge_attach_keeps_punctuation_case_and_repeated_keys_exact() {
+    let f = Files::new();
+    let (ours, mut from) = cancel_documents();
+    let binding = from["bindings"]["cancel.crm"].clone();
+    from["bindings"] = json!({});
+    for key in ["-route", "Route,a", "route,a", "x\0y"] {
+        from["bindings"][key] = binding.clone();
+    }
+    f.two(ours, from);
+    let refused = f.run(&["merge", "a", "b"], 3);
+    assert!(stderr(&refused).contains("--attach=-route"));
+    assert!(stderr(&refused).contains("null character"));
+    f.run(
+        &[
+            "merge",
+            "a",
+            "b",
+            "--attach=-route",
+            "--attach",
+            "Route,a",
+            "--attach",
+            "Route,a",
+        ],
+        0,
+    );
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(got["bindings"], json!({"-route":binding,"Route,a":binding}));
+}
+
+#[test]
+fn merge_ours_leaves_an_existing_operation_unbound() {
+    let f = Files::new();
+    let (ours, from) = cancel_documents();
+    f.two(ours, from);
+    let before = f.read("a");
+    let out = f.run(&["merge", "a", "b", "--ours", "-F", "json"], 0);
+    assert_eq!(f.read("a"), before);
+    assert_eq!(
+        pointers(&report(&out)["bindingsSkipped"]),
+        ["/bindings/cancel.crm"]
+    );
+}
+
+#[test]
+fn merge_attaches_only_chosen_bindings_and_can_be_repeated() {
+    let f = Files::new();
+    let (ours, mut from) = cancel_documents();
+    from["sources"]["other"] = json!({"kind":"k"});
+    from["bindings"]["cancel.other"] = json!({"operation":"cancel","source":"other"});
+    from["operations"]["new"] = json!({});
+    from["bindings"]["new.crm"] = json!({"operation":"new","source":"crm"});
+    f.two(ours, from);
+    let before = f.read("a");
+    let cmd = [
+        "merge",
+        "a",
+        "b",
+        "--attach",
+        "cancel.crm",
+        "--ours",
+        "-F",
+        "json",
+    ];
+    let preview = report(&f.run(&[&cmd[..], &["--dry-run"]].concat(), 0));
+    assert_eq!(preview["applied"], false);
+    assert_eq!(f.read("a"), before);
+    let done = report(&f.run(&cmd, 0));
+    assert_eq!(done["patch"], preview["patch"]);
+    assert_eq!(
+        pointers(&done["bindingsSkipped"]),
+        ["/bindings/cancel.other"]
+    );
+    let written = f.read("a");
+    let got: Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(got["bindings"]["cancel.crm"]["operation"], "cancel");
+    assert_eq!(got["bindings"]["new.crm"]["operation"], "new");
+    assert!(got["sources"].get("other").is_none());
+    assert!(got["bindings"].get("cancel.other").is_none());
+    assert_eq!(report(&f.run(&cmd, 0))["patch"], json!([]));
+    assert_eq!(f.read("a"), written);
+    f.run(&["merge", "a", "b", "--attach", "cancel.other"], 0);
+    let all = f.read("a");
+    assert_eq!(
+        report(&f.run(&["merge", "a", "b", "-F", "json"], 0))["patch"],
+        json!([])
+    );
+    assert_eq!(f.read("a"), all);
+}
+
+#[test]
+fn merge_binding_replacement_needs_both_the_choice_and_the_binding() {
+    let f = Files::new();
+    let (_, from) = cancel_documents();
+    let mut ours = from.clone();
+    ours["bindings"]["cancel.crm"]["data"] = json!({"action":"preview"});
+    f.two(ours, from);
+    let before = f.read("a");
+    let out = f.run(&["merge", "a", "b", "-F", "json"], 3);
+    let said = stderr(&out);
+    assert!(
+        said.ends_with(
+            "\n  to replace your binding with this one, use --theirs --attach cancel.crm\nhint: keep what a has with --ours, or take what b has with --theirs --attach cancel.crm\n"
+        ),
+        "{said}"
+    );
+    let conflict = report(&out)["conflicts"][0].take();
+    assert_eq!(conflict["reason"], "differs");
+    assert_eq!(conflict["attach"], json!(["cancel.crm"]));
+    f.run(&["merge", "a", "b", "--theirs"], 3);
+    f.run(&["merge", "a", "b", "--attach", "cancel.crm"], 3);
+    f.run(&["merge", "a", "b", "--attach", "cancel.crm", "--ours"], 0);
+    assert_eq!(f.read("a"), before);
+    f.run(
+        &["merge", "a", "b", "--attach", "cancel.crm", "--theirs"],
+        0,
+    );
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert!(got["bindings"]["cancel.crm"].get("data").is_none());
+}
+
+/// Where the operation conflicts too, the incoming side needs the bindings with it. The
+/// hint has the options as they work, and the report has the keys.
+#[test]
+fn merge_offers_the_incoming_side_of_an_operation_with_its_new_binding() {
+    let f = Files::new();
+    let (ours, mut from) = cancel_documents();
+    from["operations"]["cancel"]["input"] = json!({"type": "string"});
+    let binding = from["bindings"]["cancel.crm"].clone();
+    for (key, option) in [
+        ("cancel.crm", "--attach cancel.crm"),
+        ("cancel crm", "--attach 'cancel crm'"),
+        ("-route", "--attach=-route"),
+    ] {
+        from["bindings"] = json!({ key: binding });
+        let mut ours = ours.clone();
+        ours["operations"]["cancel"]["input"] = json!({"type": "number"});
+        f.two(ours, from.clone());
+        let out = f.run(&["merge", "a", "b", "-F", "json"], 3);
+        let hint = format!(
+            "\nhint: keep what a has with --ours, or take what b has with --theirs {option}\n"
+        );
+        assert!(stderr(&out).ends_with(&hint), "{}", stderr(&out));
+        let conflicts = report(&out)["conflicts"].take();
+        assert_eq!(conflicts.as_array().unwrap().len(), 1);
+        assert_eq!(conflicts[0]["part"], "operation");
+        assert_eq!(conflicts[0]["attach"], json!([key]));
+
+        f.run(&["merge", "a", "b", "--ours", "--dry-run"], 0);
+        f.run(&["merge", "a", "b", "--theirs"], 3);
+        // Without bindings there is nothing to attach.
+        let bare = f.run(&["merge", "a", "b", "--no-bindings", "-F", "json"], 3);
+        assert!(!stderr(&bare).contains("--attach"), "{}", stderr(&bare));
+        assert!(report(&bare)["conflicts"][0].get("attach").is_none());
+
+        let attach = format!("--attach={key}");
+        f.run(&["merge", "a", "b", "--theirs", &attach], 0);
+        let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+        assert_eq!(got["operations"], from["operations"]);
+        assert_eq!(got["bindings"], from["bindings"]);
+    }
+}
+
+/// Who gives the options of the hint in place of those before must not lose a binding
+/// that was chosen with them. Each side names those that it brings.
+#[test]
+fn merge_keeps_the_bindings_that_were_chosen_in_the_hint_for_a_side() {
+    let f = Files::new();
+    let (mut ours, mut from) = cancel_documents();
+    ours["operations"]["cancel"]["input"] = json!({"type": "number"});
+    from["operations"]["cancel"]["input"] = json!({"type": "string"});
+    ours["operations"]["list"] = json!({"input": true});
+    from["operations"]["list"] = json!({"input": true});
+    from["bindings"]["list.crm"] = json!({"operation": "list", "source": "crm"});
+    f.two(ours, from);
+    let chosen = ["--attach", "cancel.crm", "--attach", "list.crm"];
+    let out = f.run(&[&["merge", "a", "b"][..], &chosen].concat(), 3);
+    let hint = "\nhint: keep what a has with --ours --attach list.crm, or take what b has with --theirs --attach cancel.crm --attach list.crm\n";
+    assert!(stderr(&out).ends_with(hint), "{}", stderr(&out));
+    let before = f.read("a");
+    for (options, bindings) in [
+        (&["--ours", "--attach", "list.crm"][..], &["list.crm"][..]),
+        (
+            &["--theirs", "--attach", "cancel.crm", "--attach", "list.crm"],
+            &["cancel.crm", "list.crm"],
+        ),
+    ] {
+        f.write("a", &before);
+        f.run(&[&["merge", "a", "b"][..], options].concat(), 0);
+        let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+        let keys: Vec<_> = got["bindings"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, bindings);
+    }
+}
+
+/// The incoming binding can have the key of a binding for another operation.
+#[test]
+fn merge_names_an_operation_that_loses_its_last_binding() {
+    let f = Files::new();
+    let bound = |operation: &str| {
+        let mut one = doc(json!({ operation: {} }));
+        one["sources"] = json!({"crm": {"kind": "k"}});
+        one["bindings"] = json!({"s": {"operation": operation, "source": "crm"}});
+        one
+    };
+    f.two(bound("refund"), bound("pay"));
+    let theirs = ["merge", "a", "b", "--theirs"];
+    let would =
+        "refund would have no binding, because --theirs would give binding s to pay".to_owned();
+    let dry = f.run(&[&theirs[..], &["--dry-run", "-F", "json"]].concat(), 0);
+    let warnings = report(&dry)["warnings"].take();
+    let messages: Vec<_> = (warnings.as_array().unwrap().iter())
+        .map(|warning| warning["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages, [would]);
+    f.run(&["merge", "a", "b", "--ours", "--dry-run"], 0);
+    let done = f.run(&theirs, 0);
+    let now = "warning: refund now has no binding, because --theirs gave binding s to pay\n";
+    assert!(stderr(&done).contains(now), "{}", stderr(&done));
+
+    // One that has another binding can still be called.
+    let mut ours = bound("refund");
+    ours["bindings"]["other"] = json!({"operation": "refund", "source": "crm"});
+    f.two(ours, bound("pay"));
+    let out = f.run(&theirs, 0);
+    assert!(!stderr(&out).contains("no binding"), "{}", stderr(&out));
+}
+
+/// `b` has `checkout`, a graph of its `pay` and `notify`, and `a` has a `pay` of its own.
+fn checkout_documents() -> (Value, Value) {
+    let mut ours = doc(json!({"pay": {}}));
+    ours["sources"] = json!({"till": {"kind": "k"}});
+    ours["bindings"] = json!({"pay.till": {"operation": "pay", "source": "till"}});
+    let mut from = doc(json!({"pay": {}, "notify": {}, "checkout": {}}));
+    from["sources"] =
+        json!({"shop": {"kind": "k"}, "graphs": {"kind": "local.operation-graph.r1"}});
+    from["bindings"] = json!({
+        "pay.shop": {"operation": "pay", "source": "shop"},
+        "notify.shop": {"operation": "notify", "source": "shop"},
+        "checkout.graph": {"operation": "checkout", "source": "graphs", "data": {
+            "nodes": {"charge": "pay", "tell": "notify"},
+            "edges": [["$input", "charge"], ["charge", "tell"], ["tell", "$output"]]
+        }}
+    });
+    (ours, from)
+}
+
+/// A graph names operations by their keys, so in another document a step can lead
+/// nowhere, or to an operation that does another job. The merge says so of each step,
+/// and changes neither the graph nor the operation.
+#[test]
+fn merge_names_the_steps_of_a_graph_that_lost_their_operation() {
+    let f = Files::new();
+    let (ours, from) = checkout_documents();
+    let about = "binding checkout.graph for checkout is a graph, and not all of its steps";
+    let own = "It may do another job than pay in b";
+    let one = ["merge", "a", "b", "--operation", "checkout"];
+    f.two(ours.clone(), from.clone());
+    let dry = f.run(&[&one[..], &["--dry-run", "-F", "json"]].concat(), 0);
+    assert_eq!(
+        report(&dry)["warnings"],
+        json!([{
+            "message": format!("{about} would lead to an operation that came with it"),
+            "details": [
+                format!("step charge would call the operation pay that a already had. {own}"),
+                "step tell names operation notify, which a would not have. --operation notify brings it from b"
+            ]
+        }])
+    );
+    let done = f.run(&one, 0);
+    let said = format!(
+        "warning: {about} lead to an operation that came with it\n  step charge calls the operation pay that a already had. {own}\n  step tell names operation notify, which a does not have. --operation notify brings it from b\n"
+    );
+    assert!(stderr(&done).contains(&said), "{}", stderr(&done));
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(got["operations"]["pay"], ours["operations"]["pay"]);
+    assert_eq!(got["bindings"]["pay.till"], ours["bindings"]["pay.till"]);
+    assert_eq!(
+        got["bindings"]["checkout.graph"],
+        from["bindings"]["checkout.graph"]
+    );
+    // The graph is there already, and nothing changes.
+    let again = f.run(&one, 0);
+    assert!(!stderr(&again).contains("graph"), "{}", stderr(&again));
+
+    // With all of b, only the step that has a's own operation remains.
+    f.two(ours.clone(), from.clone());
+    let all = f.run(&["merge", "a", "b", "--ours"], 0);
+    assert!(
+        stderr(&all).contains("step charge calls"),
+        "{}",
+        stderr(&all)
+    );
+    assert!(!stderr(&all).contains("step tell"), "{}", stderr(&all));
+
+    // An alias is no key, and a graph finds an operation by its key alone.
+    let mut alias = ours;
+    alias["operations"] = json!({"buy": {"aliases": ["pay"]}});
+    alias["bindings"]["pay.till"]["operation"] = json!("buy");
+    f.two(alias, from);
+    let out = f.run(&one, 0);
+    let line = "\n  step charge names operation pay, which a does not have under that key. It is an alias of buy there\n";
+    assert!(stderr(&out).contains(line), "{}", stderr(&out));
+}
+
+/// The merge matches operations by their aliases too, and a graph does not. So naming
+/// the operation can change nothing, and then no option is offered.
+#[test]
+fn merge_offers_an_operation_for_a_step_only_where_that_brings_it() {
+    let f = Files::new();
+    let (mut ours, mut from) = checkout_documents();
+    ours["operations"]["acme.notify"] = json!({});
+    from["operations"]["notify"] = json!({"aliases": ["acme.notify"]});
+    for options in [&["--ours"][..], &["--ours", "--operation", "checkout"]] {
+        f.two(ours.clone(), from.clone());
+        let out = f.run(&[&["merge", "a", "b"][..], options].concat(), 0);
+        let line = "\n  step tell names operation notify, which a does not have\n";
+        assert!(stderr(&out).contains(line), "{}", stderr(&out));
+        // What the option would have done.
+        let named = ["merge", "a", "b", "--ours", "--operation", "notify"];
+        f.run(&named, 0);
+        let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+        assert!(got["operations"].get("notify").is_none(), "{got}");
+    }
+}
+
+#[test]
+fn merge_says_that_it_cannot_read_a_graph() {
+    let f = Files::new();
+    let (ours, mut from) = checkout_documents();
+    let data = &mut from["bindings"]["checkout.graph"]["data"];
+    data["edge"] = data["edges"].take();
+    data.as_object_mut().unwrap().remove("edges");
+    f.two(ours, from.clone());
+    let out = f.run(&["merge", "a", "b", "--operation", "checkout"], 0);
+    let said = "warning: binding checkout.graph for checkout is a graph that ob cannot read, so its steps were not checked\n  a graph has nodes, edges and each, and no \"edge\"\n";
+    assert!(stderr(&out).contains(said), "{}", stderr(&out));
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(
+        got["bindings"]["checkout.graph"],
+        from["bindings"]["checkout.graph"]
+    );
+}
+
+#[test]
+fn merge_says_nothing_of_a_graph_whose_operations_are_the_same() {
+    let f = Files::new();
+    let (_, from) = checkout_documents();
+    // Nothing there yet, and then the very same `pay`.
+    let mut same = doc(json!({"pay": {}}));
+    same["sources"] = json!({"shop": {"kind": "k"}});
+    same["bindings"] = json!({"pay.shop": from["bindings"]["pay.shop"]});
+    for ours in [doc(json!({})), same] {
+        f.two(ours, from.clone());
+        let out = f.run(&["merge", "a", "b"], 0);
+        assert!(!stderr(&out).contains(" is a graph"), "{}", stderr(&out));
+    }
+    // The same key of a source that calls something else is another job. A merge of
+    // `checkout` alone does not compare the two.
+    let mut other = doc(json!({"pay": {}}));
+    other["sources"] = json!({"shop": {"kind": "k", "data": 1}});
+    other["bindings"] = json!({"pay.shop": from["bindings"]["pay.shop"]});
+    f.two(other, from);
+    let out = f.run(&["merge", "a", "b", "--operation", "checkout"], 0);
+    assert!(
+        stderr(&out).contains("step charge calls"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn merge_attachment_is_an_exact_key_in_the_selected_donor() {
+    let f = Files::new();
+    let (ours, mut from) = cancel_documents();
+    from["operations"]["other"] = json!({});
+    f.two(ours, from);
+    let before = f.read("a");
+    for extra in [
+        &["--attach", "cancel"][..],
+        &["--attach", "all"],
+        &["--attach", "cancel.crm", "--no-bindings"],
+        &["--attach", "cancel.crm", "--operation", "other"],
+    ] {
+        f.run(&[&["merge", "a", "b"][..], extra].concat(), 2);
+        assert_eq!(f.read("a"), before);
+    }
+    f.run(&["merge", "a", "b", "--no-bindings"], 0);
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert!(got.get("sources").is_none());
+    assert!(got.get("bindings").is_none());
+}
+
+#[test]
+fn merge_attach_all_only_selects_a_binding_literally_named_all() {
+    let f = Files::new();
+    let (ours, mut from) = cancel_documents();
+    from["bindings"]["all"] = json!({"operation":"cancel","source":"crm"});
+    f.two(ours, from);
+    let out = f.run(&["merge", "a", "b", "--attach=all", "-F", "json"], 0);
+    assert_eq!(
+        pointers(&report(&out)["bindingsSkipped"]),
+        ["/bindings/cancel.crm"]
+    );
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(got["bindings"].as_object().unwrap().len(), 1);
+    assert_eq!(got["bindings"]["all"]["operation"], "cancel");
 }

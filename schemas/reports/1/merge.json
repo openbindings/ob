@@ -161,7 +161,7 @@
                 "type": "string"
               },
               "reason": {
-                "description": "differs: the two documents hold the entry differently, and --ours or --theirs chooses a side. rebinds: a reference or binding of <from> would be read against another entry, whichever side is chosen. used-outside: a schema the merge would bring in changes operations outside the merge. several: an operation of one document identifies several of the other.",
+                "description": "differs: the two documents hold the entry differently, and --ours or --theirs chooses a side. rebinds: a reference or binding of <from> would be read against another entry, which no side settles; --ours leaves out a binding that has attach. used-outside: a schema the merge would bring in changes operations outside the merge. several: an operation of one document identifies several of the other.",
                 "enum": [
                   "differs",
                   "rebinds",
@@ -176,6 +176,12 @@
                 "description": "The top-level members that differ for a binding or source with reason differs.",
                 "type": "array",
                 "items": { "type": "string" }
+              },
+              "attach": {
+                "description": "The keys of the bindings of <from> that come to an operation <obi> already has only when --attach names each: for a binding its own key, for an operation those of its bindings that the merge was not given. Naming a binding does not settle a conflict with reason differs, which also needs --theirs. Absent where there is none.",
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 1
               },
               "locations": {
                 "type": "array",

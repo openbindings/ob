@@ -150,6 +150,8 @@ impl Tells {
 /// has succeeded and has finished forwarding all of its output.
 #[derive(Default)]
 struct Incoming {
+    /// The binding is known to take one value and to use it (OG-030).
+    unary: bool,
     tells: Arc<Tells>,
     open: Cell<usize>,
     multiple: Cell<bool>,
@@ -789,7 +791,13 @@ impl Edges<'_> {
         // Only a successful enqueue counts. A reservation may still be
         // waiting for room. Match the opposite order in takes_no_more.
         let tells = &self.incoming[node].tells;
-        tells.waiting.fetch_add(1, SeqCst);
+        let prior = tells.waiting.fetch_add(1, SeqCst);
+        // A call of one value reads nothing until all its edges have ended,
+        // so its first value still counts here. The second one stops the
+        // run now, before another call or input poll overtakes it (OG-030).
+        if prior != 0 && self.incoming[node].unary {
+            return Err(Fault(Some(node), Stop::several()));
+        }
         if tells.closed.load(SeqCst) {
             return Err(Fault::declined(node));
         }
@@ -836,6 +844,7 @@ impl<'a, C: Calls> Once<'a, C> {
                 .enumerate()
                 .map(|(at, _)| {
                     Rc::new(Incoming {
+                        unary: whole.nest.suppliers[at].takes() == Takes::One,
                         tells: Arc::new(Tells {
                             stopped: whole.stopped.clone(),
                             lost: Some((at, lost.clone())),
@@ -1152,6 +1161,13 @@ impl<'a, C: Calls> Once<'a, C> {
                     // Stop new calls and wake the run before returning to it.
                     self.publish(&why);
                     self.stops();
+                    if why.1.cause == Cause::Several {
+                        // The conflict is at the receiver. A break would cut
+                        // off this call, or everything open in a nested graph,
+                        // even if its input is complete and it may act (OG-033).
+                        // What it still gives begins nothing.
+                        return Continue(());
+                    }
                     fault = Some(why);
                     Break(())
                 }

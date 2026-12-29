@@ -507,12 +507,51 @@ $ ob validate tasks
 /home/sam/ob-practice/tasks.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)
 ```
 
-The next part gives a registered interface the same word, so free it first:
+The `--name Tasks` option on `ob init` gave the document its title.
+`ob shortcut add` gave this computer a way to find the file.
+
+### Save the commands for another caller
+
+Use a fresh output filename. The shell replaces an existing file when you
+use `>`. These commands assume the practice folder has no file called `tasks`.
+
+```console
+$ ob describe tasks > saved-commands.obi.json
+$ ob invoke saved-commands.obi.json listTasks
+using binding ob /home/sam/ob-practice/tasks.obi.json listTasks
+[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
+```
+
+The saved commands contain the absolute path to the file. Check that path
+before sharing the document. The caller needs access to the same location
+and an `ob` on its PATH. Moving the shortcut changes what `ob tasks` means
+here. The saved command still reads the original location, including later
+edits, and fails if the file is missing.
+
+If a later version of `ob` adds a command named `tasks`, the ambiguous call
+stops. Try `ob ./tasks.obi.json list-tasks`, then add a free word with
+`ob shortcut add chores ./tasks.obi.json`. Check `ob chores list-tasks`
+before removing the old shortcut. Keep the same file location so its
+context remains available.
+
+To finish the example, remove the shortcut. The saved commands still work.
 
 ```console
 $ ob shortcut remove tasks
 removed shortcut tasks; /home/sam/ob-practice/tasks.obi.json and what is stored for it stay as they are
+$ ob invoke saved-commands.obi.json listTasks
+using binding ob /home/sam/ob-practice/tasks.obi.json listTasks
+[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
 ```
+
+Continue with [your own description](#use-your-own-description) or
+[clean up](#clean-up).
+
+## Earlier registration preview
+
+The following examples document the earlier preview for people who tested it.
+For new work, use the file and shortcut commands above. The preview kept a
+separate copy of the document.
 
 ### Register it
 

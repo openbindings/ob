@@ -266,10 +266,6 @@ const REMOVED: &[(&str, &str)] = &[
         "ob get <url> <file> saves a copy; every command reads a URL",
     ),
     (
-        "describe",
-        "ob --version prints the version; ob help interfaces lists what ob follows",
-    ),
-    (
         "synthesize",
         "ob source add adds a source; ob source pull pulls its operations in",
     ),
@@ -466,7 +462,10 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
         Words::Page(page) => return Err(print(page, run)),
         Words::Refused { usage, invoke } => {
             let (json, frames) = syntax::invoke_usage_options(&command, &invoke);
-            return Err(if json || frames {
+            let (source_json, quiet) = syntax::source_usage_options(&command, &invoke);
+            return Err(if source_json {
+                sources::usage(usage, quiet, None)
+            } else if json || frames {
                 service::invoke_usage(usage, frames, json)
             } else {
                 usage_error(usage, run)

@@ -180,6 +180,9 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             if on(m, "ours") && on(m, "theirs") {
                 return usage("choose --ours or --theirs, not both");
             }
+            if on(m, "no-bindings") && present(m, "attach") {
+                return usage("choose --attach or --no-bindings, not both");
+            }
         }
         Fmt => {
             if on(m, "quiet") && !on(m, "check") {
