@@ -34,6 +34,11 @@ from any directory, and calls what was registered even after the original
 file or page changes. ob runtime update puts a new version in place after
 a review.
 
+Use the default context profile (OB_PROFILE unset or set to default)
+to change a registration, manage its context or call a registered
+interface, including through its commands. This also applies to calls
+to interface:runtime. Profiles share the list of registrations.
+
 A registered interface has no command until you give it one. ob runtime
 expose puts all its operations below a path you choose, or one operation
 at the path itself. ob --help then lists the path, and --help after it

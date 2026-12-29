@@ -9,6 +9,7 @@ const DOCUMENT: &str = "/./a.obi.json";
 fn store(root: &Path) -> Store {
     Store {
         dir: root.join("contexts"),
+        profile: None,
         // Elsewhere a new record would go to the system's own store.
         forced_files: cfg!(not(windows)),
     }
@@ -110,6 +111,7 @@ fn without_the_keys_a_record_can_be_removed() {
         let root = tempfile::tempdir().unwrap();
         let store = Store {
             dir: root.path().join("contexts"),
+            profile: None,
             forced_files: false,
         };
         begun(&store);
@@ -139,6 +141,7 @@ fn a_plain_record_is_encrypted_by_its_next_write() {
         };
         let normal = Store {
             dir: plain.dir.clone(),
+            profile: None,
             forced_files: false,
         };
         set(&plain, "first").ok().unwrap();

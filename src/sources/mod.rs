@@ -140,11 +140,19 @@ impl SourceHints for SourceCommands<'_> {
         )
     }
     fn set_context(&self) -> String {
-        let command = format!(
-            "ob context set {} {} -",
-            hint_document(self.document),
-            text::shell(self.key)
-        );
+        let command = context::set_command(self.document, self.key, None, "-");
+        if let Some(name) = context::preview_profile() {
+            let replaced = self
+                .keep_context
+                .map(|stored| {
+                    format!(
+                        ". Saving {}",
+                        context::replacement_note(stored.value().value().view())
+                    )
+                })
+                .unwrap_or_default();
+            return format!("OB_PROFILE set to {name}. Preview with {command}{replaced}");
+        }
         if let Some(stored) = self.keep_context {
             format!(
                 "{command} {}",

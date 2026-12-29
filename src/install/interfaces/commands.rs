@@ -1065,8 +1065,7 @@ pub(in crate::install) fn remove(args: &ArgMatches) -> Called {
 pub(super) fn finished() -> (bool, Option<Warning>) {
     let (finished, left) = crate::service::store::finish_removals(super::gone);
     let removes = |key: crate::service::store::Key| {
-        let (document, source) = (text::shell(&key.document), text::shell(&key.source));
-        format!("ob context remove {document} {source} removes it")
+        crate::service::context::removal_hint(&text::shell(&key.document), &key.source, None, "it")
     };
     let hints: Vec<_> = left.into_iter().flatten().map(removes).collect();
     let said = "context is stored for a registration that is gone. No call uses it";

@@ -879,11 +879,7 @@ fn write_checked(
                     text::visible(o.get("kind").and_then(JsonRef::as_str).as_deref().unwrap_or_default()),
                     text::visible(checked.provider.kind()),
                 ))
-                .hints(vec![format!(
-                    "ob context set {} {} - stores context for the new entry",
-                    hint_document(path),
-                    text::shell(key)
-                )]),
+                .hints(vec![context::set_hint(path, key, true)]),
             );
         } else if same_kind && !flag(m, "keep-context") {
             result.keeps = Some(
@@ -916,15 +912,10 @@ fn write_checked(
                         }
                         (None, None) => format!("the context stored for source {source} is"),
                     };
-                    result
-                        .warnings
-                        .push(Warning::new(format!("{what} not kept: {why}")).hints(vec![
-                            format!(
-                                "ob context set {} {} - stores context for the new entry",
-                                hint_document(path),
-                                text::shell(key)
-                            ),
-                        ]));
+                    result.warnings.push(
+                        Warning::new(format!("{what} not kept: {why}"))
+                            .hints(vec![context::set_hint(path, key, true)]),
+                    );
                 }
                 let scopes = scopes.into_iter().map(Warning::new);
                 result.warnings.extend(scopes);
@@ -1293,15 +1284,16 @@ fn kept_context_warnings(
         }
     }
     let mut notes = Vec::new();
-    let mut warn = |messages: Vec<String>, select: &str, note: String| {
+    let mut warn = |messages: Vec<String>, select: Option<&str>, note: String| {
         if messages.is_empty() {
             return;
         }
-        let hint = format!(
-            "ob context set {} {}{select} - {note}",
-            hint_document(path),
-            text::shell(key),
-        );
+        let command = context::set_command(path, key, select, "-");
+        let hint = if let Some(name) = context::preview_profile() {
+            format!("with OB_PROFILE set to {name}, preview with {command}. Saving {note}")
+        } else {
+            format!("{command} {note}")
+        };
         let mut messages = messages.into_iter().peekable();
         while let Some(message) = messages.next() {
             notes.push(Json::Object(vec![
@@ -1340,7 +1332,7 @@ fn kept_context_warnings(
             }
         }
     }
-    warn(of_all, "", context::replacement_note(context).to_string());
+    warn(of_all, None, context::replacement_note(context).to_string());
     for (said, operations) in of_some {
         let (first, more) = crate::output::shown_items(&operations);
         let mut names: Vec<_> = first.iter().map(|name| text::excerpt(name)).collect();
@@ -1355,7 +1347,7 @@ fn kept_context_warnings(
         };
         warn(
             vec![format!("{said}: {}", text::series(&names, "and"))],
-            &format!(" --operation {}", text::shell(operations[0])),
+            Some(operations[0]),
             format!("stores another choice for operation {first}{others}"),
         );
     }
@@ -1366,7 +1358,7 @@ fn kept_context_warnings(
         let context = choice.value().value().view();
         warn(
             check(context, Some([bindings; 2]), true),
-            &format!(" --operation {}", text::shell(op)),
+            Some(op),
             context::replacement_note(context).to_string(),
         );
     }

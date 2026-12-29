@@ -532,6 +532,9 @@ pub(super) fn run(
     warnings: &Warnings,
 ) -> Result<u8> {
     let store = Store::configured()?;
+    if let Some(name) = store.named_profile() {
+        writeln!(crate::output::stderr(), "context profile {name}")?;
+    }
     let doc = arg(m, "obi");
     let source = arg(m, "source");
     // ob context set and remove take --operation; list does not.
@@ -682,6 +685,29 @@ impl Scope {
         }
     }
 }
+/// A one-command profile selection may be gone when someone copies the
+/// hint. Offer a preview there, even if run in a different shell.
+pub(crate) fn removal_hint(
+    doc: &str,
+    source: &str,
+    operation: Option<&str>,
+    subject: &str,
+) -> String {
+    let source = text::shell(source);
+    let option = operation
+        .map(|op| {
+            let separator = if op.starts_with('-') { "=" } else { " " };
+            format!(" --operation{separator}{}", text::shell(op))
+        })
+        .unwrap_or_default();
+    match store::explicit_profile() {
+        Ok(Some(name)) => format!(
+            "with OB_PROFILE set to {name}, ob context remove --dry-run{option} -- {doc} {source} previews removal of {subject}"
+        ),
+        Ok(None) => format!("ob context remove {doc} {source}{option} removes {subject}"),
+        Err(_) => "check OB_PROFILE before removing context".into(),
+    }
+}
 /// Refuse an object ob context set --operation or --all-operations would
 /// store that has a member that is no choice its kind makes per operation,
 /// `choices`, since credentials and the rest of a source's context are
@@ -704,11 +730,11 @@ fn only_choices(
             "the object has no members, so it chooses nothing for operation {}",
             text::visible(operation)
         ))
-        .hint(format!(
-            "ob context remove {} {} --operation {} removes the choices stored for it",
-            copyable(doc),
-            text::shell(source),
-            text::shell(operation)
+        .hint(removal_hint(
+            &copyable(doc),
+            source,
+            Some(operation),
+            "the choices stored for it",
         )));
     }
     let others: Vec<String> = (names.iter())
@@ -1352,16 +1378,17 @@ fn list(
     // listing has removed userinfo from its member names.
     for (record, _, _, _, stale, _, removed_userinfo, _) in &rows {
         let reason = if *stale == Some(true) {
-            "removes stale context, which no call uses"
+            "stale context, which no call uses"
         } else if *removed_userinfo {
-            "removes the stored context with redacted member names"
+            "the stored context with redacted member names"
         } else {
             continue;
         };
-        let hint = format!(
-            "ob context remove {} {} {reason}",
-            text::document_argument(&as_typed(&record.document)),
-            text::shell(&record.source)
+        let hint = removal_hint(
+            &text::document_argument(&as_typed(&record.document)),
+            &record.source,
+            None,
+            reason,
         );
         crate::output::diagnostic(&mut crate::output::stderr(), "hint", hint)?;
     }

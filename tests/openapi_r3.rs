@@ -578,6 +578,189 @@ fn incomplete_security(origin: &str) -> Value {
     )
 }
 
+fn in_profile(work: &Work, name: &str, args: &[&str], code: i32) -> Output {
+    let out = work
+        .ob(args)
+        .env("OB_PROFILE", name)
+        .env("COLUMNS", "1000")
+        .output()
+        .unwrap();
+    expect(&out, code);
+    out
+}
+
+#[test]
+fn named_profile_list_hints_preview_even_if_copied_to_another_shell() {
+    check_previews("work", "default");
+    check_previews("default", "work");
+}
+
+fn check_previews(selected: &str, other: &str) {
+    let work = Work::new();
+    work.file(
+        "doc",
+        incomplete_security("https://api.example").to_string(),
+    );
+    let run = |profile: &str, args: &[&str]| in_profile(&work, profile, args, 0);
+    let set = ["context", "set", "doc", "api", "@held"];
+    work.file(
+        "held",
+        r#"{"credentials":{"https://user:password@api.example":{"other":"private-value"}}}"#,
+    );
+    run(selected, &set);
+    let list = ["context", "list", "doc", "api", "-Fjson"];
+    let preview = ["context", "remove", "--dry-run", "--", "doc", "api"];
+    let check = |reason: &str| {
+        for args in [&list[..4], &list[..]] {
+            let out = run(selected, args);
+            let printed = format!("{}{}", String::from_utf8_lossy(&out.stdout), notes(&out));
+            assert!(
+                notes(&out).contains(&format!(
+                    "OB_PROFILE set to {selected}, ob {} previews removal of {reason}",
+                    preview.join(" ")
+                )),
+                "{printed}"
+            );
+            for hidden in ["password", "private-value", "ob context remove doc"] {
+                assert!(!printed.contains(hidden), "{printed}");
+            }
+        }
+    };
+    check("the stored context with redacted member names");
+
+    // One address now holds stale context in one profile and current context in the other.
+    work.file(
+        "doc",
+        incomplete_security("https://new.example").to_string(),
+    );
+    work.file("held", r#"{"defaultMember":true}"#);
+    run(other, &set);
+    check("stale context, which no call uses");
+    if selected == "default" {
+        let legacy = work
+            .ob(&list)
+            .env_remove("OB_PROFILE")
+            .env("COLUMNS", "1000")
+            .output()
+            .unwrap();
+        expect(&legacy, 0);
+        assert_eq!(legacy.stdout, run(selected, &list).stdout);
+        assert!(notes(&legacy).contains("ob context remove doc api removes stale context"));
+    }
+    let before = run(other, &list).stdout;
+    let report: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(report["contexts"][0]["stale"], false);
+    for profile in ["default", "work"] {
+        assert!(notes(&run(profile, &preview)).contains("would remove"));
+    }
+    check("stale context, which no call uses");
+    run(selected, &["context", "remove", "doc", "api"]);
+    let cleared: Value = serde_json::from_slice(&run(selected, &list).stdout).unwrap();
+    assert_eq!(cleared["contexts"], json!([]));
+    assert_eq!(run(other, &list).stdout, before);
+}
+
+#[test]
+fn named_profile_preview_treats_an_option_like_operation_key_as_data() {
+    let work = Work::new();
+    let mut doc = incomplete_security("https://api.example");
+    doc["operations"] = json!({"--read":{"aliases":["read"]}});
+    doc["bindings"]["read.http"]["operation"] = json!("--read");
+    work.file("doc", doc.to_string());
+    work.file("empty", "{}");
+    let empty = in_profile(
+        &work,
+        "work",
+        &[
+            "context",
+            "set",
+            "doc",
+            "api",
+            "--operation",
+            "read",
+            "@empty",
+        ],
+        2,
+    );
+    let preview = [
+        "context",
+        "remove",
+        "--dry-run",
+        "--operation=--read",
+        "--",
+        "doc",
+        "api",
+    ];
+    let hint = format!("OB_PROFILE set to work, ob {}", preview.join(" "));
+    assert!(notes(&empty).contains(&hint), "{}", notes(&empty));
+    in_profile(&work, "work", &preview, 0);
+}
+
+#[test]
+fn named_profile_remedies_for_stored_context_only_offer_previews_or_help() {
+    let work = Work::new();
+    let run = |args: &[&str], code| in_profile(&work, "work", args, code);
+    let origin = "https://api.example";
+    let mut doc = incomplete_security(origin);
+    doc["sources"]["api"]["data"]["document"]["security"] = json!([{"other":[]}]);
+    work.file("doc", doc.to_string());
+    work.file("empty", "{}");
+    let set = [
+        "context",
+        "set",
+        "doc",
+        "api",
+        "--operation",
+        "read",
+        "@empty",
+    ];
+    let empty = run(&set, 2);
+    let preview = [
+        "context",
+        "remove",
+        "--dry-run",
+        "--operation",
+        "read",
+        "--",
+        "doc",
+        "api",
+    ];
+    let hint = format!("OB_PROFILE set to work, ob {}", preview.join(" "));
+    assert!(notes(&empty).contains(&hint), "{}", notes(&empty));
+    run(&preview, 0);
+
+    work.file(
+        "held",
+        json!({"credentials":{(origin):{"other":5}}}).to_string(),
+    );
+    run(&["context", "set", "doc", "api", "@held"], 0);
+    let refused = run(&["invoke", "doc", "read", "--preflight", "--no-input"], 3);
+    for part in [
+        "OB_PROFILE set to work",
+        "ob context set --dry-run -- doc api -",
+        "ob context remove --dry-run -- doc api",
+    ] {
+        assert!(notes(&refused).contains(part), "{}", notes(&refused));
+    }
+
+    let record = fs::read_dir(work.0.path().join("config/contexts-work"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().len() == 64)
+        .unwrap();
+    fs::write(record, "{").unwrap();
+    let warning = run(&["context", "list", "doc", "api"], 0);
+    assert!(
+        notes(&warning).contains("OB_PROFILE is still set to work"),
+        "{}",
+        notes(&warning)
+    );
+    assert!(notes(&warning).contains("ob context remove --help"));
+    for out in [empty, refused, warning] {
+        assert!(!notes(&out).contains("ob context remove doc"));
+    }
+}
+
 #[test]
 fn incomplete_security_requires_a_choice_without_selecting_another_binding() {
     let work = Work::new();
@@ -6756,5 +6939,95 @@ fn a_nested_url_query_refusal_does_not_invent_multipart_content() {
         "choose a binding or source description",
     ] {
         assert!(!said.contains(claim), "{said}");
+    }
+}
+
+#[test]
+fn named_profile_challenge_does_not_offer_a_write_in_the_parent_shell() {
+    for profile in ["work", "default"] {
+        let work = Work::new();
+        let mut doc = incomplete_security("https://api.example");
+        // With no credentials configured, an anonymous alternative
+        // permits preflight without a question (OA31-100).
+        doc["sources"]["api"]["data"]["document"]["security"] = json!([{"other":[]}, {}]);
+        work.file("doc", doc.to_string());
+        let anonymous = in_profile(
+            &work,
+            profile,
+            &["invoke", "doc", "read", "--preflight", "--no-input"],
+            0,
+        );
+        let outcome: Value = serde_json::from_slice(&anonymous.stdout).unwrap();
+        assert_eq!(outcome.get("challenge"), Some(&Value::Null));
+        for option in ["", " --operation read"] {
+            let description = &mut doc["sources"]["api"]["data"]["document"];
+            if option.is_empty() {
+                description["security"] = json!([{"other":[]}]);
+            } else {
+                description["security"] = json!([]);
+                description["servers"] =
+                    json!([{"url":"https://first.example"},{"url":"https://second.example"}]);
+            }
+            work.file("doc", doc.to_string());
+            let reply = in_profile(
+                &work,
+                profile,
+                &["invoke", "doc", "read", "--preflight", "--no-input"],
+                3,
+            );
+            let hint = notes(&reply);
+            assert!(
+                hint.contains(&format!("OB_PROFILE set to {profile}")),
+                "{hint}"
+            );
+            assert!(
+                hint.contains(&format!("ob context set --dry-run{option} -- doc api -")),
+                "{hint}"
+            );
+            assert!(!hint.contains("ob context set doc api"), "{hint}");
+            assert!(hint.contains("--context @FILE"), "{hint}");
+        }
+    }
+}
+
+#[test]
+fn named_profile_pulled_context_commands_preview_their_original_scope() {
+    let mut spec = api(
+        "3.1.2",
+        "https://first.example",
+        json!({"/read":{"get":get()}}),
+    );
+    spec["servers"] = json!([{"url":"https://first.example"},{"url":"https://second.example"}]);
+    for profile in ["work", "default"] {
+        let work = Work::new();
+        work.run(&["init", "doc"], 0);
+        work.file("service.json", spec.to_string());
+        let reply = in_profile(
+            &work,
+            profile,
+            &[
+                "source",
+                "add",
+                "doc",
+                "api",
+                "--from",
+                "service.json",
+                "--pull",
+                "-Fjson",
+            ],
+            0,
+        );
+        let body: Value = serde_json::from_slice(&reply.stdout).unwrap();
+        let command = "ob context set --dry-run --operation read -- doc api -";
+        assert_eq!(body["contextChanges"][0]["command"], command);
+        let hint = notes(&reply);
+        for expected in [
+            &format!("OB_PROFILE set to {profile}"),
+            "ob context set --dry-run -- doc api -",
+            command,
+        ] {
+            assert!(hint.contains(expected), "{hint}");
+        }
+        assert!(!hint.contains("ob context set doc api"), "{hint}");
     }
 }

@@ -180,11 +180,12 @@ pub(super) fn report(
                 Some((was, without))
             })
             .collect();
-        let command = format!(
-            "ob context set {} {}",
-            hint_document(path),
-            text::shell(source)
-        );
+        let command = context::set_command(path, source, None, "-");
+        let action = |what: &str| match context::preview_profile() {
+            Some(name) => format!("With OB_PROFILE set to {name}, preview {what} with"),
+            None => format!("Supply {what} with"),
+        };
+        let supply = action("it");
         let mut needs = Vec::new();
         let mut new_needs = 0;
         let mut lost = Vec::new();
@@ -222,9 +223,9 @@ pub(super) fn report(
                 ) if added || prior.is_some() => {
                     needs.push((binding, op, schema.clone()));
                     let command = if operation_choice {
-                        format!("{command} --operation {} -", text::shell(op))
+                        context::set_command(path, source, Some(op), "-")
                     } else {
-                        format!("{command} -")
+                        command.clone()
                     };
                     if added {
                         new_needs += 1;
@@ -328,15 +329,21 @@ pub(super) fn report(
             let verb = if preview(m) { "would need" } else { "need" };
             writeln!(
                 io.err(),
-                "{} {noun} of source {} {verb} context according to preflight. Supply a shared choice with {command} -, for example {}.",
+                "{} {noun} of source {} {verb} context according to preflight. {} {command}, for example {}.",
                 needs.len(),
                 text::visible(source),
+                action("a shared choice"),
                 text::visible(&advice.example)
             )?;
             if let Some(stored) = pair.as_ref().and_then(|(_, new)| new.stored.as_ref()) {
                 writeln!(
                     io.err(),
-                    "    This command {}.",
+                    "    {} {}.",
+                    if context::preview_profile().is_some() {
+                        "Saving"
+                    } else {
+                        "This command"
+                    },
                     context::replacement_note(stored.context.value().value().view())
                 )?;
             }
@@ -358,9 +365,9 @@ pub(super) fn report(
                 for &(binding, op, operation_choice) in remaining.iter().take(crate::output::SHOWN)
                 {
                     let step = if operation_choice {
-                        format!("{command} --operation {} -", text::shell(op))
+                        context::set_command(path, source, Some(op), "-")
                     } else {
-                        format!("{command} - (include the shared choice and other members to keep)")
+                        format!("{command} (include the shared choice and other members to keep)")
                     };
                     writeln!(io.err(), "    {}: {step}", text::visible(binding))?;
                 }
@@ -388,7 +395,7 @@ pub(super) fn report(
                 text::visible(source),
                 binding_names(lost.into_iter())
             )?;
-            commands.write(&mut io.err(), &command, other_bindings.is_empty())?;
+            commands.write(&mut io.err(), &command, &supply, other_bindings.is_empty())?;
         }
         for (command, bindings) in changed {
             let n = bindings.len();
@@ -402,14 +409,14 @@ pub(super) fn report(
             if let [(binding, op)] = bindings.as_slice() {
                 writeln!(
                     io.err(),
-                    "{} through {} {verb} context according to preflight. Supply it with {command}",
+                    "{} through {} {verb} context according to preflight. {supply} {command}",
                     text::visible(op),
                     text::visible(binding)
                 )?;
             } else {
                 writeln!(
                     io.err(),
-                    "{n} bindings of source {} {verb} context according to preflight: {}. Supply it with {command}",
+                    "{n} bindings of source {} {verb} context according to preflight: {}. {supply} {command}",
                     text::visible(source),
                     binding_names(bindings.iter().map(|(binding, _)| *binding))
                 )?;
@@ -434,7 +441,7 @@ pub(super) fn report(
                 "{new_needs} new {noun} of source {} {verb} context according to preflight. ",
                 text::visible(source)
             )?;
-            new_commands.write(&mut io.err(), &command, other_bindings.is_empty())?;
+            new_commands.write(&mut io.err(), &command, &supply, other_bindings.is_empty())?;
         }
     }
     if known_without_comparison > 0 {
@@ -487,11 +494,17 @@ impl Supply {
         self.commands.insert(command.to_owned());
     }
 
-    fn write(self, err: &mut impl Write, source_command: &str, all_reported: bool) -> Result<()> {
+    fn write(
+        self,
+        err: &mut impl Write,
+        source_command: &str,
+        supply: &str,
+        all_reported: bool,
+    ) -> Result<()> {
         if let Some((_, example)) = self.shared
             && (example.is_none() || all_reported)
         {
-            writeln!(err, "Supply it with {source_command} -")?;
+            writeln!(err, "{supply} {source_command}")?;
             if let Some(example) = example {
                 writeln!(err, "    or per operation, such as: {example}")?;
             }
@@ -500,9 +513,9 @@ impl Supply {
         let commands: Vec<_> = self.commands.into_iter().collect();
         match commands.as_slice() {
             [] => writeln!(err, "-F json lists each binding and its command")?,
-            [command] => writeln!(err, "Supply it with {command}")?,
+            [command] => writeln!(err, "{supply} {command}")?,
             _ => {
-                writeln!(err, "Supply it with these commands:")?;
+                writeln!(err, "{supply} these commands:")?;
                 for line in
                     crate::output::capped(&commands, |n| format!("and {n} more commands")).iter()
                 {

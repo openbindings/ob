@@ -1385,12 +1385,7 @@ impl Command<'_> {
                 }
                 Ok(PullOutcome::Challenge(c)) => {
                     let hint = if builtin {
-                        format!(
-                            "ob context set {} {} {} supplies context for this source",
-                            hint_document(path),
-                            text::shell(key),
-                            text::shell("@FILE")
-                        )
+                        context::set_hint(path, key, false)
                     } else {
                         format!(
                             "configure context on delegate {}",

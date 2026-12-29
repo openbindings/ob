@@ -6426,3 +6426,47 @@ fn an_old_path_is_asked_about_at_a_terminal() {
     assert_eq!(yes.status.code(), Some(0), "{yes:?}");
     work.run(&["shop", "--help"], 0);
 }
+
+#[test]
+fn named_context_does_not_split_a_registered_interfaces_store() {
+    let work = Work::new();
+    work.file("tasks.obi", document(NOWHERE));
+    work.file(
+        "key.json",
+        json!({"credentials": {(NOWHERE): {"key":"example"}}}).to_string(),
+    );
+    work.run(
+        &["runtime", "register", "tasks", "tasks.obi", "--at", "tools"],
+        0,
+    );
+    let set = ["context", "set", "interface:tasks", "api", "@key.json"];
+    work.run(&set, 0);
+    let before = work.stored();
+    assert_eq!(before.len(), 1);
+    for args in [
+        &set[..],
+        &["context", "remove", "interface:tasks", "api"],
+        &[
+            "invoke",
+            "interface:tasks",
+            "secret",
+            "--preflight",
+            "--no-input",
+        ],
+        &["--preflight", "--no-input", "tools", "secret"],
+        &["runtime", "remove", "tasks"],
+        &["runtime", "call", "removeInterface"],
+        &["runtime", "update", "tasks", "tasks.obi", "--no-input"],
+    ] {
+        let answer = work.ob(args).env("OB_PROFILE", "work").output().unwrap();
+        let reason = String::from_utf8_lossy(&answer.stderr);
+        assert!(
+            !answer.status.success() && reason.contains("default context profile"),
+            "{args:?} {reason}"
+        );
+        assert!(work.record("tasks").is_file());
+        assert_eq!(work.stored(), before);
+    }
+    work.run(&["runtime", "remove", "tasks"], 0);
+    assert!(work.stored().is_empty());
+}
