@@ -332,12 +332,14 @@ impl Checks {
                                 let location = data
                                     .as_ref()
                                     .and_then(|data| data.get("location")?.as_str());
-                                let hint = crate::sources::source_repair_hint(
-                                    remedy,
-                                    argument,
-                                    source,
-                                    location.as_deref(),
-                                );
+                                let hint = problem.hint.clone().unwrap_or_else(|| {
+                                    crate::sources::source_repair_hint(
+                                        remedy,
+                                        argument,
+                                        source,
+                                        location.as_deref(),
+                                    )
+                                });
                                 if !checks.hints.contains(&hint) {
                                     checks.hints.push(hint);
                                 }

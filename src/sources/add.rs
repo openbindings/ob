@@ -1102,14 +1102,16 @@ fn unbound(
                 text::visible(binding),
                 text::visible(problem.message()),
             ));
-            let step = if remedy.kind == "resource" {
-                "obtain a bundled description with the files ob needs"
-            } else {
-                "correct the source description"
-            };
-            let replace =
-                SourceCommands::new(one(m, "obi"), key).replace_from_file(location.as_deref());
-            let hint = format!("{step}, then replace the source with {replace}");
+            let hint = problem.hint.clone().unwrap_or_else(|| {
+                let step = if remedy.kind == "resource" {
+                    "obtain a bundled description with the files ob needs"
+                } else {
+                    "correct the source description"
+                };
+                let replace =
+                    SourceCommands::new(one(m, "obi"), key).replace_from_file(location.as_deref());
+                format!("{step}, then replace the source with {replace}")
+            });
             if !hints.contains(&hint) {
                 hints.push(hint);
             }
