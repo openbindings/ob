@@ -284,7 +284,7 @@ impl Hint {
         let also = ways
             .also
             .iter()
-            .map(|key| format!("--operation {}", text::shell(key)))
+            .map(|key| option("--operation", key))
             .collect::<Vec<_>>()
             .join(" ");
         let also = also + &attach_options(&ways.also_attach);
@@ -314,8 +314,10 @@ struct Ways {
     /// The operations of <from> that would have to be named too for --theirs
     /// not to be refused; none where it is not, or would be all the same.
     also: Vec<String>,
-    /// The bindings of <from> that --theirs needs --attach for, and those that
-    /// also naming the operations needs it for.
+    /// The bindings of <from> to name with --attach beside each side: those that
+    /// were named and that the side brings, and those that --theirs needs. Then
+    /// those that also naming the operations needs.
+    ours_attach: Vec<String>,
     attach: Vec<String>,
     also_attach: Vec<String>,
 }
@@ -529,7 +531,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let tense = Tense::of(args.get_flag("dry-run"));
     merge.selection_warnings(&mut edits, &checked, tense);
     merge.unbound_warnings(&mut edits, &checked, tense);
-    merge.graph_warnings(&mut edits, &checked, tense);
+    merge.graph_warnings(&mut edits, &checked, &keys, tense);
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
         merge.consumer_warnings(&mut edits, &checked);
@@ -632,9 +634,18 @@ impl Merge<'_> {
                 .flat_map(|c| &c.hints)
                 .any(|hint| matches!(hint, Hint::Sides | Hint::Schema))
         {
-            ways.ours = matches!(self.under(Choice::Ours, keys), Ok(Ok(_)));
+            // Who gives the options of a hint in place of those before keeps what
+            // was chosen with them.
+            if let Ok(Ok((edits, ..))) = self.under(Choice::Ours, keys) {
+                let brought = |key: &&String| edits.from_bindings.contains(*key);
+                ways.ours = true;
+                ways.ours_attach = self.attach.iter().filter(brought).cloned().collect();
+            }
             match self.attaching(Choice::Theirs, keys) {
-                (attach, Ok(Ok(_))) => (ways.theirs, ways.attach) = (true, attach),
+                (needed, Ok(Ok(_))) => {
+                    ways.theirs = true;
+                    ways.attach = self.attach.iter().cloned().chain(needed).collect();
+                }
                 (_, Ok(Err(conflicts))) => theirs = conflicts.0,
                 (_, Err(_)) => {}
             }
@@ -875,7 +886,13 @@ impl Merge<'_> {
     /// brings what was asked for. So a step of a graph from <from> can name an
     /// operation that is not in the result, or one that <obi> already had, which
     /// may do another job. The merge changes neither, and names each step.
-    fn graph_warnings(&self, e: &mut Edits, checked: &ConformantDocument, tense: Tense) {
+    fn graph_warnings(
+        &self,
+        e: &mut Edits,
+        checked: &ConformantDocument,
+        keys: &BTreeSet<String>,
+        tense: Tense,
+    ) {
         let Some(brought) = e.maps.get("bindings") else {
             return;
         };
@@ -886,21 +903,40 @@ impl Merge<'_> {
         let ours = text::visible(&self.ours.name);
         let from = text::visible(&self.from.name);
         let mut warnings = Vec::new();
+        let mut graphs = Vec::new();
         for key in crate::names::keys(checked.document().value().view(), "bindings") {
-            let Some(binding) = checked.binding(key).filter(|_| brought.contains_key(key)) else {
+            let binding = checked.binding(key).filter(|_| brought.contains_key(key));
+            let Some((binding, steps)) =
+                binding.and_then(|it| crate::service::graph_steps(&it).map(|steps| (it, steps)))
+            else {
                 continue;
             };
+            match steps {
+                Ok(steps) => graphs.push((binding, steps)),
+                Err(why) => {
+                    let mut warning = Warning::new(format!(
+                        "binding {} for {} is a graph that ob cannot read, so its steps were not checked",
+                        merge_key(key),
+                        merge_key(&binding.operation_key())
+                    ));
+                    warning.detail(text::visible(&why));
+                    warnings.push(warning);
+                }
+            }
+        }
+        let steps = graphs.iter().flat_map(|(_, steps)| steps);
+        let brings = self.brought_by_name(checked, keys, steps.map(|(_, operation)| operation));
+        for (binding, steps) in graphs {
             let mut lines = Vec::new();
-            for (step, operation) in crate::service::graph_steps(&binding).unwrap_or_default() {
+            for (step, operation) in steps {
                 let (step, shown) = (merge_key(&step), merge_key(&operation));
-                let there = self.from.doc.operation(&operation).is_some();
                 if checked.operation(&operation).is_none() {
                     let mut line =
                         format!("step {step} names operation {shown}, which {ours} {lacks}");
                     if let Some(local) = checked.operation_identified_by(&operation) {
                         let local = merge_key(local.key());
                         line.push_str(&format!(" under that key. It is an alias of {local} there"));
-                    } else if there {
+                    } else if brings.contains(&operation) {
                         let option = option("--operation", &operation);
                         line.push_str(&format!(". {option} brings it from {from}"));
                     }
@@ -911,7 +947,7 @@ impl Merge<'_> {
                     let mut line = format!(
                         "step {step} {calls} the operation {shown} that {ours} already had"
                     );
-                    if there {
+                    if self.from.doc.operation(&operation).is_some() {
                         line.push_str(&format!(". It may do another job than {shown} in {from}"));
                     }
                     lines.push(line);
@@ -922,7 +958,7 @@ impl Merge<'_> {
             }
             let mut warning = Warning::new(format!(
                 "binding {} for {} is a graph, and not all of its steps {lead} to an operation that came with it",
-                merge_key(key),
+                merge_key(binding.key()),
                 merge_key(&binding.operation_key())
             ))
             .capped();
@@ -930,6 +966,28 @@ impl Merge<'_> {
             warnings.push(warning);
         }
         e.warnings.extend(warnings);
+    }
+    /// Those of `named` that the result lacks and that the same merge brings under
+    /// their keys once --operation names them too. It is tried once, with all of them.
+    /// Without --operation the merge has looked at every operation already.
+    fn brought_by_name<'a>(
+        &self,
+        checked: &ConformantDocument,
+        keys: &BTreeSet<String>,
+        named: impl Iterator<Item = &'a String>,
+    ) -> BTreeSet<String> {
+        let there = |key: &&String| can_attach(key) && self.from.doc.operation(key).is_some();
+        let lacking = named.filter(|key| checked.operation(key).is_none());
+        let mut lacking: BTreeSet<String> = lacking.filter(there).cloned().collect();
+        if keys.is_empty() || lacking.is_empty() {
+            return BTreeSet::new();
+        }
+        let all = keys.union(&lacking).cloned().collect();
+        match self.candidate(&all) {
+            Ok(Ok((_, _, then))) => lacking.retain(|key| then.operation(key).is_some()),
+            _ => lacking.clear(),
+        }
+        lacking
     }
     /// Whether the operation `key` of the result is <from>'s own: the same entry,
     /// with the same bindings and what they call.
@@ -1450,8 +1508,9 @@ impl Merge<'_> {
     /// options.
     fn sides_hint(&self, ways: &Ways) -> Option<String> {
         let ours = format!(
-            "keep what {} has with --ours",
-            text::visible(&self.ours.name)
+            "keep what {} has with --ours{}",
+            text::visible(&self.ours.name),
+            attach_options(&ways.ours_attach)
         );
         let theirs = format!(
             "take what {} has with --theirs{}",

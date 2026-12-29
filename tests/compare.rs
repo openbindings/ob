@@ -2624,17 +2624,24 @@ fn merge_names_the_binding_of_an_operation_that_the_hint_also_names() {
         d
     };
     let t = json!({"output": {"$ref": "#/schemas/T"}});
-    let mut from = with(json!({"get": t, "login": t}), "number");
-    from["sources"] = json!({"s": {"kind": "k"}});
-    from["bindings"] = json!({"login.s": {"operation": "login", "source": "s"}});
-    f.two(with(json!({"login": t}), "string"), from);
-    let get = ["merge", "a", "b", "--operation", "get"];
-    let out = f.run(&get, 3);
-    let hint = "or choose --theirs and also name --operation login --attach login.s\n";
-    assert!(stderr(&out).ends_with(hint), "{}", stderr(&out));
-    let login = ["--theirs", "--operation", "login"];
-    f.run(&[&get[..], &login].concat(), 3);
-    f.run(&[&get[..], &login, &["--attach", "login.s"]].concat(), 0);
+    // A key that begins with a hyphen would read as an option.
+    for (login, option) in [
+        ("login", "--operation login"),
+        ("-login", "--operation=-login"),
+    ] {
+        let mut from = with(json!({"get": t, login: t}), "number");
+        from["sources"] = json!({"s": {"kind": "k"}});
+        from["bindings"] = json!({"login.s": {"operation": login, "source": "s"}});
+        f.two(with(json!({ login: t }), "string"), from);
+        let get = ["merge", "a", "b", "--operation", "get"];
+        let out = f.run(&get, 3);
+        let hint = format!("or choose --theirs and also name {option} --attach login.s\n");
+        assert!(stderr(&out).ends_with(&hint), "{}", stderr(&out));
+        let named = format!("--operation={login}");
+        let theirs = ["--theirs", &named];
+        f.run(&[&get[..], &theirs].concat(), 3);
+        f.run(&[&get[..], &theirs, &["--attach", "login.s"]].concat(), 0);
+    }
 }
 /// Whatever conflicts, a refused merge offers a side only where the same
 /// merge with it would not be refused, one command once, and what refuses
@@ -5012,6 +5019,38 @@ fn merge_offers_the_incoming_side_of_an_operation_with_its_new_binding() {
     }
 }
 
+/// Who gives the options of the hint in place of those before must not lose a binding
+/// that was chosen with them. Each side names those that it brings.
+#[test]
+fn merge_keeps_the_bindings_that_were_chosen_in_the_hint_for_a_side() {
+    let f = Files::new();
+    let (mut ours, mut from) = cancel_documents();
+    ours["operations"]["cancel"]["input"] = json!({"type": "number"});
+    from["operations"]["cancel"]["input"] = json!({"type": "string"});
+    ours["operations"]["list"] = json!({"input": true});
+    from["operations"]["list"] = json!({"input": true});
+    from["bindings"]["list.crm"] = json!({"operation": "list", "source": "crm"});
+    f.two(ours, from);
+    let chosen = ["--attach", "cancel.crm", "--attach", "list.crm"];
+    let out = f.run(&[&["merge", "a", "b"][..], &chosen].concat(), 3);
+    let hint = "\nhint: keep what a has with --ours --attach list.crm, or take what b has with --theirs --attach cancel.crm --attach list.crm\n";
+    assert!(stderr(&out).ends_with(hint), "{}", stderr(&out));
+    let before = f.read("a");
+    for (options, bindings) in [
+        (&["--ours", "--attach", "list.crm"][..], &["list.crm"][..]),
+        (
+            &["--theirs", "--attach", "cancel.crm", "--attach", "list.crm"],
+            &["cancel.crm", "list.crm"],
+        ),
+    ] {
+        f.write("a", &before);
+        f.run(&[&["merge", "a", "b"][..], options].concat(), 0);
+        let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+        let keys: Vec<_> = got["bindings"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, bindings);
+    }
+}
+
 /// The incoming binding can have the key of a binding for another operation.
 #[test]
 fn merge_names_an_operation_that_loses_its_last_binding() {
@@ -5120,6 +5159,45 @@ fn merge_names_the_steps_of_a_graph_that_lost_their_operation() {
     let out = f.run(&one, 0);
     let line = "\n  step charge names operation pay, which a does not have under that key. It is an alias of buy there\n";
     assert!(stderr(&out).contains(line), "{}", stderr(&out));
+}
+
+/// The merge matches operations by their aliases too, and a graph does not. So naming
+/// the operation can change nothing, and then no option is offered.
+#[test]
+fn merge_offers_an_operation_for_a_step_only_where_that_brings_it() {
+    let f = Files::new();
+    let (mut ours, mut from) = checkout_documents();
+    ours["operations"]["acme.notify"] = json!({});
+    from["operations"]["notify"] = json!({"aliases": ["acme.notify"]});
+    for options in [&["--ours"][..], &["--ours", "--operation", "checkout"]] {
+        f.two(ours.clone(), from.clone());
+        let out = f.run(&[&["merge", "a", "b"][..], options].concat(), 0);
+        let line = "\n  step tell names operation notify, which a does not have\n";
+        assert!(stderr(&out).contains(line), "{}", stderr(&out));
+        // What the option would have done.
+        let named = ["merge", "a", "b", "--ours", "--operation", "notify"];
+        f.run(&named, 0);
+        let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+        assert!(got["operations"].get("notify").is_none(), "{got}");
+    }
+}
+
+#[test]
+fn merge_says_that_it_cannot_read_a_graph() {
+    let f = Files::new();
+    let (ours, mut from) = checkout_documents();
+    let data = &mut from["bindings"]["checkout.graph"]["data"];
+    data["edge"] = data["edges"].take();
+    data.as_object_mut().unwrap().remove("edges");
+    f.two(ours, from.clone());
+    let out = f.run(&["merge", "a", "b", "--operation", "checkout"], 0);
+    let said = "warning: binding checkout.graph for checkout is a graph that ob cannot read, so its steps were not checked\n  a graph has nodes, edges and each, and no \"edge\"\n";
+    assert!(stderr(&out).contains(said), "{}", stderr(&out));
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(
+        got["bindings"]["checkout.graph"],
+        from["bindings"]["checkout.graph"]
+    );
 }
 
 #[test]

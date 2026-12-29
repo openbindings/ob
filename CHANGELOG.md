@@ -488,8 +488,9 @@ and is not kept.
   warning names an operation that has no binding after that.
 - `ob merge` warns about a graph that comes without an operation that one of its
   steps names, or whose step names an operation that you already had and that is
-  not the same. The warning names the graph, the step and the operation. The merge
-  goes on and changes neither.
+  not the same. The warning names the graph, the step and the operation. It also says
+  when `ob` cannot read the graph. It does not look at dependencies, at graphs within
+  the graph or at schemas behind a `$ref`. The merge goes on and changes neither.
 - Where both documents have a source of the same name with other content, `ob merge`
   no longer suggests replacing yours, which could send your bindings to another
   service. It says how to rename the source in a copy of the incoming document.

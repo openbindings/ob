@@ -473,18 +473,19 @@ fn read(binding: &Binding) -> Result<Graph, String> {
         None => Graph::read(binding.value().get("data")),
     }
 }
-/// The steps of a graph that name an operation, each with the key of that. None for
-/// a binding of another kind, and for a graph that ob cannot read.
-pub(crate) fn steps(binding: &Binding) -> Option<Vec<(String, String)>> {
+/// The steps of a graph that name an operation, each with the key of that, or why ob
+/// cannot read the graph. None for a binding of another kind.
+pub(crate) fn steps(binding: &Binding) -> Option<Result<Vec<(String, String)>, String>> {
     if binding.source().kind() != KIND {
         return None;
     }
-    let nodes = read(binding).ok()?.nodes.into_iter();
-    let named = nodes.filter_map(|node| match node.names {
-        Names::Operation(key) => Some((node.name, key)),
-        Names::Dependency(_) => None,
-    });
-    Some(named.collect())
+    Some(read(binding).map(|graph| {
+        let named = graph.nodes.into_iter().filter_map(|node| match node.names {
+            Names::Operation(key) => Some((node.name, key)),
+            Names::Dependency(_) => None,
+        });
+        named.collect()
+    }))
 }
 /// Where the source of a graph has data, and what is wrong with that.
 fn source_data(binding: &Binding) -> Option<(String, String)> {

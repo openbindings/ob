@@ -568,7 +568,7 @@ fn differing(merge: &Merge<'_>, e: &Edits, r: &Reference, holder: &str) -> Confl
     };
     let hint = match target.and_then(part) {
         Some(("operations", op)) if !e.copied.contains_key(&op) && !e.selected.contains(&op) => {
-            format!("name its operation with --operation {}", text::shell(&op))
+            format!("name its operation with {}", option("--operation", &op))
         }
         Some(("schemas", _)) => RENAME.into(),
         _ => "keep an identical schema at the reference's target in the merged document".into(),

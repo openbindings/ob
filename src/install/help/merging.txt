@@ -113,9 +113,10 @@ matched by alias, copied with it under --theirs or brought in this way,
 is written to name <obi>'s key. Merge copies a binding's data as it is,
 and brings nothing that the data names. A warning names each step of a
 new graph whose operation is not in <obi>, or was there before the merge
-and is not the same as in <from>. An operation that had one binding and
-has several after the merge is warned of too: a call must then choose one
-with --binding.
+and is not the same as in <from>. It covers only steps that name an
+operation: no dependencies, no graphs within, no schemas behind a $ref.
+Several bindings for an operation that had one give a warning too, since
+a call must then choose one with --binding.
 
 Both documents must conform, because merging relies on what they mean:
 see 'ob help documents'. Like every command that changes a document,
