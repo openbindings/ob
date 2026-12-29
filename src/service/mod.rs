@@ -12,7 +12,9 @@ pub(crate) use fetch::served;
 mod graph;
 mod input;
 mod invoke;
-pub(crate) use graph::{Step, TakeOne, meetings, register as register_graphs, unknowns};
+pub(crate) use graph::{
+    Step, TakeOne, meetings, register as register_graphs, steps as graph_steps, unknowns,
+};
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 pub(crate) use invoke::{

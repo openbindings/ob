@@ -110,11 +110,12 @@ taking the incoming schemas with --theirs. You can also write the
 binding in your editor. Binding and source keys that collide follow the
 conflict rules above. Every binding merge brings in for an operation
 matched by alias, copied with it under --theirs or brought in this way,
-is written to name <obi>'s key. What a binding's data refers to is read
-under its source's kind: merge copies the data as it is and follows
-nothing inside it. An operation that had one binding and has several
-after the merge is warned of, naming them, since a call must then choose
-one with --binding.
+is written to name <obi>'s key. Merge copies a binding's data as it is,
+and brings nothing that the data names. A warning names each step of a
+new graph whose operation is not in <obi>, or was there before the merge
+and is not the same as in <from>. An operation that had one binding and
+has several after the merge is warned of too: a call must then choose one
+with --binding.
 
 Both documents must conform, because merging relies on what they mean:
 see 'ob help documents'. Like every command that changes a document,

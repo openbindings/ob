@@ -5045,6 +5045,110 @@ fn merge_names_an_operation_that_loses_its_last_binding() {
     assert!(!stderr(&out).contains("no binding"), "{}", stderr(&out));
 }
 
+/// `b` has `checkout`, a graph of its `pay` and `notify`, and `a` has a `pay` of its own.
+fn checkout_documents() -> (Value, Value) {
+    let mut ours = doc(json!({"pay": {}}));
+    ours["sources"] = json!({"till": {"kind": "k"}});
+    ours["bindings"] = json!({"pay.till": {"operation": "pay", "source": "till"}});
+    let mut from = doc(json!({"pay": {}, "notify": {}, "checkout": {}}));
+    from["sources"] =
+        json!({"shop": {"kind": "k"}, "graphs": {"kind": "local.operation-graph.r1"}});
+    from["bindings"] = json!({
+        "pay.shop": {"operation": "pay", "source": "shop"},
+        "notify.shop": {"operation": "notify", "source": "shop"},
+        "checkout.graph": {"operation": "checkout", "source": "graphs", "data": {
+            "nodes": {"charge": "pay", "tell": "notify"},
+            "edges": [["$input", "charge"], ["charge", "tell"], ["tell", "$output"]]
+        }}
+    });
+    (ours, from)
+}
+
+/// A graph names operations by their keys, so in another document a step can lead
+/// nowhere, or to an operation that does another job. The merge says so of each step,
+/// and changes neither the graph nor the operation.
+#[test]
+fn merge_names_the_steps_of_a_graph_that_lost_their_operation() {
+    let f = Files::new();
+    let (ours, from) = checkout_documents();
+    let about = "binding checkout.graph for checkout is a graph, and not all of its steps";
+    let own = "It may do another job than pay in b";
+    let one = ["merge", "a", "b", "--operation", "checkout"];
+    f.two(ours.clone(), from.clone());
+    let dry = f.run(&[&one[..], &["--dry-run", "-F", "json"]].concat(), 0);
+    assert_eq!(
+        report(&dry)["warnings"],
+        json!([{
+            "message": format!("{about} would lead to an operation that came with it"),
+            "details": [
+                format!("step charge would call the operation pay that a already had. {own}"),
+                "step tell names operation notify, which a would not have. --operation notify brings it from b"
+            ]
+        }])
+    );
+    let done = f.run(&one, 0);
+    let said = format!(
+        "warning: {about} lead to an operation that came with it\n  step charge calls the operation pay that a already had. {own}\n  step tell names operation notify, which a does not have. --operation notify brings it from b\n"
+    );
+    assert!(stderr(&done).contains(&said), "{}", stderr(&done));
+    let got: Value = serde_json::from_str(&f.read("a")).unwrap();
+    assert_eq!(got["operations"]["pay"], ours["operations"]["pay"]);
+    assert_eq!(got["bindings"]["pay.till"], ours["bindings"]["pay.till"]);
+    assert_eq!(
+        got["bindings"]["checkout.graph"],
+        from["bindings"]["checkout.graph"]
+    );
+    // The graph is there already, and nothing changes.
+    let again = f.run(&one, 0);
+    assert!(!stderr(&again).contains("graph"), "{}", stderr(&again));
+
+    // With all of b, only the step that has a's own operation remains.
+    f.two(ours.clone(), from.clone());
+    let all = f.run(&["merge", "a", "b", "--ours"], 0);
+    assert!(
+        stderr(&all).contains("step charge calls"),
+        "{}",
+        stderr(&all)
+    );
+    assert!(!stderr(&all).contains("step tell"), "{}", stderr(&all));
+
+    // An alias is no key, and a graph finds an operation by its key alone.
+    let mut alias = ours;
+    alias["operations"] = json!({"buy": {"aliases": ["pay"]}});
+    alias["bindings"]["pay.till"]["operation"] = json!("buy");
+    f.two(alias, from);
+    let out = f.run(&one, 0);
+    let line = "\n  step charge names operation pay, which a does not have under that key. It is an alias of buy there\n";
+    assert!(stderr(&out).contains(line), "{}", stderr(&out));
+}
+
+#[test]
+fn merge_says_nothing_of_a_graph_whose_operations_are_the_same() {
+    let f = Files::new();
+    let (_, from) = checkout_documents();
+    // Nothing there yet, and then the very same `pay`.
+    let mut same = doc(json!({"pay": {}}));
+    same["sources"] = json!({"shop": {"kind": "k"}});
+    same["bindings"] = json!({"pay.shop": from["bindings"]["pay.shop"]});
+    for ours in [doc(json!({})), same] {
+        f.two(ours, from.clone());
+        let out = f.run(&["merge", "a", "b"], 0);
+        assert!(!stderr(&out).contains("graph,"), "{}", stderr(&out));
+    }
+    // The same key of a source that calls something else is another job. A merge of
+    // `checkout` alone does not compare the two.
+    let mut other = doc(json!({"pay": {}}));
+    other["sources"] = json!({"shop": {"kind": "k", "data": 1}});
+    other["bindings"] = json!({"pay.shop": from["bindings"]["pay.shop"]});
+    f.two(other, from);
+    let out = f.run(&["merge", "a", "b", "--operation", "checkout"], 0);
+    assert!(
+        stderr(&out).contains("step charge calls"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 #[test]
 fn merge_attachment_is_an_exact_key_in_the_selected_donor() {
     let f = Files::new();

@@ -529,6 +529,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let tense = Tense::of(args.get_flag("dry-run"));
     merge.selection_warnings(&mut edits, &checked, tense);
     merge.unbound_warnings(&mut edits, &checked, tense);
+    merge.graph_warnings(&mut edits, &checked, tense);
     if !edits.replaced.is_empty() {
         merge.drift_warnings(&mut edits, &checked);
         merge.consumer_warnings(&mut edits, &checked);
@@ -869,6 +870,85 @@ impl Merge<'_> {
                 text::series(&taken, "and")
             )));
         }
+    }
+    /// A graph calls operations of its document by their keys, and a merge
+    /// brings what was asked for. So a step of a graph from <from> can name an
+    /// operation that is not in the result, or one that <obi> already had, which
+    /// may do another job. The merge changes neither, and names each step.
+    fn graph_warnings(&self, e: &mut Edits, checked: &ConformantDocument, tense: Tense) {
+        let Some(brought) = e.maps.get("bindings") else {
+            return;
+        };
+        let (lead, calls, lacks) = match tense {
+            Tense::Done => ("lead", "calls", "does not have"),
+            Tense::Would => ("would lead", "would call", "would not have"),
+        };
+        let ours = text::visible(&self.ours.name);
+        let from = text::visible(&self.from.name);
+        let mut warnings = Vec::new();
+        for key in crate::names::keys(checked.document().value().view(), "bindings") {
+            let Some(binding) = checked.binding(key).filter(|_| brought.contains_key(key)) else {
+                continue;
+            };
+            let mut lines = Vec::new();
+            for (step, operation) in crate::service::graph_steps(&binding).unwrap_or_default() {
+                let (step, shown) = (merge_key(&step), merge_key(&operation));
+                let there = self.from.doc.operation(&operation).is_some();
+                if checked.operation(&operation).is_none() {
+                    let mut line =
+                        format!("step {step} names operation {shown}, which {ours} {lacks}");
+                    if let Some(local) = checked.operation_identified_by(&operation) {
+                        let local = merge_key(local.key());
+                        line.push_str(&format!(" under that key. It is an alias of {local} there"));
+                    } else if there {
+                        let option = option("--operation", &operation);
+                        line.push_str(&format!(". {option} brings it from {from}"));
+                    }
+                    lines.push(line);
+                } else if self.ours.doc.operation(&operation).is_some()
+                    && !self.same_job(checked, &operation)
+                {
+                    let mut line = format!(
+                        "step {step} {calls} the operation {shown} that {ours} already had"
+                    );
+                    if there {
+                        line.push_str(&format!(". It may do another job than {shown} in {from}"));
+                    }
+                    lines.push(line);
+                }
+            }
+            if lines.is_empty() {
+                continue;
+            }
+            let mut warning = Warning::new(format!(
+                "binding {} for {} is a graph, and not all of its steps {lead} to an operation that came with it",
+                merge_key(key),
+                merge_key(&binding.operation_key())
+            ))
+            .capped();
+            lines.into_iter().for_each(|line| warning.detail(line));
+            warnings.push(warning);
+        }
+        e.warnings.extend(warnings);
+    }
+    /// Whether the operation `key` of the result is <from>'s own: the same entry,
+    /// with the same bindings and what they call.
+    fn same_job(&self, checked: &ConformantDocument, key: &str) -> bool {
+        let same =
+            |a: JsonRef<'_>, b: JsonRef<'_>| a.to_owned().semantic_eq(&b.to_owned()) == Some(true);
+        let (Some(theirs), Some(now)) = (self.from.doc.operation(key), checked.operation(key))
+        else {
+            return false;
+        };
+        let bindings = now.bindings();
+        same(theirs.value(), now.value())
+            && theirs.bindings().len() == bindings.len()
+            && bindings.iter().all(|binding| {
+                self.from.doc.binding(binding.key()).is_some_and(|other| {
+                    same(binding.value(), other.value())
+                        && same_target(&binding.source(), &other.source())
+                })
+            })
     }
     /// A dependency of <obi> relies on the operation it consumes as that
     /// operation was (spec §5.4), so where --theirs changed what the
@@ -1483,12 +1563,7 @@ impl Merge<'_> {
             if old.value().to_owned().semantic_eq(&new) == Some(true) {
                 return Ok(());
             }
-            let same_data = match (old.data(), source.data()) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.semantic_eq(&b) == Some(true),
-                _ => false,
-            };
-            if !same_data || old.kind() != source.kind() {
+            if !same_target(old, source) {
                 let mut conflict = self
                     .both(Conflict::new(
                         "sources",
@@ -1547,6 +1622,16 @@ fn merge_key(key: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether two sources have the same kind and data, so that a binding calls the
+/// same through either.
+fn same_target(one: &Source, other: &Source) -> bool {
+    let same_data = match (one.data(), other.data()) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.semantic_eq(&b) == Some(true),
+        _ => false,
+    };
+    same_data && one.kind() == other.kind()
+}
 /// An option with a key as its value, for a command to copy.
 fn option(name: &str, key: &str) -> String {
     let between = if key.starts_with('-') { '=' } else { ' ' };
