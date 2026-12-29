@@ -1875,7 +1875,19 @@ fn exchange_failures() {
         json!({"kind": "implementationLimit", "target": "limits.redirects"})
     );
     assert!(report["message"].as_str().unwrap().contains("host limit"));
-    assert_eq!(limited.err.matches("shorten").count(), 1);
+    // JSON mode reports the same recovery step to people and to programs.
+    let hint = "bind directly to the final URI or ask the service to shorten its redirect chain";
+    let (human, structured) = limited.err.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(human.matches("shorten").count(), 1);
+    assert_eq!(
+        human
+            .lines()
+            .filter_map(|line| line.strip_prefix("hint: "))
+            .collect::<Vec<_>>(),
+        [hint]
+    );
+    assert_eq!(report["hints"], json!([hint]));
+    assert_eq!(structured.matches("shorten").count(), 1);
     assert_eq!(report["diagnostic"]["status"], 302);
     assert_eq!(report["code"], "ERR_EXECUTION_FAILED");
     assert!(
