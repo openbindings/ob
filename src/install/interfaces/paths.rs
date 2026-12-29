@@ -6,9 +6,11 @@ use std::fmt;
 const MOST_WORDS: usize = 8;
 
 /// ob's own commands when interfaces first got theirs. They always win, so
-/// no record can take one of them, whoever wrote it. Never add a word here: a
-/// command ob gains later leaves a path that a user has already given to an
-/// interface as it is.
+/// no record can take one of them, whoever wrote it. Never add a word here: ob
+/// never takes a path away that a user has already given to an interface. Where
+/// ob gains a command of that name later, either the path goes first, as with
+/// `get`, `list` and `shortcut`, or neither runs until the user frees the word,
+/// as with `describe`.
 const FIXED: [&str; 15] = [
     "init",
     "show",
@@ -27,8 +29,7 @@ const FIXED: [&str; 15] = [
     "help",
 ];
 /// Words that people would take for ob's own, so no new path starts with one.
-/// A path that an interface already has stays, as it does beside a command
-/// that ob gains later.
+/// A path that an interface already has stays and goes first.
 const KEPT: [&str; 10] = [
     "login", "logout", "auth", "account", "update", "upgrade", "install", "trust", "config",
     "version",
@@ -220,8 +221,8 @@ mod tests {
             always[..],
             "FIXED must stay as it is, also when ob gains a command. A word in it takes that \
              command from everyone who has already given it to a registered interface. A new \
-             command needs no entry: no new path can start with it, and it yields to a path \
-             that is already there."
+             command needs no entry: no new path can start with it. Where a path is already \
+             there, the command yields to it, or ob runs neither, as with describe."
         );
     }
 

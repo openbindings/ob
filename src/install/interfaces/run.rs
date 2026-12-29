@@ -124,17 +124,23 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces
         };
         return asked_for(args, invoke, asked);
     }
+    // Help for ob's own command stays, also where the word is taken twice.
+    if first == "describe" && page {
+        return Words::Ob(args);
+    }
     // Dispatch needs the complete set, including a second, conflicting path.
     // Release the shared lock before asking for input or starting any call.
     let (all, unread) = interfaces(Look::Sure);
     if first == "describe" {
-        if let Some(facts) = all
-            .iter()
-            .find(|facts| facts.exposures.iter().any(overlaps_describe))
-        {
-            let name = text::visible(&facts.registration.name);
+        let taken: Vec<_> = accepted(&all)
+            .filter(|(_, exposed)| overlaps_describe(exposed))
+            .collect();
+        if let Some((facts, _)) = taken.first() {
+            let name = &facts.registration.name;
             let message = format!("ob describe is also a command of interface:{name}. Nothing ran");
-            let hint = format!("ob runtime show {name} lists the existing commands");
+            let steps: Vec<_> = taken.into_iter().map(unexpose).collect();
+            let steps = text::series(&steps, "and");
+            let hint = format!("to free the word describe, run {steps}");
             return Words::Refused {
                 usage: refused(message, hint),
                 invoke,
@@ -260,11 +266,7 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces
                 two.1.address,
                 leads(two.1.operation.as_deref(), &two.0.registration.name),
             ),
-            format!(
-                "ob runtime unexpose {} --at {} removes the first",
-                one.0.registration.name,
-                text::shell(&one.1.address.to_string())
-            ),
+            format!("{} removes the first", unexpose(one)),
         )),
         Found::One(facts, exposed) => {
             let after = &named[exposed.address.words().len()..];
@@ -556,13 +558,17 @@ pub(in crate::install) fn reserve_shortcut(word: &str) -> super::Result<std::fs:
 
 fn held_by(all: &[Facts], word: &str) -> Option<(String, String)> {
     let (facts, exposed) = every(all).find(|(_, exposed)| exposed.address.words()[0] == word)?;
-    let name = &facts.registration.name;
-    let leads = leads(exposed.operation.as_deref(), name);
-    let path = text::shell(&exposed.address.to_string()).into_owned();
+    let leads = leads(exposed.operation.as_deref(), &facts.registration.name);
     Some((
         text::visible(&format!("ob {} leads to {leads}", exposed.address)).into_owned(),
-        format!("ob runtime unexpose {name} --at {path} removes that command"),
+        format!("{} removes that command", unexpose((facts, exposed))),
     ))
+}
+/// The command that takes this path away.
+fn unexpose((facts, exposed): Accepted) -> String {
+    let path = exposed.address.to_string();
+    let (name, path) = (&facts.registration.name, text::shell(&path));
+    format!("ob runtime unexpose {name} --at {path}")
 }
 /// The same after the words that lead to a document or one operation of it. A
 /// command that ob cannot call is offered too, as the listing names it.
@@ -644,9 +650,11 @@ fn read_interfaces(store: &Store) -> Interfaces {
 
 type Accepted<'a> = (&'a Facts, &'a Exposed<Path>);
 fn every(all: &[Facts]) -> impl Iterator<Item = Accepted<'_>> {
-    (all.iter())
-        .flat_map(|facts| facts.exposures.iter().map(move |exposed| (facts, exposed)))
-        .filter(|(_, exposed)| !overlaps_describe(exposed))
+    accepted(all).filter(|(_, exposed)| !overlaps_describe(exposed))
+}
+/// Those that ob can call, and those that stand in the way of its own `describe`.
+fn accepted(all: &[Facts]) -> impl Iterator<Item = Accepted<'_>> {
+    (all.iter()).flat_map(|facts| facts.exposures.iter().map(move |exposed| (facts, exposed)))
 }
 /// A saved caller of this path and a caller of the built-in command
 /// could give ob exactly the same words. Neither may run as the other.
@@ -733,11 +741,7 @@ fn replaced(root: &Command, page: &str, all: &[Facts]) -> String {
             shown.push('\n');
         }
         let note = match &yours[..] {
-            [(facts, exposed)] => format!(
-                "yours takes its place; ob runtime unexpose {} --at {} frees it",
-                facts.registration.name,
-                text::shell(&exposed.address.to_string())
-            ),
+            [one] => format!("yours takes its place; {} frees it", unexpose(*one)),
             _ => "yours take its place; ob runtime unexpose frees it once it has taken each away"
                 .to_owned(),
         };
