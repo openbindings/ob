@@ -5211,7 +5211,7 @@ fn merge_says_nothing_of_a_graph_whose_operations_are_the_same() {
     for ours in [doc(json!({})), same] {
         f.two(ours, from.clone());
         let out = f.run(&["merge", "a", "b"], 0);
-        assert!(!stderr(&out).contains("graph,"), "{}", stderr(&out));
+        assert!(!stderr(&out).contains(" is a graph"), "{}", stderr(&out));
     }
     // The same key of a source that calls something else is another job. A merge of
     // `checkout` alone does not compare the two.
