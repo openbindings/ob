@@ -17,7 +17,8 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 | --- | --- |
 | HTTP APIs described with OpenAPI 3.x | Works, as a preview. Swagger 2.0 works too. |
 | Command-line programs described with Usage | Works, as a preview. 0.2 reads Usage 7.7 files, and you write the operations and bindings yourself. See [Calling a command-line program with ob](command-line-programs.md). |
-| AsyncAPI, gRPC, Connect, GraphQL, MCP, Workers RPC or operation graph sources | Cannot be called. No built-in support. |
+| Operation graph sources | 0.2 cannot run a 0.1 graph source directly. Rewrite the graph as a binding in a new 0.2 document. See the [operation graph preview](operation-graphs.md) for examples of `local.operation-graph.r1`. |
+| AsyncAPI, gRPC, Connect, GraphQL, MCP or Workers RPC | Cannot be called. No built-in support. |
 | `ob serve`, `ob mcp`, `ob codegen`, `ob conform`, `ob demo` | No such command. |
 | Delegates in `.openbindings/config.json`, `exec:` ones included | Not read. 0.2 has a different kind of delegate, described in `ob help delegation`. |
 | Headers, cookies, environment values or metadata stored with `ob context set` | No equivalent for arbitrary ones. 0.2 stores what the source's kind asks for, such as credentials and a server choice. |
