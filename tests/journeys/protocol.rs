@@ -1874,7 +1874,12 @@ fn exchange_failures() {
         report["diagnostic"]["remedy"],
         json!({"kind": "implementationLimit", "target": "limits.redirects"})
     );
-    assert!(report["message"].as_str().unwrap().contains("host limit"));
+    assert!(
+        report["message"]
+            .as_str()
+            .unwrap()
+            .contains("This is ob's limit.")
+    );
     // JSON mode reports the same recovery step to people and to programs.
     let hint = "bind directly to the final URI or ask the service to shorten its redirect chain";
     let (human, structured) = limited.err.trim_end().rsplit_once('\n').unwrap();

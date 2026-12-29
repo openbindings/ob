@@ -962,23 +962,34 @@ and is not kept.
   that a 3.x response declares is ignored, as OpenAPI says. For an OBI that you
   pulled before, `ob source pull --check` can show proposals although the API is the
   same. Some proposals that were called breaking are now called dangerous.
-- A pull no longer leaves out a parameter that is sent as text when its schema
-  allows a number or a boolean. A value that does not fit is refused with the kinds
-  of value that such a parameter takes.
+- A pull now keeps the schema of a parameter whose `content` is text, such as
+  `text/plain`, when the schema allows a number or a boolean but no string. Before, it
+  offered the parameter without a schema. Where the schema allows none of the three,
+  the notice now asks to check the service's text format first, and no longer says to
+  correct the description.
+- When a whole query for a binding with `querystringEncoded` holds a `%` that starts
+  no escape, or a character that is not escaped, the message has other words. It adds
+  that the binding may need a review if no encoding fits the operation.
 - When a response takes more redirects than `ob` follows, the message says that this
-  is a limit of the host. In `-F json`, the `remedy` in the diagnostic is now
-  `implementationLimit` with the target `limits.redirects`, and no longer
-  `ruledLimit` with `OA31-113`. The limit is still 20.
+  is `ob`'s limit and names the rule `OA31-112`. In `-F json`, the `remedy` in the
+  diagnostic is now `implementationLimit` with the target `limits.redirects`, and no
+  longer `ruledLimit` with `OA31-113`. The limit is still 20.
 - With `ob invoke --frames`, `input_closed` comes before every output that follows
-  the end of the input.
+  the end of the input. It can be the first frame, and then has the `binding` member
+  that the first output had. A call that ends before the frame is written has none,
+  as before.
 
 ### Fixed
 
 - An error about a security scheme that is not well formed names the place where the
   description declares it, also in Swagger 2.0 and for a requirement that an
   operation inherits.
-- An API key for the query whose name has a character that is not allowed there is
-  reported with the rule `OA31-098`.
+- `ob` cannot send an API key in the query when its name has a character that rule
+  `OA31-098` does not allow, such as a space, or when the query in the path already has
+  that name. A pull and a call now say so, and that the service would have to offer
+  another login or another name for the key. Before, they said to correct the
+  description, although OpenAPI allows such names. In JSON, the `remedy` is now
+  `ruledLimit` with the target `OA31-098`, and no longer `description` with a place.
 - A graph stops as soon as a second value reaches a step that takes one. Before, `ob`
   could still read more input or begin another step, and could then name the wrong
   cause. A step that is already at work with all of its input is left to end.

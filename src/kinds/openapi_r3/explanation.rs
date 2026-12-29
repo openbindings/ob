@@ -351,7 +351,7 @@ fn diagnostic_message(
             .and_then(|cause| cause.reason())
     {
         let reason = format!(
-            "The response would take more than {maximum} redirects (OA31-113). This is the host limit."
+            "The response would take more than {maximum} redirects (OA31-112). This is ob's limit."
         );
         return mask.sentence(&reason, Some(&[]), bound);
     }
@@ -2019,6 +2019,10 @@ fn reported_target(kind: &str, target: &str, mask: &MessageMask) -> String {
     }
 }
 
+/// The step where OA31-098 rules out the query API key of every login, because its name
+/// is no token or the path's own query already has it. No edit of the caller helps.
+pub(super) const QUERY_KEY_STEP: &str = "ob cannot send an API key in the query under this name. The service would have to offer another login or another name for the key";
+
 /// Render a kind-relative target in the document and command the caller uses.
 fn call_remedy(
     code: &str,
@@ -2204,6 +2208,7 @@ fn call_remedy(
             format!("choose a binding or source description ob can use without {target}")
         }
         "ruledLimit" if target.is_empty() => return None,
+        "ruledLimit" if target == "OA31-098" => QUERY_KEY_STEP.into(),
         "ruledLimit" => format!("keep the call within OpenBindings rule {target}"),
         // The service's status and the exchange supply the specific response hints.
         "service" => return None,

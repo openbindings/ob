@@ -1726,7 +1726,7 @@ fn the_redirect_ceiling_gives_one_concrete_step() {
     }
     let report = call(&j, "read", &[], 1);
     report.says(&[
-        "more than 20 redirects (OA31-113)",
+        "more than 20 redirects (OA31-112). This is ob's limit.",
         "hint: bind directly to the final URI or ask the service to shorten its redirect chain",
     ]);
     assert_eq!(

@@ -1713,6 +1713,75 @@ fn replacement_consent_eof_preserves_the_json_refusal() {
     j.finish();
 }
 
+/// OpenAPI allows both names, so there is nothing to correct in the description.
+#[test]
+fn a_query_key_that_cannot_be_sent_has_one_useful_step() {
+    let j = Journey::new("explain a query key that no call can send", 0);
+    let mut spec = api(
+        "3.1.0",
+        "https://kiln.example.test",
+        json!({
+            "/odd":{"get":empty("odd")},
+            "/taken?key=fixed":{"get":empty("taken")}
+        }),
+    );
+    spec["components"] = json!({"securitySchemes":{
+        "odd":{"type":"apiKey","in":"query","name":"api key"},
+        "taken":{"type":"apiKey","in":"query","name":"key"}
+    }});
+    for (path, scheme) in [("/odd", "odd"), ("/taken?key=fixed", "taken")] {
+        spec["paths"][path]["get"]["security"] = json!([{(scheme):[]}]);
+    }
+    let hint = "ob cannot send an API key in the query under this name. The service would have to offer another login or another name for the key";
+    let remedy = json!({"kind":"ruledLimit","target":"OA31-098"});
+    let once = |text: &str| {
+        assert_eq!(
+            text.matches(&format!("hint: {hint}\n")).count(),
+            1,
+            "{text}"
+        );
+        assert!(!text.contains(" within OpenBindings rule"), "{text}");
+    };
+    once(&add(&j, &spec).err);
+    let mut doc = j.obi();
+    for name in ["odd", "taken"] {
+        assert!(doc["operations"].get(name).is_none(), "{name}");
+    }
+    once(&j.run(&["source", "pull", DOC, "--check"], 0).err);
+    let check = j.run(&["source", "pull", DOC, "--check", "-Fjson"], 0);
+    once(&check.err);
+    let report = check.json();
+    let omitted = report["sources"][0]["report"]["omitted"]
+        .as_array()
+        .unwrap();
+    assert_eq!(omitted.len(), 2);
+    assert!(
+        omitted
+            .iter()
+            .all(|entry| entry["details"]["remedy"] == remedy)
+    );
+
+    for (name, path) in [("odd", "/odd"), ("taken", "/taken?key=fixed")] {
+        doc["operations"][name] = json!({});
+        doc["bindings"][format!("{name}.kiln")] =
+            json!({"operation":name,"source":"kiln","data":{"path":path,"method":"get"}});
+    }
+    j.file(DOC, doc.to_string());
+    for name in ["odd", "taken"] {
+        for flags in [&[][..], &["--frames"], &["-Fjson"]] {
+            let refused = call(&j, name, flags, 3);
+            once(&refused.err);
+            if flags == ["-Fjson"] {
+                let report: Value =
+                    serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+                assert_eq!(report["hints"], json!([hint]));
+                assert_eq!(report["diagnostic"]["remedy"], remedy);
+            }
+        }
+    }
+    j.finish();
+}
+
 #[test]
 fn replacing_context_gives_the_shared_command_and_keeps_other_warnings_after_the_diff() {
     let j = Journey::new(
