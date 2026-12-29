@@ -1993,9 +1993,10 @@ fn report_remedy(
 fn reported_target(kind: &str, target: &str, mask: &MessageMask) -> String {
     match (kind, target) {
         ("context", pointer) => mask.context_pointer(pointer).to_owned(),
-        ("ruledLimit", "OA31-074" | "OA31-113" | "OA32-026" | "OA32-030" | "OA32-041") => {
-            target.to_owned()
-        }
+        (
+            "ruledLimit",
+            "OA31-074" | "OA31-098" | "OA31-113" | "OA32-026" | "OA32-030" | "OA32-041",
+        ) => target.to_owned(),
         _ => mask.words(target),
     }
 }
@@ -2334,12 +2335,18 @@ mod tests {
             Exchange::withhold(["OA31".into(), "OA32".into()]);
             let mask = MessageMask::for_call(None);
             let show = |kind, target| reported_target(kind, target, &mask);
-            for rule in ["OA31-074", "OA31-113", "OA32-026", "OA32-030", "OA32-041"] {
+            for rule in [
+                "OA31-074", "OA31-098", "OA31-113", "OA32-026", "OA32-030", "OA32-041",
+            ] {
                 assert_eq!(show("ruledLimit", rule), rule);
                 assert_ne!(show("context", rule), rule);
             }
             assert_eq!(show("ruledLimit", "OA31-074/field"), "<masked>-074/field");
             assert_eq!(show("context", "/OA31-074"), "");
+            assert_eq!(show("ruledLimit", "OA31-098/field"), "<masked>-098/field");
+            assert_eq!(show("ruledLimit", "OA31-999"), "<masked>-999");
+            assert_eq!(show("context", "/OA31-098"), "");
+            assert_eq!(show("description", "/OA31-098"), "/<masked>-098");
             assert_eq!(show("ruledLimit", "OA32-999"), "<masked>-999");
             assert_eq!(show("ruledLimit", "OA32-030/field"), "<masked>-030/field");
             assert_eq!(show("context", "/OA32-030"), "");
