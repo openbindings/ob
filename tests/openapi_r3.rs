@@ -651,12 +651,22 @@ fn check_previews(selected: &str, other: &str) {
     let report: Value = serde_json::from_slice(&before).unwrap();
     assert_eq!(report["contexts"][0]["stale"], false);
     for profile in ["default", "work"] {
-        assert!(notes(&run(profile, &preview)).contains("would remove"));
+        let removal = run(profile, &preview);
+        assert!(notes(&removal).contains("would remove"));
+        assert!(notes(&removal).contains(&format!("context profile {profile}")));
+        let stored = run(
+            profile,
+            &["context", "set", "doc", "api", "@held", "--dry-run"],
+        );
+        assert!(notes(&stored).contains(&format!("context profile {profile}")));
+        let listed: Value = serde_json::from_slice(&run(profile, &list).stdout).unwrap();
+        assert_eq!(listed["profile"], profile);
     }
     check("stale context, which no call uses");
     run(selected, &["context", "remove", "doc", "api"]);
     let cleared: Value = serde_json::from_slice(&run(selected, &list).stdout).unwrap();
     assert_eq!(cleared["contexts"], json!([]));
+    assert_eq!(cleared["profile"], selected);
     assert_eq!(run(other, &list).stdout, before);
 }
 

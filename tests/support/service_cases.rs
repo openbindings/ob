@@ -1994,10 +1994,14 @@ fn a_record_a_newer_ob_wrote_is_left_alone() {
         );
         let refused = format!("error: {named}\nhint: {hint}\n");
         let set = ["context", "set", "tasks.obi.json", "httpApi", "-"];
-        for args in [&set[..], &[&set[..], &["--dry-run"]].concat()] {
-            d.run(args, r#"{"apiKey":"new-key"}"#)
-                .exact(2, "", &refused);
-        }
+        d.run(&set, r#"{"apiKey":"new-key"}"#)
+            .exact(2, "", &refused);
+        assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
+        d.run(
+            &[&set[..], &["--dry-run"]].concat(),
+            r#"{"apiKey":"new-key"}"#,
+        )
+        .exact(2, "", &format!("context profile default\n{refused}"));
         assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
         d.run(&["invoke", "other.obi.json", "listTasks"], "").exact(
             0,
@@ -3038,7 +3042,7 @@ fn context_reports_use_the_report_layout() {
     d.run(&["context", "list", "-F", "json"], "").exact(
         0,
         &format!(
-            "{{\n  \"formatVersion\": 1,\n  \"contexts\": [\n    {{\n      \"document\": {document},\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{\n          \"items\": {{ \"masked\": true }},\n          \"empty\": {{}}\n        }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
+            "{{\n  \"formatVersion\": 1,\n  \"profile\": \"default\",\n  \"contexts\": [\n    {{\n      \"document\": {document},\n      \"source\": \"httpApi\",\n      \"context\": {{\n        \"secr\\u0065t\": {{ \"masked\": true }},\n        \"scopes\": {{ \"masked\": true }},\n        \"nested\": {{\n          \"items\": {{ \"masked\": true }},\n          \"empty\": {{}}\n        }}\n      }},\n      \"stale\": false\n    }}\n  ],\n  \"warnings\": []\n}}\n"
         ),
         "",
     );

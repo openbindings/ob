@@ -1697,7 +1697,7 @@ impl Store {
     /// choices stored for its operations are kept: they are no member of
     /// the object, and ob context remove removes them.
     pub fn set(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
-        let _lock = self.lock(!dry_run)?;
+        let _lock = self.lock_for_set(key, dry_run)?;
         let (stored, write) =
             self.prepare_store(key, value, None, None, &AcquiredRenewals::new(), dry_run)?;
         if let Some(write) = write {
@@ -1713,7 +1713,7 @@ impl Store {
         if self.backend_locked(key)?.record_limit().is_none() {
             return Ok(());
         }
-        (self.prepare_record(key, value, Some(choices), |_| {})?)
+        (self.record_to_write(key, value, Some(choices), |_| {})?)
             .map_or(Ok(()), |it| it.check(it.backend.record_limit()))
     }
     /// Where an answer would go and what of it, looked at before a person is asked
@@ -1780,8 +1780,10 @@ impl Store {
         value: &Context,
         dry_run: bool,
     ) -> Result<Stored> {
-        let _lock = self.lock(!dry_run)?;
-        self.in_place(&key.document, &key.source)?;
+        let _lock = self.lock_for_set(key, dry_run)?;
+        if !dry_run {
+            self.in_place(&key.document, &key.source)?;
+        }
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -1833,7 +1835,7 @@ impl Store {
     /// context as an answer at a terminal adds them ([Store::merge]), so
     /// credentials and the operations' own choices stay.
     pub fn set_choice_for_all(&self, key: &Key, value: &Context, dry_run: bool) -> Result<Stored> {
-        let _lock = self.lock(!dry_run)?;
+        let _lock = self.lock_for_set(key, dry_run)?;
         let none = AcquiredRenewals::new();
         let (stored, write) = self.prepare_store(key, value, Some(&[]), None, &none, dry_run)?;
         if let Some(write) = write {
@@ -1914,7 +1916,9 @@ impl Store {
         dry_run: bool,
     ) -> Result<(Stored, Option<RecordWrite>)> {
         let merge = open.is_some();
-        self.in_place(&key.document, &key.source)?;
+        if !dry_run {
+            self.in_place(&key.document, &key.source)?;
+        }
         let mut stored = Stored::default();
         let mut found = || -> Read<Option<Found>> {
             Ok(match self.read(&record_id(&key.document, &key.source))? {
@@ -2046,6 +2050,18 @@ impl Store {
         update: impl FnOnce(&mut Record),
     ) -> Result<Option<RecordWrite>> {
         self.in_place(&key.document, &key.source)?;
+        self.record_to_write(key, value, choices, update)
+    }
+
+    // A dry run must be able to check the encoded size without finishing
+    // an update, even if the store appeared after the initial lock check.
+    fn record_to_write(
+        &self,
+        key: &Key,
+        value: &Context,
+        choices: Option<&Choices>,
+        update: impl FnOnce(&mut Record),
+    ) -> Result<Option<RecordWrite>> {
         let id = record_id(&key.document, &key.source);
         // A record ob cannot read is replaced, in the store it names, if any.
         let existing = match self.record_file(&id, Backend::read) {
@@ -2789,6 +2805,30 @@ impl Store {
             None => Ok(false),
         }
     }
+    // Ordinary reads can finish an interrupted registration update or
+    // remove another pending record. Neither is part of a preview.
+    fn lock_for_set(&self, key: &Key, dry_run: bool) -> Result<Option<File>> {
+        if dry_run {
+            self.preview_lock(&key.document, &key.source)
+        } else {
+            self.lock(true)
+        }
+    }
+
+    fn preview_lock(&self, document: &str, source: &str) -> Result<Option<File>> {
+        let Some(lock) = self.lock_file(false)? else {
+            return Ok(None);
+        };
+        self.wait_for_lock(&lock, READ)?;
+        if self.pending_for_preview(document, source)? {
+            return Err(
+                Error::usage("cannot preview a change while a context update is pending")
+                    .hint("check the record with ob context list and try again"),
+            );
+        }
+        Ok(Some(lock))
+    }
+
     /// Inspect only the named record. The ordinary lock and read_for finish
     /// interrupted updates, which can delete files even on a read.
     pub(super) fn preview_removal(
@@ -2798,16 +2838,9 @@ impl Store {
         operation: Option<&str>,
     ) -> Result<bool> {
         let document = document_name(doc)?;
-        let Some(lock) = self.lock_file(false)? else {
+        let Some(_lock) = self.preview_lock(&document, source)? else {
             return Ok(false);
         };
-        self.wait_for_lock(&lock, READ)?;
-        if self.pending_for_preview(&document, source)? {
-            return Err(
-                Error::usage("cannot preview removal while a context update is pending")
-                    .hint("check the record with ob context list and try again"),
-            );
-        }
         let named = |unread: Unread| unread.stored_for(&document, source);
         let Some((record, at)) = self.read(&record_id(&document, source)).map_err(named)? else {
             return Ok(false);
@@ -3249,6 +3282,22 @@ mod records {
         let marker = next.dir.join(record_id(&bound(&doc, version), "s"));
         let snapshot = || [&original, &other, &marker].map(|path| fs::read(path).unwrap());
         let before = snapshot();
+        // A preview for another document must not finish this update.
+        fs::write(root.path().join("answer"), r#"{"note":"unrelated"}"#).unwrap();
+        let set = run(&["context", "set", "api", "s", "--dry-run", "@answer"]);
+        assert_eq!(set.0, Some(0), "{set:?}");
+        assert!(
+            original.exists() && marker.exists(),
+            "preview completed a pending update"
+        );
+        assert!(set.1.contains("context profile default"), "{set:?}");
+        assert_eq!(snapshot(), before);
+        if !unregister {
+            let pending_set = run(&["context", "set", &doc, "s", "--dry-run", "@answer"]);
+            assert_eq!(pending_set.0, Some(2), "{pending_set:?}");
+            assert!(pending_set.1.contains("a context update is pending"));
+            assert_eq!(snapshot(), before);
+        }
         let preview = |source| run(&["context", "remove", &doc, source, "--dry-run"]);
         let pending = preview("s");
         assert_eq!(snapshot(), before);

@@ -532,7 +532,10 @@ pub(super) fn run(
     warnings: &Warnings,
 ) -> Result<u8> {
     let store = Store::configured()?;
-    if let Some(name) = store.named_profile() {
+    let preview =
+        matches!(id, CommandId::ContextSet | CommandId::ContextRemove) && m.get_flag("dry-run");
+    if preview || store.named_profile().is_some() {
+        let name = store.named_profile().unwrap_or("default");
         writeln!(crate::output::stderr(), "context profile {name}")?;
     }
     let doc = arg(m, "obi");
@@ -1327,7 +1330,13 @@ fn list(
                 fields.extend(stale.map(|s| ("stale", Json::Bool(s))));
                 Json::Object(fields)
             });
-        crate::json::write_list(&mut out, "contexts", entries, warnings).map_err(Error::output)?;
+        crate::json::write_context_list(
+            &mut out,
+            store.named_profile().unwrap_or("default"),
+            entries,
+            warnings,
+        )
+        .map_err(Error::output)?;
     } else {
         let mut table = vec![[
             "DOCUMENT".to_owned(),
