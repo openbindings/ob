@@ -5,7 +5,7 @@ use crate::{
 };
 use futures_util::{
     FutureExt, StreamExt,
-    future::{AbortHandle, Fuse, abortable},
+    future::{AbortHandle, Fuse, abortable, poll_fn},
     stream::FuturesUnordered,
 };
 use openbindings::JsonValue;
@@ -19,6 +19,7 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
+    task::Poll,
     time::Duration,
 };
 use tokio::{
@@ -29,7 +30,8 @@ use tokio::{
 /// How the host makes the call of a node whose supplier is a binding.
 pub trait Calls {
     /// Calls what `node` names, once, with the values of `input`, and gives `give`
-    /// each output value in order. A break means that no more is wanted. `outer` is
+    /// each output value in order. A break ends the call: it gave more than it is
+    /// known to give. A value that nobody takes any more is no break. `outer` is
     /// the node of the outermost graph that leads here. Dropping this cancels the
     /// call as far as possible, and never lets its input look closed. That can take
     /// a while: a host waits for it before it says that the run has ended.
@@ -272,7 +274,8 @@ pub struct Pace {
     /// never ends could otherwise hold for ever what others wait for. None where the
     /// host drops the run itself then.
     pub time: Option<(Duration, &'static str)>,
-    /// How long calls may go on after the run has stopped.
+    /// How long calls may go on after the run has stopped, in all the graphs
+    /// together. A call that never ends is dropped then.
     pub patience: Duration,
     /// How many bytes the values can have that wait for a node or for the caller, in
     /// all the graphs together, and what is said when another one would be too much.
@@ -728,6 +731,8 @@ struct Once<'a, C> {
 struct Edges<'a> {
     nodes: Vec<(usize, Way)>,
     answers: Option<Way>,
+    /// A value for the caller had no room, so no later one goes there without it.
+    left_out: Cell<bool>,
     waits: Waits<'a>,
     incoming: &'a [Rc<Incoming>],
     stopped: &'a watch::Sender<bool>,
@@ -763,13 +768,18 @@ impl Edges<'_> {
         self.waits.add(value.text().len())
     }
     async fn answer(&self, value: &JsonValue) -> Result<(), Fault> {
-        if let Some(answers) = &self.answers {
+        if let Some(answers) = &self.answers
+            && !self.left_out.get()
+        {
             // Without a caller the run stops anyway. After a stop, one who does not
             // read keeps no call from its end.
             let mut stopped = self.stopped.subscribe();
             tokio::select! { biased;
                 sent = answers.send(value, value.text().len(), &self.waits) => {
-                    sent.map_err(|stop| Fault(None, stop))?;
+                    sent.map_err(|stop| {
+                        self.left_out.set(true);
+                        Fault(None, stop)
+                    })?;
                 }
                 _ = stopped.wait_for(|stopped| *stopped) => {}
             }
@@ -875,6 +885,7 @@ impl<'a, C: Calls> Once<'a, C> {
             Edges {
                 nodes: nodes.iter().map(|to| (*to, ways[*to].clone())).collect(),
                 answers: answer.then(|| answers.clone()),
+                left_out: Cell::default(),
                 waits: Waits {
                     now: self.whole.waiting,
                     most: self.whole.pace.size,
@@ -941,7 +952,8 @@ impl<'a, C: Calls> Once<'a, C> {
                 _ = lost.wait_for(Option::is_some), if !waits => None,
                 () = &mut around, if self.first_failure.borrow().is_none() => {
                     let left = |(at, cut): (usize, &Option<_>)| cut.is_some() && !self.is_at_work(at);
-                    let nothing_left = !cuts.iter().enumerate().any(left);
+                    // Its own input is what it waits for too.
+                    let nothing_left = came && !cuts.iter().enumerate().any(left);
                     if nothing_left {
                         // It ends as it would have. A graph within hears of it too.
                         self.stops();
@@ -970,7 +982,11 @@ impl<'a, C: Calls> Once<'a, C> {
                         false => fault,
                     })
                 }),
-                ended = &mut caller, if !came => {
+                // The stop can come in this very turn. Nothing is read after it.
+                ended = poll_fn(|cx| match self.whole.stopped.load(SeqCst) {
+                    true => Poll::Pending,
+                    false => caller.as_mut().poll(cx),
+                }), if !came => {
                     came = true;
                     ended.err()
                 }
@@ -1132,46 +1148,53 @@ impl<'a, C: Calls> Once<'a, C> {
             std::future::pending::<()>().await;
         }
         let open = Open::new(self.ledger, at, input.tells());
-        let (mut held_back, mut fault) = (Vec::new(), None);
+        let (mut held_back, mut gave, mut broken) = (Vec::new(), false, None);
         // The caller does not wait for what is not known, as no call acts on that.
         let early = gives == Gives::NotSaid && whole.to_caller;
         let give = async |value| {
+            if whole.stopped.load(SeqCst) {
+                // Its values wait for nobody now. One that gives without a pause
+                // must not keep the run from cutting it off.
+                tokio::task::yield_now().await;
+            }
+            if gives == Gives::One && std::mem::replace(&mut gave, true) {
+                // It is not what it is known to be, so it does not go on.
+                let why = "it gave several values, and is known to give one";
+                let why = Fault(Some(at), Stop::said(Cause::Host, why));
+                self.publish(&why);
+                self.stops();
+                broken = Some(why);
+                return Break(());
+            }
             let given = async {
-                match gives {
-                    Gives::Several => return edges.carry(value).await,
-                    Gives::One if !held_back.is_empty() => {
-                        let why = "it gave several values, and is known to give one";
-                        return Err(Fault(Some(at), Stop::said(Cause::Host, why)));
-                    }
-                    _ => {}
+                if gives == Gives::Several {
+                    return edges.carry(value).await;
                 }
                 if early {
                     edges.answer(&value).await?;
                 }
-                if !early || !edges.nodes.is_empty() {
+                let keeps = match whole.stopped.load(SeqCst) {
+                    // No step gets it any more. The caller can still get the answer
+                    // of a call that gives one.
+                    true => gives == Gives::One && edges.answers.is_some(),
+                    false => !early || !edges.nodes.is_empty(),
+                };
+                if keeps {
                     let size = edges.hold(&value).map_err(|stop| Fault(Some(at), stop))?;
                     held_back.push((value, size));
                 }
                 Ok(())
             };
-            match given.await {
-                Ok(()) => Continue(()),
-                Err(why) => {
-                    // A supplier can respect Break and still await cleanup.
-                    // Stop new calls and wake the run before returning to it.
-                    self.publish(&why);
-                    self.stops();
-                    if why.1.cause == Cause::Several {
-                        // The conflict is at the receiver. A break would cut
-                        // off this call, or everything open in a nested graph,
-                        // even if its input is complete and it may act (OG-033).
-                        // What it still gives begins nothing.
-                        return Continue(());
-                    }
-                    fault = Some(why);
-                    Break(())
-                }
+            if let Err(why) = given.await {
+                // That a receiver takes no more, or that there is no room, does not
+                // lie in this call. A break would cut it off, or everything open in
+                // a nested graph, even if its input is complete and it may act
+                // (OG-033). The run hears of it here. It drops what still waits for
+                // input, and what this call still gives begins nothing.
+                self.publish(&why);
+                self.stops();
             }
+            Continue(())
         };
         let ended = match supplier {
             Supplier::Binding(..) => {
@@ -1190,8 +1213,8 @@ impl<'a, C: Calls> Once<'a, C> {
             Supplier::Graph(inner) if !inner.graph.each => {}
             _ => whole.give_back(kept),
         }
-        match (fault, ended) {
-            (Some(fault), _) => return Err(fault),
+        match (broken, ended) {
+            (Some(why), _) => return Err(why),
             (None, Ok(())) => open.ended(|count| count.completed += 1),
             (None, Err(mut stop)) => {
                 if stop.no_effect && stop.outcome == Some(Outcome::Failed) {
@@ -1230,9 +1253,14 @@ impl<'a, C: Calls> Once<'a, C> {
             }
         }
         // A producer's success alone does not end its outgoing edges.
-        // Its own upstream edges must still have ended normally.
+        // Its own upstream edges must still have ended normally. After a stop
+        // they no longer do, and nobody waits for the end of these.
+        let mut stopped = self.stopped.subscribe();
         while incoming.open.get() > 0 {
-            incoming.ready.notified().await;
+            tokio::select! { biased;
+                _ = stopped.wait_for(|stopped| *stopped) => return Ok(()),
+                () = incoming.ready.notified() => {}
+            }
         }
         edges.end();
         Ok(())
@@ -1280,13 +1308,11 @@ impl<'a, C: Calls> Once<'a, C> {
         let run = whole.within(input, sender);
         let give = async {
             while let Some(value) = values.recv().await {
-                if give(value).await.is_break() {
-                    return Err(Stop::of(Cause::Host));
-                }
+                // A graph can give any number of values, so none ends it.
+                let _ = give(value).await;
             }
-            Ok(())
         };
-        let (ended, ()) = tokio::try_join!(async { Ok(run.await) }, give)?;
+        let (ended, ()) = tokio::join!(run, give);
         ended.map_err(|(ending, report)| {
             let mut within = self.ledger.within.borrow_mut();
             within.entry(at).or_default().report = Some(report.clone());
