@@ -261,31 +261,61 @@ impl<P: Programs> Usage<P> {
         with(&ob_usage::Binding::new(&cli, binding.value().get("data"))?)
     }
 
-    fn run(&self, request: &BindingRequest, input: Option<&JsonValue>) -> Result<Run, Refusal> {
+    fn run(
+        &self,
+        request: &BindingRequest,
+        input: Option<&JsonValue>,
+    ) -> Result<(Run, Framing, bool), Refusal> {
         let context = request.context.as_ref().map(context);
         self.with_binding(&request.interface, &request.binding, |usage| {
-            usage.run(input, context)
+            Ok((
+                usage.run(input, context)?,
+                usage.framing(),
+                usage.multicall(),
+            ))
         })
+    }
+
+    /// Discovery alone still reports the file. Before planning or running a
+    /// command, check the actual name the program would receive as argv[0].
+    fn place(&self, run: &Run, multicall: bool) -> Result<(PathBuf, PathBuf), NotStarted> {
+        let (file, folder) = self.programs.place(run)?;
+        if multicall {
+            let bin = &run.tool.name;
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            if !ob_usage::dispatcher_name(bin, &name) {
+                return Err(NotStarted::Refused(format!(
+                    "{bin} takes a command from the name it is run under. The program found is called {name}. Give a program called {bin} in context"
+                )));
+            }
+        }
+        Ok((file, folder))
     }
 
     /// Everything that can be told without an input value.
     fn look(&self, request: &BindingRequest) -> Result<(), InvocationProblem> {
         let context = request.context.as_ref().map(context);
-        let look = |usage: &ob_usage::Binding<'_>| usage.surroundings(context);
+        let look =
+            |usage: &ob_usage::Binding<'_>| Ok((usage.surroundings(context)?, usage.multicall()));
         let run = self.with_binding(&request.interface, &request.binding, look);
-        let run = run.map_err(refused)?;
-        let placed = self.programs.place(&run);
+        let (run, multicall) = run.map_err(refused)?;
+        let placed = self.place(&run, multicall);
         placed.map(drop).map_err(|why| not_started(&run, why))
     }
 
     /// What a call would start, as far as that is the same for every input.
     fn outlined(&self, request: &BindingRequest) -> Option<Outlined> {
         let context = request.context.as_ref().map(context);
-        let look =
-            |usage: &ob_usage::Binding<'_>| Ok((usage.surroundings(context)?, usage.outline()));
+        let look = |usage: &ob_usage::Binding<'_>| {
+            Ok((
+                usage.surroundings(context)?,
+                usage.outline(),
+                usage.multicall(),
+            ))
+        };
         let found = self.with_binding(&request.interface, &request.binding, look);
-        let (run, fixed) = found.ok()?;
-        let (file, folder) = self.programs.place(&run).ok()?;
+        let (run, fixed, multicall) = found.ok()?;
+        let (file, folder) = self.place(&run, multicall).ok()?;
         Some(Outlined {
             file,
             folder,
@@ -348,8 +378,8 @@ impl<P: Programs> Usage<P> {
         if input.len() > 1 {
             return Err(refused(ob_usage::second_input()));
         }
-        let run = self.run(request, input.first()).map_err(refused)?;
-        let (file, folder) = (self.programs.place(&run)).map_err(|why| not_started(&run, why))?;
+        let (run, _, multicall) = self.run(request, input.first()).map_err(refused)?;
+        let (file, folder) = (self.place(&run, multicall)).map_err(|why| not_started(&run, why))?;
         Ok(Planned {
             in_memory: self.programs.delivery(&run, &file, &folder),
             file,
@@ -368,11 +398,18 @@ impl<P: Programs> Usage<P> {
         if input.is_some() && io.next().await.is_some() {
             return Err(refused(ob_usage::second_input()).into());
         }
-        let run = self.run(&request, input.as_ref()).map_err(refused)?;
-        let by_line = self.with_binding(&request.interface, &request.binding, |usage| {
-            Ok(usage.framing() == Framing::Jsonl)
-        });
-        if by_line.map_err(refused)? {
+        let (mut run, framing, multicall) = self.run(&request, input.as_ref()).map_err(refused)?;
+        if multicall && run.tool.program.is_none() {
+            // Keep the host's depth refusal ahead of any request for a file.
+            ob_tool::has_room(&run.tool.name).map_err(|why| not_started(&run, why))?;
+            // The result of a preview may have changed. Resolve now and pass
+            // this exact file to either delivery, with no second PATH search.
+            let (file, _) = self
+                .place(&run, true)
+                .map_err(|why| not_started(&run, why))?;
+            run.tool.program = Some(file);
+        }
+        if framing == Framing::Jsonl {
             return self.call_by_line(&request, run, io).await;
         }
         let named = run.clone();
@@ -779,3 +816,6 @@ impl<P: Programs + 'static> SourceChecker for Usage<P> {
         ready(checked.map_err(|error| CheckFailure::Operational(io::Error::other(error))))
     }
 }
+
+#[cfg(test)]
+mod dispatch;
