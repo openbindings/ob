@@ -540,15 +540,73 @@ fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_
 }
 
 #[test]
-fn describe_is_gone_and_the_version_has_one_line() {
+fn describe_writes_the_builtin_interface_or_one_local_files_commands() {
     let s = Install::new();
-    // ob --version takes describe's facts (choice 3); describe goes (choice 62).
-    let gone = s.call(&["describe"], 2);
-    assert!(gone.stdout.is_empty());
+    let own = s.call(&["describe"], 0);
+    assert!(own.stderr.is_empty());
+    let doc: Value = serde_json::from_slice(&own.stdout).unwrap();
+    assert_eq!(doc["openbindings"], "0.2.0");
+    let binding = &doc["bindings"]["describeInterface"];
+    assert_eq!(binding["operation"], "describeInterface");
+    assert_eq!(binding["data"]["command"], "describe");
+    assert_eq!(doc["sources"]["ob"]["kind"], "local.usage-7.7.r1");
+
+    // A command named describe in a file belongs to that file.
+    let file = "source file.json";
+    let source = json!({
+        "openbindings": "0.2.0",
+        "operations": {"describe": {}},
+        "bindings": {"read": {"operation": "describe", "source": "cmd",
+                              "data": {"command": "list"}}},
+        "sources": {"cmd": {"kind": "local.usage-7.7.r1",
+                            "data": {"document": "bin \"ob\"\ncmd \"list\"\n"}}}
+    })
+    .to_string();
+    s.file(file, &source);
+    // Describe only a command available to this invocation of ob.
+    let programs = PathBuf::from(env!("CARGO_BIN_EXE_ob"));
+    let call = |args: &[&str], code: i32| {
+        let out = s
+            .command(args)
+            .env("PATH", programs.parent().unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        warnings::check(&out.stdout, &out.stderr);
+        out
+    };
+    let reserved = call(&["shortcut", "add", "describe", file], 2);
+    assert!(reserved.stdout.is_empty());
+    assert!(text(&reserved.stderr).contains("describe is a command of ob"));
+    call(&["shortcut", "add", "ledger", file], 0);
+    let direct = call(&["describe", file], 0);
+    let via = call(&["describe", "ledger"], 0);
+    assert!(direct.stderr.is_empty() && via.stderr.is_empty());
+    assert_eq!(via.stdout, direct.stdout);
+    let saved: Value = serde_json::from_slice(&via.stdout).unwrap();
+    assert_eq!(saved["operations"], json!({"describe": {}}));
+    let bindings = saved["bindings"].as_object().unwrap();
+    assert_eq!(bindings.len(), 1);
+    let binding = bindings.values().next().unwrap();
+    assert_eq!(binding["operation"], "describe");
+    let words = binding["data"]["command"].as_array().unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[1], "describe");
+    let path = PathBuf::from(words[0].as_str().unwrap());
+    assert!(path.is_absolute());
     assert_eq!(
-        text(&gone.stderr),
-        "error: ob has no describe command\nhint: ob --version prints the version; ob help interfaces lists what ob follows\n"
+        fs::canonicalize(path).unwrap(),
+        fs::canonicalize(s.0.join(file)).unwrap()
     );
+    s.file("saved.json", via.stdout);
+    call(&["validate", "saved.json", "--kinds"], 0);
+    assert_eq!(fs::read_to_string(s.0.join(file)).unwrap(), source);
+    assert_eq!(s.call(&["describe"], 0).stdout, own.stdout);
+}
+
+#[test]
+fn the_version_has_one_line() {
+    let s = Install::new();
     for version in ["--version", "-V"] {
         assert_eq!(
             text(&s.call(&[version], 0).stdout),

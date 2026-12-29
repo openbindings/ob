@@ -183,7 +183,7 @@ fn what_can_be_no_shortcut_is_refused_and_not_saved() {
         ("shortcut", "is a command of ob"),
         ("validate", "is a command of ob"),
         ("register", "ob keeps the word register"),
-        ("describe", "ob keeps the word describe"),
+        ("describe", "describe is a command of ob"),
         ("version", "ob keeps the word version"),
         ("commands", "ob help commands is a help topic"),
         ("a.b", "one word"),
@@ -320,6 +320,53 @@ fn a_shortcut_hides_nothing() {
 }
 
 #[test]
+fn a_new_builtin_and_a_saved_shortcut_cannot_silently_trade_places() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["one"]));
+    work.refuses(
+        &["shortcut", "add", "init", "./a.json"],
+        2,
+        &["init is a command of ob"],
+    );
+    work.ends(&["shortcut", "add", "orders", "./a.json"], 0);
+    let saved = fs::read_to_string(work.saved()).unwrap();
+    // Stand in for a later program that acquired this command.
+    work.file(
+        "config/shortcuts/shortcuts.json",
+        saved.replace("\"orders\"", "\"init\""),
+    );
+    let original = fs::read(work.path("a.json")).unwrap();
+    work.refuses(
+        &["init", "created.json"],
+        2,
+        &[
+            "ob init",
+            "shortcut init",
+            "a.json",
+            "ob shortcut add",
+            "ob shortcut remove init",
+        ],
+    );
+    for words in [&["init"][..], &["init", "--exact", "one"]] {
+        work.refuses(
+            words,
+            2,
+            &["ob init", "shortcut init", "a.json", "ob shortcut add"],
+        );
+    }
+    assert!(!work.path("created.json").exists());
+    assert_eq!(fs::read(work.path("a.json")).unwrap(), original);
+    assert!(work.ends(&["./a.json"], 0).out.contains("\n  one"));
+    work.ends(&["validate", "./a.json"], 0);
+    work.ends(&["shortcut", "add", "orders", "./a.json"], 0);
+    assert!(work.ends(&["orders"], 0).out.contains("\n  one"));
+    work.ends(&["shortcut", "remove", "init"], 0);
+    work.ends(&["init", "created.json"], 0);
+    assert!(work.path("created.json").exists());
+    assert_eq!(fs::read(work.path("a.json")).unwrap(), original);
+}
+
+#[test]
 fn a_store_that_ob_cannot_read_is_named_and_kept() {
     let work = Work::new();
     work.file("a.json", document("A", &["one"]));
@@ -337,6 +384,15 @@ fn a_store_that_ob_cannot_read_is_named_and_kept() {
             &["cannot read your shortcuts", "ERR_SHORTCUT", "move it away"],
         );
     }
+    work.refuses(
+        &["describe"],
+        2,
+        &[
+            "cannot check whether ob describe",
+            "Nothing ran",
+            "restore access",
+        ],
+    );
     // What needs no shortcut goes on.
     work.ends(&["list", "."], 0);
     work.ends(&["validate", "a.json"], 0);

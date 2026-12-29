@@ -88,6 +88,24 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces
     let Some(first) = named.first() else {
         return Words::Ob(args);
     };
+    // Check the caller's own word, before parsing either command's
+    // arguments or rewriting a file invocation into an internal call.
+    let page = help || matches!(named, [_, flag] if flag == "--help" || flag == "-h");
+    if !page
+        && known(first)
+        && let Some(usage) = shortcuts::conflict(first)
+    {
+        return Words::Refused {
+            usage,
+            invoke: if options.is_empty() {
+                given
+            } else {
+                let mut invoke = vec!["invoke".to_owned()];
+                invoke.extend_from_slice(options);
+                invoke
+            },
+        };
+    }
     let file = paths::is_file(first);
     if !file && (paths::fixed(first) || !names::shaped(first)) {
         return Words::Ob(args);
@@ -109,6 +127,31 @@ fn among(root: &Command, args: Vec<OsString>, interfaces: fn(Look) -> Interfaces
     // Dispatch needs the complete set, including a second, conflicting path.
     // Release the shared lock before asking for input or starting any call.
     let (all, unread) = interfaces(Look::Sure);
+    if first == "describe" {
+        if let Some(facts) = all
+            .iter()
+            .find(|facts| facts.exposures.iter().any(overlaps_describe))
+        {
+            let name = text::visible(&facts.registration.name);
+            let message = format!("ob describe is also a command of interface:{name}. Nothing ran");
+            let hint = format!("ob runtime show {name} lists the existing commands");
+            return Words::Refused {
+                usage: refused(message, hint),
+                invoke,
+            };
+        }
+        if let Some(unread) = unread {
+            let message = format!(
+                "ob cannot check whether describe already names a command: {}",
+                unread.why
+            );
+            return Words::Refused {
+                usage: refused(message, RECORDS.into()),
+                invoke,
+            };
+        }
+        return Words::Ob(args);
+    }
     let asked = match find(&all, named) {
         Found::Nothing => {
             // No command of ob is ever a shortcut's.
@@ -601,7 +644,18 @@ fn read_interfaces(store: &Store) -> Interfaces {
 
 type Accepted<'a> = (&'a Facts, &'a Exposed<Path>);
 fn every(all: &[Facts]) -> impl Iterator<Item = Accepted<'_>> {
-    (all.iter()).flat_map(|facts| facts.exposures.iter().map(move |exposed| (facts, exposed)))
+    (all.iter())
+        .flat_map(|facts| facts.exposures.iter().map(move |exposed| (facts, exposed)))
+        .filter(|(_, exposed)| !overlaps_describe(exposed))
+}
+/// A saved caller of this path and a caller of the built-in command
+/// could give ob exactly the same words. Neither may run as the other.
+fn overlaps_describe(exposed: &Exposed<Path>) -> bool {
+    exposed
+        .address
+        .words()
+        .first()
+        .is_some_and(|word| word == "describe")
 }
 enum Found<'a> {
     Nothing,
@@ -816,6 +870,9 @@ pub(super) fn described(
     exposures: &[Exposed<Path>],
     bytes: &[u8],
 ) -> Result<(ConformantDocument, Vec<String>), String> {
+    if exposures.iter().any(overlaps_describe) {
+        return Err("a command conflicts with ob describe".into());
+    }
     let document = conformant(bytes).ok_or("its document cannot be read")?;
     let supported = supported(registration);
     let limits = document_limits::preparation();
@@ -828,6 +885,32 @@ pub(super) fn described(
         operation: exposed.operation.as_deref(),
     });
     let told = commands.describe("ob", &mounts.collect::<Vec<_>>())?;
+    checked_description(told)
+}
+
+pub(in crate::install) fn described_file(
+    path: &str,
+) -> Result<(ConformantDocument, Vec<String>), String> {
+    let mut taken = Taken::of_file(path);
+    let document = taken
+        .conformant()
+        .ok_or("cannot read a conformant interface from the file")?;
+    let support = Supported::new(path.to_owned(), None);
+    let commands = Exposure::new(&document, document_limits::preparation(), |operation| {
+        support.operation(operation)
+    })
+    .bare_is_no_input();
+    let words = [path.to_owned()];
+    let mount = ob_expose::Mount {
+        words: &words,
+        operation: None,
+    };
+    checked_description(commands.describe("ob", &[mount])?)
+}
+
+fn checked_description(
+    told: ob_expose::Description,
+) -> Result<(ConformantDocument, Vec<String>), String> {
     for source in told.document.sources().into_iter().flatten() {
         let data = source.data();
         let data = data.as_ref().map(JsonValue::view);
@@ -1069,6 +1152,36 @@ mod tests {
     fn read(root: &Command, words: &[&str]) -> Words {
         let args = std::iter::once("ob").chain(words.iter().copied());
         among(root, args.map(OsString::from).collect(), interfaces)
+    }
+
+    #[test]
+    fn describe_does_not_choose_between_two_commands_with_the_same_words() {
+        fn conflict(_: Look) -> Interfaces {
+            let (mut all, _) = interfaces(Look::Sure);
+            all[0].exposures = serde_json::from_value(serde_json::json!([
+                {"address":["describe"]}, {"address":["kept"]}
+            ]))
+            .unwrap();
+            (all, None)
+        }
+        let root = commands::root();
+        for args in [
+            vec!["ob", "describe"],
+            vec!["ob", "describe", "orders.json"],
+        ] {
+            let args = args.into_iter().map(OsString::from).collect();
+            assert!(matches!(
+                among(&root, args, conflict),
+                Words::Refused { .. }
+            ));
+        }
+        let (all, _) = conflict(Look::Sure);
+        assert!(matches!(find(&all, &["kept".to_owned()]), Found::One(..)));
+        assert!(matches!(read(&root, &["describe"]), Words::Ob(..)));
+        let err = described(&all[0].registration, &all[0].exposures, b"{}")
+            .err()
+            .unwrap();
+        assert!(err.contains("conflicts with ob describe"));
     }
 
     /// A saved key can be an alias in a later document of the interface. The

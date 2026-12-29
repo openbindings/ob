@@ -198,6 +198,7 @@ fn compiled(
 ) -> Option<Result<Answer>> {
     use CommandId::*;
     Some(match id {
+        Describe => describe_commands(args),
         List => list::list(args, json),
         ShortcutAdd => shortcuts::add(args, warnings),
         ShortcutRemove => shortcuts::remove(args),
@@ -213,6 +214,32 @@ fn compiled(
         _ => return None,
     })
 }
+fn describe_commands(args: &ArgMatches) -> Result<Answer> {
+    let Some(given) = args.get_one::<String>("obi") else {
+        let bytes = crate::commands::own_description::document()
+            .map_err(|_| uncoded("cannot describe the built-in commands"))?;
+        return String::from_utf8(bytes)
+            .map(Answer::text)
+            .map_err(|_| uncoded("cannot print the built-in command interface"));
+    };
+    let file = shortcuts::target(given)?;
+    if crate::obi::is_url(&file) {
+        return Err(uncoded(
+            "ob describe needs a local file. A call from a file can run programs without asking. See ob help programs.",
+        ));
+    }
+    let (document, left_out) = interfaces::run::described_file(&file)
+        .map_err(|why| uncoded(crate::text::visible(&why).into_owned()))?;
+    if document.operations().is_empty() {
+        return Err(uncoded("no commands can be described"));
+    }
+    let text = crate::json::member_text(&Json::Laid(document.value().to_owned()), 0);
+    let warnings = left_out
+        .into_iter()
+        .map(|entry| Warning::new(format!("left out {}", crate::text::visible(&entry))));
+    Ok(Answer::text(text + "\n").warnings(warnings.collect()))
+}
+
 fn print(
     result: Result<Answer>,
     out: &mut impl Write,

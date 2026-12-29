@@ -14,7 +14,18 @@ mod job_contract;
 #[allow(dead_code, reason = "tests/usage_kind.rs needs more of it")]
 mod programs;
 
-const FILE: &str = include_str!("../docs/examples/ob.usage.kdl");
+#[path = "../src/commands/own_bindings.rs"]
+mod own_bindings;
+#[path = "support/partial_bindings.rs"]
+mod partial;
+use own_bindings::{FILE, FILE_BINDINGS};
+
+fn bindings() -> impl Iterator<Item = (&'static str, &'static str)> {
+    FILE_BINDINGS
+        .into_iter()
+        .map(|(name, data)| (name, partial::binding(name).unwrap_or(data)))
+        .chain(REGISTRATION_BINDINGS)
+}
 
 /// The one command that no binding here has, and why.
 const LEFT_OUT: [(&str, &str); 1] = [(
@@ -22,104 +33,8 @@ const LEFT_OUT: [(&str, &str); 1] = [(
     "its value is a secret, which would become the input of an operation",
 )];
 
-/// An operation for each other command: its name, and the data of its binding.
-const BINDINGS: [(&str, &str); 30] = [
-    (
-        "createDocument",
-        r#"{"command": "init", "stdoutFraming": "json",
-        "input": {"args": {"obi": {"const": "-"}}, "flags": {"name": "name"}}}"#,
-    ),
-    (
-        "getDocument",
-        r#"{"command": "get", "format": "json",
-        "input": {"args": {"address": "address", "file": "file"}}}"#,
-    ),
-    (
-        "showDocument",
-        r#"{"command": "show", "format": "json",
-        "input": {"args": {"obi": {"const": "-"}, "part": "part"}, "stdin": "document"}}"#,
-    ),
-    (
-        "checkDocument",
-        r#"{"command": "validate", "format": "json", "failure": [1],
-        "input": {"args": {"obi": {"const": "-"}}, "stdin": "document"}}"#,
-    ),
-    (
-        "compareDocuments",
-        r#"{"command": "compat", "format": "json", "failure": [1],
-        "input": {"args": {"obi": {"const": "-"}, "shared-contract": "contract"}, "stdin": "document"}}"#,
-    ),
-    (
-        "copyOperations",
-        r#"{"command": "merge", "format": "json",
-        "input": {"args": {"obi": "file", "from": "from"}, "flags": {"operation": "operations"}}}"#,
-    ),
-    (
-        "embedSchemas",
-        r#"{"command": "bundle", "format": "json",
-        "input": {"args": {"obi": "file", "uri": "schemas"}}}"#,
-    ),
-    (
-        "formatDocument",
-        r#"{"command": "fmt",
-        "input": {"args": {"obi": {"const": "-"}}, "stdin": "document"}}"#,
-    ),
-    (
-        "addSource",
-        r#"{"command": "source add", "format": "json",
-        "input": {"args": {"obi": "file", "key": "key"}, "flags": {"from": "from", "native-file": "native"}}}"#,
-    ),
-    (
-        "pullSource",
-        r#"{"command": "source pull", "format": "json",
-        "input": {"args": {"obi": "file", "key": "key"}, "flags": {"apply": "apply"}}}"#,
-    ),
-    (
-        "callOperation",
-        r#"{"command": "invoke",
-        "input": "{'args': {'obi': file, 'operation': operation}, 'flags': {'input': $string(input), 'no-input': true}}"}"#,
-    ),
-    (
-        "listKinds",
-        r#"{"command": "kind", "format": "json", "input": {"args": {"kind": "kind"}}}"#,
-    ),
-    (
-        "listContexts",
-        r#"{"command": "context list", "format": "json", "input": {"args": {"obi": "file"}}}"#,
-    ),
-    (
-        "removeContext",
-        r#"{"command": "context remove", "input": {"args": {"obi": "file", "source": "source"}}}"#,
-    ),
-    (
-        "listFolder",
-        r#"{"command": "list", "format": "json", "input": {"args": {"folder": "folder"}}}"#,
-    ),
-    (
-        "addShortcut",
-        r#"{"command": "shortcut add", "input": {"args": {"word": "word", "obi": "file"}}}"#,
-    ),
-    (
-        "removeShortcut",
-        r#"{"command": "shortcut remove", "input": {"args": {"word": "word"}}}"#,
-    ),
-    (
-        "addDelegate",
-        r#"{"command": "delegate add", "format": "json",
-        "input": {"args": {"delegate-obi": {"const": "-"}}, "flags": {"job": "jobs"}, "stdin": "document"}}"#,
-    ),
-    (
-        "listDelegates",
-        r#"{"command": "delegate list", "format": "json"}"#,
-    ),
-    (
-        "removeDelegate",
-        r#"{"command": "delegate remove", "input": {"args": {"id": "id"}}}"#,
-    ),
-    (
-        "printCompletion",
-        r#"{"command": "completion", "input": {"args": {"shell": "shell"}}}"#,
-    ),
+/// Keep exercising the current registration commands in this test.
+const REGISTRATION_BINDINGS: [(&str, &str); 9] = [
     (
         "registerInterface",
         r#"{"command": "runtime register", "format": "json",
@@ -189,7 +104,7 @@ impl Desk {
             "openbindings": "0.2.0", "operations": {}, "bindings": {},
             "sources": {"ob": {"kind": "local.usage-7.7.r1", "data": {"document": FILE}}}
         });
-        for (name, data) in BINDINGS {
+        for (name, data) in bindings() {
             let data: Value = serde_json::from_str(data).unwrap();
             document["operations"][name] = json!({});
             document["bindings"][name] = json!({"operation": name, "source": "ob", "data": data});
@@ -204,12 +119,15 @@ impl Desk {
         serde_json::from_slice(&fs::read(self.folder.path().join(name)).unwrap()).unwrap()
     }
     fn ob(&self, args: &[&str]) -> Output {
+        self.ob_in(self.folder.path(), args)
+    }
+    fn ob_in(&self, dir: &Path, args: &[&str]) -> Output {
         let mut ob = Command::new(env!("CARGO_BIN_EXE_ob"));
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
             ob.env_remove(key).env_remove(key.to_lowercase());
         }
         ob.args(args)
-            .current_dir(self.folder.path())
+            .current_dir(dir)
             .env("OB_CONFIG_DIR", self.folder.path().join("config"))
             .env("PATH", &self.programs)
             .stdin(Stdio::null())
@@ -270,7 +188,7 @@ fn every_command_has_a_binding_or_a_reason() {
         .filter(|path| !path.is_empty() && !group(path))
         .cloned()
         .collect();
-    let bound = BINDINGS.iter().map(|(_, data)| {
+    let bound = bindings().map(|(_, data)| {
         let data: Value = serde_json::from_str(data).unwrap();
         data["command"].as_str().unwrap().to_owned()
     });
@@ -286,7 +204,7 @@ fn every_command_has_a_binding_or_a_reason() {
 fn ob_is_called_through_its_own_usage_file() {
     for own in [true, false] {
         let desk = Desk::new(own);
-        for (operation, data) in BINDINGS {
+        for (operation, data) in bindings() {
             let any = json!({
                 "file": "interface:documents", "key": "k", "from": "f", "operation": "validate", "input": {},
                 "document": "{}", "contract": "c", "source": "s", "name": "n", "id": "i", "jobs": ["pull"],
@@ -303,6 +221,10 @@ fn ob_is_called_through_its_own_usage_file() {
             let inside = own && INSIDE.contains(&operation);
             let how = if inside { "memory" } else { "process" };
             assert_eq!(run["delivery"], how, "{operation}: {run}");
+        }
+        let described = desk.call("describeInterface", json!({}));
+        for (name, _) in FILE_BINDINGS {
+            assert_eq!(described["bindings"][name]["operation"], name);
         }
         documents(&desk);
         sources(&desk);
@@ -533,4 +455,332 @@ fn shortcuts(desk: &Desk) {
     assert!(folder.get("shortcuts").is_none(), "{folder}");
     desk.call("removeShortcut", json!({"word": "jobs"}));
     assert_eq!(words(), []);
+}
+
+/// A description names a location. Only a caller using the shortcut itself
+/// follows a later change to that shortcut.
+#[test]
+fn a_saved_command_keeps_the_file_and_reads_it_again() {
+    let supplier = |name: &str| {
+        json!({
+            "openbindings": "0.2.0",
+            "operations": {"buildInvoice": {}},
+            "sources": {"cmd": {"kind": "local.usage-7.7.r1", "data": {"document": FILE}}},
+            "bindings": {"write": {"operation": "buildInvoice", "source": "cmd", "data": {
+                "command": "init", "stdoutFraming": "json",
+                "input": {"args": {"obi": {"const": "-"}}, "flags": {"name": {"const": name}}}
+            }}}
+        })
+    };
+    let desk = Desk::new(true);
+    let home = desk.folder.path();
+    let other = home.join("other");
+    fs::create_dir(&other).unwrap();
+    let file = "source file.json";
+    desk.write(file, &supplier("Alpha"));
+    desk.write("other.json", &supplier("Beta"));
+    desk.write("other/source file.json", &supplier("Shadow"));
+    let ok = |dir: &Path, args: &[&str]| {
+        let run = desk.ob_in(dir, args);
+        assert!(run.status.success(), "{args:?}: {run:?}");
+        run.stdout
+    };
+    let shortcut = ["shortcut", "add", "orders", "other.json"];
+    let remove = ["shortcut", "remove", "orders"];
+    ok(home, &["shortcut", "add", "orders", file]);
+    let from_word = ok(home, &["describe", "orders"]);
+    let doc: Value = serde_json::from_slice(&from_word).unwrap();
+    let bindings = doc["bindings"].as_object().unwrap();
+    assert_eq!(bindings.len(), 1);
+    let binding = bindings.values().next().unwrap();
+    assert_eq!(binding["operation"], "buildInvoice");
+    let words = binding["data"]["command"].as_array().unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[1], "buildInvoice");
+    let absolute = words[0].as_str().unwrap();
+    assert!(Path::new(absolute).is_absolute());
+    assert_eq!(
+        fs::canonicalize(absolute).unwrap(),
+        fs::canonicalize(home.join(file)).unwrap()
+    );
+    for target in [absolute, file] {
+        assert_eq!(ok(home, &["describe", target]), from_word);
+    }
+    let saved = other.join("saved.json");
+    fs::write(&saved, &from_word).unwrap();
+    let call = |args: &[&str], name: &str| {
+        let got: Value = serde_json::from_slice(&ok(&other, args)).unwrap();
+        assert_eq!(
+            got,
+            json!({"openbindings": "0.2.0", "name": name, "operations": {}})
+        );
+    };
+    let direct = ["orders", "--exact", "buildInvoice"];
+    let via = ["invoke", "saved.json", "buildInvoice", "--no-input"];
+    ok(home, &remove);
+    ok(home, &shortcut);
+    call(&direct, "Beta");
+    call(&via, "Alpha");
+    ok(home, &remove);
+    desk.write(file, &supplier("Revised"));
+    call(&via, "Revised");
+    fs::rename(home.join(file), home.join("aside.json")).unwrap();
+    let missing = || {
+        let out = desk.ob_in(&other, &via);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains(file) && err.contains("ERR_DOCUMENT_UNREADABLE"),
+            "{err}"
+        );
+    };
+    missing();
+    // Even a live shortcut and a same-named file in the caller's folder
+    // cannot take over the missing location.
+    ok(home, &shortcut);
+    missing();
+    call(&direct, "Beta");
+    assert_eq!(fs::read(saved).unwrap(), from_word);
+}
+
+/// The written interface describes its own inputs. Exercise all of them
+/// separately from the partial projections above, on both delivery paths.
+#[test]
+fn written_commands_take_their_described_inputs() {
+    for own in [true, false] {
+        let desk = Desk::new(own);
+        let output = desk.ob(&["describe"]);
+        assert!(output.status.success());
+        let writer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        desk.write("ob.obi", &writer);
+        let cases = [
+            ("createDocument", json!({})),
+            (
+                "getDocument",
+                json!({"address":"http://127.0.0.1:9/ob.obi","file":"ob.obi"}),
+            ),
+            ("showDocument", json!({"document":"{}"})),
+            ("checkDocument", json!({"document":"{}"})),
+            (
+                "compareDocuments",
+                json!({"contract":"ob.obi","document":"{}"}),
+            ),
+            ("copyOperations", json!({"file":"target","from":"donor"})),
+            ("embedSchemas", json!({"file":"target"})),
+            ("formatDocument", json!({"document":"{}"})),
+            (
+                "addSource",
+                json!({"file":"target","key":"a","from":"other"}),
+            ),
+            ("pullSource", json!({"file":"target"})),
+            (
+                "callOperation",
+                json!({"file":"interface:documents","operation":"validate","input":{"document":"{}"}}),
+            ),
+            ("listKinds", Value::Null),
+            ("listContexts", json!({"file":"ob.obi"})),
+            ("removeContext", json!({"file":"target","source":"a"})),
+            ("listFolder", Value::Null),
+            ("addShortcut", json!({"word":"atlas","file":"ob.obi"})),
+            ("removeShortcut", json!({"word":"atlas"})),
+            ("addDelegate", json!({"document":"{}","jobs":["pull"]})),
+            ("listDelegates", Value::Null),
+            ("removeDelegate", json!({"id":"missing"})),
+            ("describeInterface", Value::Null),
+            ("printCompletion", json!({"shell":"zsh"})),
+        ];
+        let keys: BTreeSet<_> = cases.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            keys,
+            FILE_BINDINGS.into_iter().map(|(name, _)| name).collect()
+        );
+        for (op, input) in cases {
+            let (status, out, err) = desk.called(op, &input, &["--preflight"]);
+            assert_eq!(status, Some(0), "{op}: {err}");
+            let value: Value = serde_json::from_str(&out).unwrap();
+            let delivery = if own && INSIDE.contains(&op) {
+                "memory"
+            } else {
+                "process"
+            };
+            assert_eq!(value["run"]["delivery"], delivery, "{op}: {value}");
+        }
+        assert_eq!(desk.read("ob.obi"), writer);
+    }
+}
+
+#[test]
+fn written_commands_refuse_unknown_fields_before_acting() {
+    let desk = Desk::new(true);
+    let output = desk.ob(&["describe"]);
+    assert!(output.status.success());
+    let writer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    desk.write("ob.obi", &writer);
+    let initial = json!({"openbindings":"0.2.0","operations":{}});
+    desk.write("target", &initial);
+    desk.write("donor", &tasks());
+    for (op, input, unknown, hint) in [
+        (
+            "copyOperations",
+            json!({"file":"target","from":"donor"}),
+            "operation",
+            "file, from, operations",
+        ),
+        (
+            "embedSchemas",
+            json!({"file":"target"}),
+            "schema",
+            "file, schemas",
+        ),
+        ("pullSource", json!({"file":"target"}), "apply", "file, key"),
+        (
+            "removeContext",
+            json!({"file":"target","source":"a"}),
+            "operation",
+            "file, source",
+        ),
+        (
+            "getDocument",
+            json!({"address":"http://127.0.0.1:9/ob.obi","file":"ob.obi"}),
+            "fil",
+            "address, file",
+        ),
+        (
+            "callOperation",
+            json!({"file":"ob.obi","operation":"createDocument"}),
+            "preflight",
+            "file, input, operation",
+        ),
+        (
+            "addSource",
+            json!({"file":"target","from":"api.json","key":"api"}),
+            "native",
+            "file, from, key",
+        ),
+        (
+            "addShortcut",
+            json!({"file":"target","word":"journal"}),
+            "dryRun",
+            "file, word",
+        ),
+        (
+            "removeShortcut",
+            json!({"word":"journal"}),
+            "dryRun",
+            "word",
+        ),
+        (
+            "addDelegate",
+            json!({"document":"{}","jobs":["pull"]}),
+            "dryRun",
+            "document, jobs",
+        ),
+        ("removeDelegate", json!({"id":"test"}), "dryRun", "id"),
+    ] {
+        let mut extra = input.clone();
+        extra[unknown] = json!("caller value");
+        let mut metadata = input.clone();
+        metadata["unrelated"] = json!("caller value");
+        // Null passed to Desk means no --input at all.
+        let unusual = ["", " ", "file,operation", "x.y", "é"].map(|key| {
+            let mut obj = input.clone();
+            obj[key] = Value::Null;
+            obj
+        });
+        for bad in [Value::Null, extra, metadata].into_iter().chain(unusual) {
+            for flags in [&["--preflight", "-Fjson"][..], &["-Fjson"][..]] {
+                let (status, out, err) = desk.called(op, &bad, flags);
+                assert_eq!(status, Some(3), "{op}: {out} {err}");
+                assert!(out.is_empty());
+                let error: Value = serde_json::from_str(err.lines().last().unwrap()).unwrap();
+                assert_eq!(error["code"], "ERR_REFUSED", "{op}: {err}");
+                assert_eq!(error["mayHaveTakenEffect"], false);
+                assert!(err.contains(&format!("Use only {hint}.")), "{op}: {err}");
+                assert!(!err.contains("caller value"));
+                assert_eq!(desk.read("target"), initial);
+            }
+        }
+    }
+    let selected = json!({"file":"target","from":"donor","operations":"addTask"});
+    desk.call("copyOperations", selected);
+    assert_eq!(
+        desk.read("target")["operations"],
+        json!({"addTask":{"input":{"type":"object"}}})
+    );
+    assert_eq!(desk.read("ob.obi"), writer);
+}
+
+#[test]
+fn written_commands_distinguish_preflight_from_an_unrecognized_option() {
+    for own in [true, false] {
+        let desk = Desk::new(own);
+        let output = desk.ob(&["describe"]);
+        assert!(output.status.success());
+        let writer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        desk.write("ob.obi", &writer);
+
+        // Exercise a real preflight and an invented safety option separately.
+        let check = |op: &str, input: &Value| {
+            let (code, out, err) = desk.called(op, input, &["--preflight"]);
+            assert_eq!(code, Some(0), "{op}: {out} {err}");
+            let mut extra = input.clone();
+            extra["dryRun"] = json!(true);
+            let why = desk.fails(op, extra, 3);
+            assert!(why.contains("Use only "), "{op}: {why}");
+        };
+        let silent = |op: &str, input: &Value| {
+            let (code, out, err) = desk.called(op, input, &[]);
+            assert_eq!(code, Some(0), "{op}: {out} {err}");
+            assert!(out.is_empty(), "{op}: {out}");
+        };
+
+        let shortcuts = || desk.call("listFolder", json!({}))["shortcuts"].clone();
+        let add = json!({"word":"journal","file":"ob.obi"});
+        check("addShortcut", &add);
+        assert_eq!(shortcuts(), json!([]));
+        silent("addShortcut", &add);
+        let saved = shortcuts();
+        assert_eq!(saved[0]["word"], "journal");
+        let remove = json!({"word":"journal"});
+        check("removeShortcut", &remove);
+        assert_eq!(shortcuts(), saved);
+        silent("removeShortcut", &remove);
+        assert_eq!(shortcuts(), json!([]));
+
+        let delegates = || desk.call("listDelegates", Value::Null);
+        let before = delegates();
+        for jobs in [json!("pull"), json!(["pull"])] {
+            let register = json!({"document":job_contract::callable_pull(),"jobs":jobs});
+            check("addDelegate", &register);
+            assert_eq!(delegates(), before);
+            let reply = desk.call("addDelegate", register);
+            let id = reply["delegate"]["id"].as_str().unwrap();
+            let remove = json!({"id":id});
+            check("removeDelegate", &remove);
+            assert!(delegates().to_string().contains(id));
+            silent("removeDelegate", &remove);
+            assert_eq!(delegates(), before);
+        }
+
+        desk.write("notes.obi", &tasks());
+        desk.write(
+            "api.json",
+            &json!({
+                "openapi":"3.1.0", "info":{"title":"Notes","version":"1"},
+                "servers":[{"url":"http://127.0.0.1:9"}],
+                "paths":{"/notes":{"get":{"operationId":"listNotes","responses":{
+                    "200":{"description":"Done","content":{"application/json":{"schema":{}}}}
+                }}}}
+            }),
+        );
+        let path = desk.folder.path().join("notes.obi");
+        let before = fs::read(&path).unwrap();
+        let add = json!({"file":"notes.obi","key":"api","from":"api.json"});
+        check("addSource", &add);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        desk.call("addSource", add);
+        assert!(desk.read("notes.obi")["sources"]["api"].is_object());
+        assert_eq!(desk.read("ob.obi"), writer);
+    }
 }

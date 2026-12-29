@@ -728,7 +728,13 @@ cmd runtime display_order=15 args_override_self=#false help="Register interfaces
         complete format type=none
     }
 }
-cmd completion display_order=16 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
+cmd describe display_order=16 args_override_self=#false help="Print an interface for the commands of ob or of a local file" unknown_flags=error {
+    arg "[obi]" help="A local interface file or a shortcut to a file" required=#false
+    exit_code 0 "Wrote the command interface"
+    exit_code 2 "Bad arguments, a command conflict or a file ob cannot read or describe"
+    complete obi type=path
+}
+cmd completion display_order=17 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
     arg <shell> help="bash, zsh, fish, or powershell" {
         choices bash zsh fish powershell
     }

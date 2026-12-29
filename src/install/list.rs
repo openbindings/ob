@@ -376,7 +376,7 @@ fn hidden(word: &str) -> Option<Warning> {
         None => {
             commands::root().find_subcommand(word)?;
             let free = format!(
-                "ob shortcut remove {word}, then ob shortcut add with another word, gives it one that works"
+                "use ob shortcut add with a free word and the original location, verify it, then run ob shortcut remove {word}"
             );
             (format!("{word} is a command of ob"), free)
         }

@@ -48,6 +48,14 @@ folder goes before the shortcut, and a word with a dot or a slash is always a
 file. Commands that change a document change the file the word stands for,
 and name it.
 
+Saving a command interface
+ob describe prints an interface for the built-in commands. To describe the
+commands of a local file, give its path or a shortcut to it. A file here
+takes precedence over a shortcut of the same name, as with ob invoke.
+The saved interface includes the full path and reads it again at each call.
+
+  ob describe ./tasks.obi.json > task-commands.obi.json
+
 Names
 An operation has the name that commands usually have, so listTasks is also
 list-tasks. Its key and its aliases work as they are written. If two operations

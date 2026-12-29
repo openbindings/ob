@@ -30,6 +30,7 @@ Documents:
   merge         Bring operations in from another document
   bundle        Embed the external schemas the document references
   fmt           Format documents
+  describe      Print an interface for the commands of ob or of a local file
 
 Sources:
   source        Add sources and pull what they offer

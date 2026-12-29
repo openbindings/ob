@@ -1,6 +1,7 @@
 // One dispatch identity per domain command; no implementation is attached yet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandId {
+    Describe,
     Init,
     Get,
     Show,
@@ -35,7 +36,8 @@ pub(crate) enum CommandId {
     RuntimeValidateDocument,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 32] = [
+const COMMANDS: [(&str, CommandId); 33] = [
+    ("ob describe", CommandId::Describe),
     ("ob init", CommandId::Init),
     ("ob get", CommandId::Get),
     ("ob show", CommandId::Show),

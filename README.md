@@ -116,26 +116,25 @@ The word also works wherever a command reads an interface, as in `ob validate
 tasks`, if no file here has that name. `ob` saves the word and the full path, and
 nothing of the document. A shortcut never hides a command of `ob`.
 
-## Give a document its own commands
+## Save commands for a program
 
-`ob` can keep an OBI under a name, as a registered interface, and give it
-commands. This is a preview.
+With the shortcut above, choose a new output file and run these commands
+from the same folder.
 
 ```sh
-ob runtime register tasks tasks.obi.json   # interface:tasks now stands for a copy of it
-ob runtime expose tasks --at tasks         # every operation, below ob tasks
-ob tasks create-task --payload.title "Fix the gate"
-ob tasks --exact createTask --input -      # for scripts: the exact key, never a look-alike
-ob runtime expose tasks getTask --at task  # one operation, at a path of its own
-ob runtime unexpose tasks --at task        # takes that path away again
-ob runtime update tasks                    # what a new version changes; asks before it replaces
-ob runtime remove tasks                    # the interface, its commands and stored keys
-ob runtime restore documents               # an interface that comes with ob
+ob describe tasks > saved-commands.obi.json
+ob invoke saved-commands.obi.json listTasks
 ```
 
-A registration needs no command: `ob invoke interface:tasks listTasks` works
-without one. [Getting started](docs/getting-started.md#give-a-document-its-own-commands)
-goes through these steps with the practice API.
+The saved commands use the absolute path to the original file. Edits to that
+file count on the next call. A direct `ob tasks list-tasks` follows the
+current shortcut. Moving the shortcut leaves the saved commands pointing
+at the original file. If that file disappears, the saved call fails.
+
+A breaking upgrade can add a built-in command with the same name as a saved
+shortcut. In that case `ob` stops before either runs. Use the full path or
+address directly. Add a shortcut under a free word, verify it, then remove
+the conflicting shortcut. See the [practice example](docs/getting-started.md#give-it-a-shortcut).
 
 ## Command families
 
@@ -143,7 +142,7 @@ goes through these steps with the practice API.
 | --- | --- |
 | Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
-| Using a service | `invoke`, `context` (`set`, `list`, `remove`), `list`, `shortcut` (`add`, `remove`) |
+| Using a service | `invoke`, `describe`, `context` (`set`, `list`, `remove`), `list`, `shortcut` (`add`, `remove`) |
 | This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `describe`, `remove`, `expose`, `unexpose`, `update`, `restore`; a preview) |
 | Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help commands`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
 

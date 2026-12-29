@@ -359,7 +359,7 @@ would send in an address, or to another server. It says so.
 | `ob fetch <url>` | `ob get <url> x.json` |
 | `ob context set <url> --bearer-token -` | `ob context set x.json api @context.json` |
 | `ob context get <url>` | `ob context list x.json api` |
-| A script or shell alias around `ob operation exec x.json op` | New in 0.2, as a preview: `ob runtime register x x.json --at x` gives the document its own commands, such as `ob x op`. See [Give a document its own commands](getting-started.md#give-a-document-its-own-commands). |
+| A script or shell alias around `ob operation exec x.json op` | Use `ob invoke ./x.json op` or `ob ./x.json --exact op`. Use an absolute path if the working directory can change. See [Save the commands for another caller](getting-started.md#save-the-commands-for-another-caller). |
 | `ob format` | `ob kind` |
 | `-o file` on any command | `> file` |
 | `-F yaml` | `-F json`, on commands that have a report |
