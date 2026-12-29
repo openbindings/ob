@@ -2482,3 +2482,156 @@ async fn an_enclosing_call_must_return_both_guaranteed_paths() {
     assert_eq!(plain(&report), r#"{"cause":"several","node":"gate"}"#);
     assert!(lab.said().is_empty());
 }
+
+/// The caller's first output waits while the second fills the return
+/// channel. This must neither hide an unread input nor hold up a valid
+/// delivery on the other edge.
+#[tokio::test(start_paused = true)]
+async fn an_unread_value_stops_the_release_of_a_held_answer() {
+    let edges = [
+        ("$input", "p"),
+        ("$input", "$output"),
+        ("p", "$output"),
+        ("p", "pay"),
+    ];
+    for unread in [false, true] {
+        let p = Does {
+            takes: Takes::Several,
+            closes: unread,
+            before: 5,
+            ..does(&["7"])
+        };
+        let lab = Lab::of(&[("p", p), ("pay", stream())]);
+        let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+        let large = json(&format!(r#""{}""#, "x".repeat(1 << 20)));
+        let mut values = [json("1"), large].into_iter();
+        let queued = Cell::new(false);
+        let input = async || {
+            let next = values.next();
+            queued.set(next.is_none());
+            Ok(next)
+        };
+        let mut seen = 0;
+        let output = async |value: JsonValue| {
+            if seen == 0 {
+                assert_eq!(value.text(), "1");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                assert!(queued.get());
+                assert_eq!(lab.tells.borrow().contains_key("pay"), !unread);
+            }
+            seen += 1;
+            Continue(())
+        };
+        let ledger = Ledger::default();
+        let result = run(&nest, &lab, pace(5), &ledger, input, output).await;
+        assert!(seen >= 1);
+        if unread {
+            let (ending, report) = result.unwrap_err();
+            assert_eq!(
+                (ending, report.stop.cause),
+                (Ending::Failed, Cause::NotTaken)
+            );
+            assert_eq!(report.node.as_deref(), Some("p"));
+            assert_eq!(lab.said(), ["p gets 1"]);
+            assert_eq!(report.calls.len(), 1);
+            assert_eq!(report.calls[0].1.completed, 1);
+        } else {
+            result.unwrap();
+            assert_eq!(seen, 3);
+            assert!(lab.tells.borrow().contains_key("pay"));
+        }
+    }
+}
+
+/// The producer ended with no input waiting. B can finish even while
+/// A is blocked. A later input must stop the run without waiting for A.
+#[tokio::test(start_paused = true)]
+async fn a_late_value_stops_a_blocked_delivery_after_a_receipt() {
+    #[derive(Default)]
+    struct Host {
+        delivered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        receipts: Cell<usize>,
+    }
+    impl Calls for Host {
+        async fn call(
+            &self,
+            node: &Node,
+            _: &str,
+            input: &mut Input,
+            mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
+        ) -> Result<(), Stop> {
+            assert_eq!(input.next().await.unwrap().text(), "1");
+            if node.name == "p" {
+                let large = json(&format!(r#""{}""#, "x".repeat(1 << 20)));
+                for v in [json("1"), large, json("3")] {
+                    assert!(give(v).await.is_continue());
+                }
+                return Ok(());
+            }
+            if node.name == "a" {
+                self.release.notified().await;
+            }
+            assert!(input.next().await.unwrap().text().len() >= (1 << 20));
+            assert_eq!(input.next().await.unwrap().text(), "3");
+            assert!(input.next().await.is_none());
+            self.receipts.set(self.receipts.get() + 1);
+            if node.name == "b" {
+                self.delivered.notify_one();
+            }
+            Ok(())
+        }
+    }
+    let producer = Does {
+        takes: Takes::Several,
+        gives: Gives::NotSaid,
+        ..does(&[])
+    };
+    let lab = Lab::of(&[("p", producer), ("a", stream()), ("b", stream())]);
+    let edges = [("$input", "p"), ("p", "a"), ("p", "b")];
+    let nest = lab.look(graph(&edges), LIMITS).await.unwrap();
+    for extra in [false, true] {
+        let host = Host::default();
+        let ledger = Ledger::default();
+        let mut sent = 0;
+        let input = async || {
+            sent += 1;
+            match sent {
+                1 => Ok(Some(json("1"))),
+                2 => {
+                    host.delivered.notified().await;
+                    if extra {
+                        Ok(Some(json("2")))
+                    } else {
+                        host.release.notify_one();
+                        Ok(None)
+                    }
+                }
+                _ => Ok(None),
+            }
+        };
+        let job = run(
+            &nest,
+            &host,
+            pace(5),
+            &ledger,
+            input,
+            async |_| Continue(()),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(1), job)
+            .await
+            .expect("the unread value waited for A");
+        if extra {
+            let (ending, report) = result.unwrap_err();
+            assert_eq!(
+                (ending, report.stop.cause),
+                (Ending::Failed, Cause::NotTaken)
+            );
+            assert_eq!(report.node.as_deref(), Some("p"));
+            assert_eq!(host.receipts.get(), 1);
+        } else {
+            result.unwrap();
+            assert_eq!(host.receipts.get(), 2);
+        }
+    }
+}
