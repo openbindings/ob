@@ -618,6 +618,132 @@ async fn two_values_that_meet_at_a_binding_of_one_call_nothing() {
     assert_eq!(lab.said(), [""; 0]);
 }
 
+/// The caller feeds a stream, whose answers come back, and a step of one value.
+async fn beside_a_step_of_one_value(stream_first: bool, lab: &Lab) -> Nest {
+    let mut edges = [("$input", "act"), ("$input", "gate"), ("act", "$output")];
+    if !stream_first {
+        edges.swap(0, 1);
+    }
+    lab.look(graph(&edges), LIMITS).await.unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_value_for_a_step_of_one_stops_before_the_input_is_read_again() {
+    for (offered, cause) in [(1, Cause::Input), (2, Cause::Several)] {
+        let lab = Lab::of(&[("act", stream())]);
+        let nest = beside_a_step_of_one_value(true, &lab).await;
+        let (mut reads, ledger) = (0, Ledger::default());
+        let input = async || {
+            reads += 1;
+            match reads <= offered {
+                true => Ok(Some(json("7"))),
+                // It would be the cause if it were read first.
+                false => Err(Stop::of(Cause::Input)),
+            }
+        };
+        let end = run(&nest, &lab, pace(5), &ledger, input, async |_| Continue(()));
+        let (_, report) = end.await.unwrap_err();
+        assert_eq!((reads, report.stop.cause), (2, cause), "{report:?}");
+        assert_eq!(lab.said(), [""; 0]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_value_for_a_step_of_one_keeps_other_steps_from_beginning() {
+    for stream_first in [true, false] {
+        let lab = Lab::of(&[("act", stream())]);
+        let nest = beside_a_step_of_one_value(stream_first, &lab).await;
+        let twice = ran_in(&nest, &["7", "7"], &lab, 5).await;
+        assert_eq!(
+            twice.failed(),
+            (
+                Ending::Refused,
+                r#"{"cause":"several","node":"gate"}"#.into()
+            )
+        );
+        assert_eq!(lab.said(), [""; 0]);
+        assert_eq!(twice.out, [""; 0]);
+
+        let once = ran_in(&nest, &["7"], &lab, 5).await;
+        once.end.unwrap();
+        assert_eq!(once.out, ["7"]);
+        assert!(lab.said().contains(&"gate gets 7".into()));
+
+        // One that takes several gets both.
+        let lab = Lab::of(&[("act", stream()), ("gate", stream())]);
+        let nest = beside_a_step_of_one_value(stream_first, &lab).await;
+        let both = ran_in(&nest, &["7", "7"], &lab, 5).await;
+        both.end.unwrap();
+        assert_eq!(both.out, ["7", "7"]);
+        let said = lab.said();
+        let gets = said.iter().filter(|said| *said == "gate gets 7");
+        assert_eq!(gets.count(), 2, "{said:?}");
+    }
+}
+
+/// What the caller has got stays given, and the open stream is cut off.
+#[tokio::test(start_paused = true)]
+async fn a_second_value_for_a_step_of_one_after_a_receipt_goes_nowhere() {
+    let lab = Lab::of(&[("act", stream())]);
+    let nest = beside_a_step_of_one_value(true, &lab).await;
+    let (received, ledger) = (tokio::sync::Notify::new(), Ledger::default());
+    let (mut reads, mut out) = (0, Vec::new());
+    let input = async || {
+        reads += 1;
+        if reads == 2 {
+            received.notified().await;
+        }
+        Ok(["7", "8"].get(reads - 1).map(|value| json(value)))
+    };
+    let output = async |value: JsonValue| {
+        out.push(value.text().into_owned());
+        received.notify_one();
+        Continue(())
+    };
+    let end = run(&nest, &lab, pace(5), &ledger, input, output).await;
+    let (ending, report) = end.unwrap_err();
+    assert_eq!(ending, Ending::Failed);
+    assert_eq!(
+        plain(&report),
+        r#"{"cause":"several","node":"gate","calls":{"act":{"mayHaveActed":1}}}"#
+    );
+    assert_eq!(out, ["7"]);
+    assert_eq!(lab.said(), ["act begins", "act gets 7", "act cancelled"]);
+}
+
+/// Its input is complete, so it may act already. That its second answer does
+/// not fit the next step is no reason to cut it off, or what runs beside it
+/// in a graph within (OG-033).
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_second_answer_does_not_fit_is_left_to_end() {
+    let slow = |before, after, values: &'static [&'static str]| Does {
+        takes: Takes::Several,
+        gives: Gives::Each,
+        before,
+        after,
+        ..does(values)
+    };
+    let feed = slow(5, 20, &["1", "2"]);
+    let pay = slow(50, 0, &[]);
+    let inner = graph(&[("$input", "feed"), ("feed", "$output"), ("$input", "pay")]);
+    let lab = Lab::of(&[("feed", feed), ("pay", pay)]).with("inner", inner);
+    for (from, calls) in [("feed", vec!["feed"]), ("inner", vec!["feed", "pay"])] {
+        let edges = [("$input", from), (from, "gate")];
+        let (ending, report) = ran(graph(&edges), &["7", "8"], &lab).await.failed();
+        assert_eq!(ending, Ending::Failed);
+        assert_eq!(
+            report,
+            format!(
+                r#"{{"cause":"several","node":"gate","calls":{{"{from}":{{"completed":1}}}}}}"#
+            )
+        );
+        let mut said = lab.said();
+        said.sort_unstable();
+        let gets: Vec<_> = calls.iter().map(|name| format!("{name} gets 7")).collect();
+        assert_eq!(said, gets, "neither is cancelled, and gate never begins");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_binding_that_does_not_say_what_it_takes_gets_each_value_as_it_comes() {
     let edges = [
