@@ -333,6 +333,21 @@ fn diagnostic_message(
     mask: &MessageMask,
     bound: usize,
 ) -> crate::kinds::Shown {
+    // The adapter describes the host ceiling. Keep the actionable step
+    // with the command's one hint, separate from the reason.
+    if diagnostic.limit() == Some("limits.redirects")
+        && diagnostic.remedy().kind() == "implementationLimit"
+        && diagnostic.remedy().target() == "limits.redirects"
+    {
+        let reason = "The response would take more than 20 redirects (OA31-113). This adapter sets the host limit at 20.";
+        if diagnostic
+            .to_string()
+            .strip_suffix(" Ask the service to shorten the redirect chain.")
+            == Some(reason)
+        {
+            return mask.sentence(reason, Some(&[]), bound);
+        }
+    }
     if diagnostic.limit() == Some("limits.redirects") && diagnostic.remedy().target() == "OA31-113"
     {
         return mask.sentence(&diagnostic.to_string(), Some(&[]), bound);
@@ -1993,6 +2008,7 @@ fn report_remedy(
 fn reported_target(kind: &str, target: &str, mask: &MessageMask) -> String {
     match (kind, target) {
         ("context", pointer) => mask.context_pointer(pointer).to_owned(),
+        ("implementationLimit", "limits.redirects") => target.to_owned(),
         (
             "ruledLimit",
             "OA31-074" | "OA31-098" | "OA31-113" | "OA32-026" | "OA32-030" | "OA32-041",
@@ -2157,6 +2173,9 @@ fn call_remedy(
         "resource" => format!(
             "supply the resource {target} in the source description or give its publisher's bundled description"
         ),
+        "implementationLimit" if target == "limits.redirects" => {
+            "bind directly to the final URI or ask the service to shorten its redirect chain".into()
+        }
         "implementationLimit" if target == "limits.nodes" => {
             let maximum = crate::text::grouped(super::options().limits.nodes);
             if response {
@@ -2328,6 +2347,29 @@ mod tests {
     use super::*;
     use crate::kinds::Bound;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn only_the_host_redirect_setting_keeps_its_fixed_name() {
+        Exchange::observe(false, async {
+            Exchange::withhold(["limits".into()]);
+            let mask = MessageMask::for_call(None);
+            let target = |kind, name| reported_target(kind, name, &mask);
+            assert_eq!(
+                target("implementationLimit", "limits.redirects"),
+                "limits.redirects"
+            );
+            assert_eq!(
+                target("implementationLimit", "limits.redirects/extra"),
+                "<masked>.redirects/extra"
+            );
+            assert_eq!(
+                target("description", "/limits.redirects"),
+                "/<masked>.redirects"
+            );
+            assert_eq!(target("context", "/limits.redirects"), "");
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn only_fixed_rules_keep_a_matching_name_in_the_report() {

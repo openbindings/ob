@@ -1870,6 +1870,12 @@ fn exchange_failures() {
     let report: serde_json::Value =
         serde_json::from_str(limited.err.lines().last().unwrap()).unwrap();
     assert_eq!(report["diagnostic"]["limit"], "limits.redirects");
+    assert_eq!(
+        report["diagnostic"]["remedy"],
+        json!({"kind": "implementationLimit", "target": "limits.redirects"})
+    );
+    assert!(report["message"].as_str().unwrap().contains("host limit"));
+    assert_eq!(limited.err.matches("shorten").count(), 1);
     assert_eq!(report["diagnostic"]["status"], 302);
     assert_eq!(report["code"], "ERR_EXECUTION_FAILED");
     assert!(
