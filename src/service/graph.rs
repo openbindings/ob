@@ -103,6 +103,8 @@ pub(crate) struct Step {
     waits: OnceLock<invoke::Waiting>,
     /// Something was sent or started, or may have been.
     acted: Arc<AtomicBool>,
+    /// The run of the call ended, and ob knows that the call was not sent.
+    not_sent: AtomicBool,
     /// The input values that the current attempt has.
     accepted: AtomicUsize,
     /// Those that a call which ended well had taken.
@@ -131,6 +133,7 @@ impl Step {
             tells,
             waits: OnceLock::new(),
             acted: Arc::default(),
+            not_sent: AtomicBool::default(),
             accepted: AtomicUsize::default(),
             taken: AtomicUsize::default(),
             chosen: OnceLock::new(),
@@ -197,15 +200,19 @@ impl Step {
     pub(super) fn accepted(&self) {
         self.accepted.fetch_add(1, Ordering::Relaxed);
     }
+    /// Of a call that was cut off and does not go on.
+    fn did_nothing(&self) -> bool {
+        self.not_sent.load(Ordering::SeqCst) || !self.acted.load(Ordering::SeqCst)
+    }
     fn may_go_on(&self) -> bool {
         self.gave_up.get() != Some(&false)
     }
     /// Of a call that was cut off: what it was still waiting for, for a person.
     fn waited(&self) -> Option<String> {
         let what = self.waits.get()?.get()?;
-        let sent = match self.acted.load(Ordering::SeqCst) {
-            true => "",
-            false => ". Its call was not sent",
+        let sent = match self.did_nothing() {
+            true => ". Its call was not sent",
+            false => "",
         };
         let name = &self.name;
         Some(match what {
@@ -299,7 +306,7 @@ struct Ended {
 struct Failed {
     code: String,
     data: Option<JsonValue>,
-    /// ob knows that the call was not sent or run.
+    /// ob knows that the call was not sent or run, whatever opened the way for it.
     nothing_done: bool,
     /// ob let nothing begin.
     not_begun: bool,
@@ -310,7 +317,8 @@ impl From<Error> for Failed {
         let mut details = error.details;
         details.extend(error.report.text_details);
         Self {
-            nothing_done: error.status == 2 && error.report.may_have_taken_effect != Some(true),
+            nothing_done: (error.status == 2 || error.report.call_not_sent)
+                && error.report.may_have_taken_effect != Some(true),
             not_begun: error.report.not_begun,
             code: match error.code.is_empty() {
                 true => error.report.code.unwrap_or("ERR_INVOKE_FAILED").into(),
@@ -881,7 +889,7 @@ impl Drop for Session {
         for step in self.left.take() {
             if step.may_go_on() {
                 go_on.insert(step.name.clone());
-            } else if cut_off && !step.acted.load(Ordering::SeqCst) {
+            } else if cut_off && step.did_nothing() {
                 step.tells.did_nothing();
             }
             let mut waited = self.waited.borrow_mut();
@@ -1052,8 +1060,12 @@ impl Session {
                 let mut words = words.expect("ob wrote these words");
                 let (_, words) = words.remove_subcommand().expect("they name a command");
                 let result = super::invoke(&words, &warnings);
+                let failed = result.err().map(Failed::from);
+                // Nobody reads the error of a call that was cut off.
+                let nothing_done = failed.as_ref().is_some_and(|it| it.nothing_done);
+                step.not_sent.store(nothing_done, Ordering::SeqCst);
                 *end.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ended {
-                    failed: result.err().map(Failed::from),
+                    failed,
                     warnings: warnings.into_added(),
                 });
                 let _ = step.gave_up.set(Run::here().gave_up());

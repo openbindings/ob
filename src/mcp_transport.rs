@@ -728,6 +728,9 @@ impl Watched {
             None,
             sent,
         );
+        if !self.begun {
+            kinds::dispatch_only_opens();
+        }
         self.flight = Some(Flight {
             id: message.map(|message| message.get("id")?.as_number()?.to_u64()),
             began: Instant::now(),

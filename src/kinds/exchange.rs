@@ -131,6 +131,10 @@ fn split_requests(requests: &[SentRequest]) -> (Option<&SentRequest>, &[SentRequ
 #[derive(Default)]
 struct DispatchState {
     count: Cell<usize>,
+    /// Those of `count` that only opened the exchange that the call needs, and whether the
+    /// last is one.
+    openings: Cell<usize>,
+    last_opens: Cell<bool>,
     effects: Cell<usize>,
     last_may_have_taken_effect: Cell<bool>,
     in_flight: RefCell<Option<PendingDispatch>>,
@@ -159,14 +163,30 @@ impl DispatchState {
     fn sent(&self) {
         self.acts();
         self.count.set(self.count.get() + 1);
+        self.last_opens.set(false);
         self.effects.set(self.effects.get() + 1);
         self.last_may_have_taken_effect.set(true);
+    }
+
+    /// The last only opens the exchange.
+    fn opens(&self) {
+        if !self.last_opens.replace(true) {
+            self.openings.set(self.openings.get() + 1);
+        }
+    }
+
+    /// The last was the call after all, or is not counted any more.
+    fn opens_nothing(&self) {
+        if self.last_opens.replace(false) {
+            self.openings.set(self.openings.get() - 1);
+        }
     }
 
     /// Counts the call from when it may have reached the program that serves it.
     fn look_at_server(&self) {
         let called = (self.server.borrow_mut()).take_if(|called| called.load(Ordering::SeqCst));
         if called.is_some() {
+            self.opens_nothing();
             self.effects.set(self.effects.get() + 1);
             self.last_may_have_taken_effect.set(true);
         }
@@ -180,6 +200,7 @@ impl DispatchState {
 
     fn unsent(&self) {
         self.count.set(self.count.get() - 1);
+        self.opens_nothing();
         if self.last_may_have_taken_effect.replace(false) {
             self.effects.set(self.effects.get() - 1);
         }
@@ -223,6 +244,13 @@ impl Dispatches {
     pub fn may_have_taken_effect(&self) -> bool {
         self.0.look_at_server();
         self.0.effects.get() != 0
+    }
+
+    /// Whether something was sent or started, and nothing of it was the call: it only opened
+    /// the exchange that the call needs, such as a session. So the call did nothing.
+    pub fn call_not_sent(&self) -> bool {
+        self.0.look_at_server();
+        self.any() && self.0.openings.get() == self.0.count.get()
     }
 
     /// Whether a program started to serve the call, and nothing of the call reached it.
@@ -326,6 +354,7 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
     if let Some(state) = &state {
         state.acts();
         state.count.set(state.count.get() + 1);
+        state.last_opens.set(false);
         state.effects.set(state.effects.get() + usize::from(!safe));
         state.last_may_have_taken_effect.set(!safe);
         state.in_flight.replace(Some(PendingDispatch {
@@ -351,6 +380,12 @@ pub fn dispatch_started<F: FnOnce() -> bool + 'static>(
             }
         }
     }
+}
+
+/// Record that the attempt which started last is not the call, and only opens the exchange
+/// that the call needs.
+pub fn dispatch_only_opens() {
+    let _ = DISPATCHES.try_with(|state| state.opens());
 }
 
 /// Record that a kind which does not report what it sends has the call.
@@ -383,7 +418,10 @@ pub fn server_starting(called: Arc<AtomicBool>) -> impl FnOnce() {
     let state = DISPATCHES.try_with(Rc::clone).ok();
     if let Some(state) = &state {
         state.acts();
+        state.look_at_server();
         state.count.set(state.count.get() + 1);
+        state.last_opens.set(false);
+        state.opens();
         state.last_may_have_taken_effect.set(false);
         state.server.replace(Some(called));
     }
@@ -1959,7 +1997,9 @@ mod tests {
         let called = Arc::<AtomicBool>::default();
         let known = || {
             let (any, effect) = (dispatches.any(), dispatches.may_have_taken_effect());
-            (any, effect, dispatches.server_waits())
+            let waits = dispatches.server_waits();
+            assert_eq!(dispatches.call_not_sent(), waits);
+            (any, effect, waits)
         };
         let starts = async { server_starting(called.clone()) };
         let take_back = dispatches.observe(starts).await;
@@ -1983,6 +2023,49 @@ mod tests {
         dispatches.output_arrived();
         dispatches.rejected_last();
         assert!(!dispatches.may_have_taken_effect());
+    }
+
+    /// A question without an effect can be the call itself, so only what opened the exchange
+    /// says that the call was not sent.
+    #[tokio::test]
+    async fn only_what_opens_the_exchange_says_that_the_call_was_not_sent() {
+        let request = MaskedRequest {
+            full: "write items".into(),
+            preview: None,
+            without_query: None,
+        };
+        let dispatches = Dispatches::default();
+        dispatches
+            .observe(async {
+                let start = || dispatch_started("service", &request, true, None, || true);
+                assert!(!dispatches.call_not_sent());
+                start()(true);
+                assert!(dispatches.any() && !dispatches.may_have_taken_effect());
+                assert!(!dispatches.call_not_sent());
+            })
+            .await;
+
+        let dispatches = Dispatches::default();
+        dispatches
+            .observe(async {
+                let start = || dispatch_started("service", &request, true, None, || true);
+                for sent in [true, false, true] {
+                    let settle = start();
+                    dispatch_only_opens();
+                    settle(sent);
+                    assert!(dispatches.call_not_sent());
+                }
+                // A call that never left changes nothing.
+                start()(false);
+                assert!(dispatches.call_not_sent());
+                start()(true);
+                assert!(!dispatches.call_not_sent());
+                // What opens the next exchange does not hide that one.
+                drop(start());
+                dispatch_only_opens();
+                assert!(!dispatches.call_not_sent());
+            })
+            .await;
     }
 
     #[tokio::test]

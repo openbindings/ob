@@ -1232,6 +1232,73 @@ fn with_a_graph(document: &mut Value) {
     document["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs",
         "data": {"nodes": {"say": "say"}, "edges": [["$input", "say"], ["say", "$output"]]}});
 }
+/// A step whose server never got the call did nothing, although ob sent what opens a session.
+/// One whose server got it may have.
+#[test]
+fn a_step_whose_server_never_got_the_call_had_no_effect() {
+    let counts = |desk: &Desk, counts: &str| {
+        let mut document: Value = serde_json::from_str(&desk.read(FILE)).unwrap();
+        with_a_graph(&mut document);
+        desk.write(FILE, &document.to_string());
+        let end = desk.run(&[&calls(FILE, "all")[..], &["-F", "json"]].concat());
+        assert_eq!(end.graph()["calls"], json!({"say": {counts: 1}}), "{end:?}");
+        assert_eq!(end.json()["mayHaveTakenEffect"], counts != "noEffect");
+        assert_eq!(end.code, Some(if counts == "noEffect" { 3 } else { 1 }));
+    };
+    let desk = program("sour", &json!({"revisions": [LEGACY]}));
+    counts(&desk, "noEffect");
+    assert_eq!(noted(&desk, "initialize"), 1, "{:?}", desk.log());
+
+    const BROKEN: &str = "500 Internal Server Error";
+    for (request, status, said) in [
+        ("initialize", UNAUTHORIZED, "noEffect"),
+        ("initialize", BROKEN, "noEffect"),
+        ("notifications/initialized", BROKEN, "noEffect"),
+        ("tools/call", BROKEN, "mayHaveActed"),
+    ] {
+        let ways = Ways {
+            refuses: Some((request, status, "Bearer")),
+            ..Ways::default()
+        };
+        let (desk, server) = (Desk::new(), Server::new(ways));
+        let document = interface(&server.url(), LEGACY, &[("say", echo())]);
+        desk.write(FILE, &document.to_string());
+        counts(&desk, said);
+        assert_eq!(server.count(request), 1, "{request}");
+    }
+}
+
+/// So it is where the whole graph is stopped while the session opens.
+#[test]
+fn a_graph_that_is_stopped_before_its_server_got_the_call_had_no_effect() {
+    for (mute, stops, code, acted) in [
+        ("initialize", false, 2, false),
+        ("initialize", true, 130, false),
+        ("notifications/initialized", true, 130, false),
+        ("tools/call", false, 1, true),
+        ("tools/call", true, 130, true),
+    ] {
+        let ways = Ways {
+            mute: Some(mute),
+            ..Ways::default()
+        };
+        let (desk, server) = (Desk::new(), Server::new(ways));
+        let mut document = interface(&server.url(), LEGACY, &[("say", echo())]);
+        with_a_graph(&mut document);
+        desk.write(FILE, &document.to_string());
+        let limit: &[&str] = if stops { &[] } else { &["--timeout", "5s"] };
+        let words = [&calls(FILE, "all")[..], &["-F", "json"], limit].concat();
+        let ob = starts(desk.ob(&words));
+        server.awaits(mute);
+        if stops {
+            presses_ctrl_c(&ob);
+        }
+        let end = End::of(ob.wait_with_output().unwrap());
+        assert_eq!(end.code, Some(code), "{mute} {stops}: {end:?}");
+        assert_eq!(end.json()["mayHaveTakenEffect"], acted, "{mute}: {end:?}");
+    }
+}
+
 /// ob tells what the steps of a graph run before the first one, and knows this program too.
 #[test]
 fn a_program_behind_a_step_of_a_graph_is_known_before_the_first() {

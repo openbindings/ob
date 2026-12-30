@@ -411,6 +411,7 @@ pub(super) fn run(
                 let may_have = deadline.dispatches.may_have_taken_effect();
                 error.report.may_have_taken_effect = Some(may_have);
             }
+            error.report.call_not_sent = deadline.dispatches.call_not_sent();
             error.report.may_have_taken_effect.get_or_insert(
                 deadline.dispatches.may_have_taken_effect()
                     && !opts.preflight

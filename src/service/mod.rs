@@ -150,6 +150,9 @@ struct ReportFacts {
     binding: Option<String>,
     source: Option<String>,
     may_have_taken_effect: Option<bool>,
+    /// What was sent or started only opened the exchange that the call needs, so the call
+    /// did nothing.
+    call_not_sent: bool,
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
     context_rejected: bool,
     challenge: Option<openbindings::JsonValue>,
