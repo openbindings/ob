@@ -675,6 +675,22 @@ fn values_that_wait_have_a_limit_of_size() {
     }
 }
 
+/// As JSON, a text can be longer than what ob reads as JSON from others.
+#[test]
+fn a_step_can_give_a_very_long_text() {
+    let edges = [
+        ("$input", "check"),
+        ("check", "restart"),
+        ("check", "$output"),
+    ];
+    let desk = Shop::new(&graph(&edges));
+    let long = 6_000_000;
+    desk.write("check.out", &"\u{1}".repeat(long));
+    let end = desk.order(&[]);
+    assert_eq!(end.code, Some(0), "{}", first(&end.err));
+    assert_eq!(end.out.len(), 6 * long + 3);
+    assert_eq!(desk.log(), ["check o1", "restart "]);
+}
 fn first(text: &str) -> String {
     text.chars().take(2000).collect()
 }

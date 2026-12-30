@@ -140,8 +140,8 @@ impl Tells {
             lost.send_replace(Some(*at));
         }
     }
-    /// The call was cut off, and nothing of it goes on. It is sure that it had done
-    /// nothing until then (OG-035).
+    /// The call was cut off, and it is sure that nothing was done and that nothing will
+    /// be (OG-035). What only opened the way for it can still be closing.
     pub fn did_nothing(&self) {
         self.did_nothing.store(true, SeqCst);
     }
