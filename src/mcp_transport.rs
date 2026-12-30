@@ -183,7 +183,7 @@ impl Connector for Connects {
             }
             let url = asked(server).ok_or(Declined)?;
             let mut line = Line::new(&url, sends, &context);
-            let answer = (!self.is_pull() && !service::has_deadline()).then_some(network::DEADLINE);
+            let answer = service::answer_limit().filter(|_| !self.is_pull());
             let limits = Limits {
                 connect: CONNECT_LIMIT,
                 head: answer,

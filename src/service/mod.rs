@@ -18,9 +18,9 @@ pub(crate) use graph::{
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 pub(crate) use invoke::{
-    ContextNeed, OwnRequest, allow_program, answered_by_deadline, bar_call, bars_programs,
-    confirm_call, delivered, handed_out, has_deadline, invocation_checkpoint, itself, leaves_task,
-    noticed, refresh_preflight, saved_file_hint, without_a_call,
+    ContextNeed, OwnRequest, allow_program, answer_limit, answered_by_deadline, bar_call,
+    bars_programs, confirm_call, delivered, handed_out, has_deadline, invocation_checkpoint,
+    itself, leaves_task, noticed, refresh_preflight, saved_file_hint, without_a_call,
 };
 #[cfg(test)]
 pub(crate) use invoke::{in_a_call, in_a_call_from};

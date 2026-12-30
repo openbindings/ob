@@ -90,6 +90,8 @@ pub(crate) struct Step {
     name: String,
     /// The run of the graph.
     around: Run,
+    /// The caller of the graph gave it a deadline, which ends its steps too.
+    has_deadline: bool,
     /// The one copy that everything in the graph is of.
     document: ConformantDocument,
     handed_out: Option<HandedOut>,
@@ -120,6 +122,7 @@ impl Step {
         Self {
             name,
             around: Run::here(),
+            has_deadline: invoke::has_deadline(),
             document: session.document.clone(),
             handed_out: invoke::handed_out().expect("a graph runs in a call"),
             allowed: session.allowed.clone(),
@@ -135,6 +138,9 @@ impl Step {
             gave_up: OnceLock::new(),
             tasks: OnceLock::new(),
         }
+    }
+    pub(super) fn has_deadline(&self) -> bool {
+        self.has_deadline
     }
     pub(super) fn document(&self) -> &ConformantDocument {
         &self.document
@@ -1451,3 +1457,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/step_deadline.rs"]
+mod step_deadline;

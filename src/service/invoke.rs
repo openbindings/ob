@@ -1481,12 +1481,23 @@ pub(crate) async fn invocation_checkpoint() {
     }
 }
 
-/// Whether the caller supplied a deadline with --timeout.
+/// Whether the caller supplied a deadline with --timeout, for this call or for the graph
+/// that it is a step of. The graph stops its steps at its own, so a step counts no time.
 pub(crate) fn has_deadline() -> bool {
-    INVOKE_DEADLINE
-        .try_with(|deadline| deadline.end.get().is_some())
-        .unwrap_or(false)
+    let own = INVOKE_DEADLINE.try_with(|deadline| deadline.end.get().is_some());
+    own.unwrap_or(false) || Run::here().step().is_some_and(graph::Step::has_deadline)
 }
+/// How long a server may take to begin its answer. A caller with a deadline waits that long.
+pub(crate) fn answer_limit() -> Option<Duration> {
+    let limit = crate::network::DEADLINE;
+    #[cfg(test)]
+    let limit = std::env::var(TEST_ANSWER_MS).map_or(limit, |ms| {
+        Duration::from_millis(ms.parse().expect("a test gives a number"))
+    });
+    (!has_deadline()).then_some(limit)
+}
+#[cfg(test)]
+pub(super) const TEST_ANSWER_MS: &str = "OB_TEST_ANSWER_MS";
 
 /// The exchange the deadline ended already held its complete response, so the
 /// call finishes with that and no longer runs against the clock. The adapter
