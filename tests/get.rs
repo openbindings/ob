@@ -1,5 +1,6 @@
 //! `ob get` against services on this computer: what it saves, under which name,
 //! what it says of it, and what it leaves alone.
+use openbindings_cli::kinds::LITERAL_KIND;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -615,14 +616,19 @@ fn a_long_list_starts_with_the_programs_and_a_graph_has_a_line() {
 
     let graph = json!({
         "openbindings": "0.2.0", "operations": {"a": {}, "b": {}},
-        "sources": {"steps": {"kind": "local.operation-graph.r1"}},
-        "bindings": {"b.steps": {"operation": "b", "source": "steps",
-            "data": {"nodes": {"one": {"operation": "a"}}}}}
+        "sources": {"steps": {"kind": "local.operation-graph.r1"}, "fixed": {"kind": LITERAL_KIND}},
+        "bindings": {"a.fixed": {"operation": "a", "source": "fixed", "data": 1},
+            "b.steps": {"operation": "b", "source": "steps",
+                "data": {"nodes": {"one": {"operation": "a"}}}}}
     });
     let site = Site::publishing(&graph.to_string());
     let said = desk.done(&[&site.url, "graph.json"]);
-    let line = "  calls other operations of this document, for the source \"steps\"\n";
-    assert!(said.contains(line), "{said}");
+    for line in [
+        "  calls nothing, for the source \"fixed\"\n",
+        "  calls other operations of this document, for the source \"steps\"\n",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
 }
 
 /// The programs of a document are told whether it has them in place or by reference.

@@ -58,7 +58,7 @@ pub(super) fn run(
     };
     // --pull runs the pull of the provider ob would pull the kind with.
     if pull && (provider.puller().is_none() || desc.pull().is_none()) {
-        return Err(pull::unpullable(registry, provider.kind(), key));
+        return Err(pull::unpullable(registry, provider, key, &desc));
     }
     let (data, noted) = match from {
         Some(from) => {

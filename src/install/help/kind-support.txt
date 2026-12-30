@@ -13,7 +13,8 @@ never judges a document, which may use any kind.
 The built-in kinds call HTTP APIs described in OpenAPI {editions},
 command-line tools described in Usage 7.7, and MCP servers. One more,
 local.operation-graph.r1, makes an operation out of others of the same
-document, for ob invoke alone. They are previews under private names: how
+document, for ob invoke alone. Another, local.json-literal.r1, answers with
+the data of its binding. They are previews under private names: how
 their operations take input, report error responses and use credentials
 may change, and a changed kind takes a new name. Other kinds come through
 delegates (ob delegate --help).
@@ -57,6 +58,18 @@ the whole value, {"authorization":"Bearer <token>"} (ob context --help).
 
   ob source add notes.obi.json notes --kind local.mcp.r1 \
     --data '{"server":{"command":"notes-mcp","args":["--read-only"]}}'
+
+Fixed answers. A source of the kind local.json-literal.r1 has no data. The
+data of each binding is the answer, one JSON value, and null answers null.
+A call contacts nothing and ignores its input: ob does not open --input,
+so a wrong file name does not stop the call. Everyone who can read the OBI
+can read the answer.
+
+  ob source add hours.obi.json fixed --kind local.json-literal.r1
+
+Then write a binding of your operation hours in your editor, under bindings:
+
+  "hours.fixed": {"operation": "hours", "source": "fixed", "data": "9:00"}
 
 Listing. Each kind is shown with the operations it is supported for and
 whether that support is built in or comes from a delegate, given by its

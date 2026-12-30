@@ -402,14 +402,22 @@ impl Error {
     /// Output of a call that has opened, which could not be written (STYLE
     /// S4). A reader that went away is not said, but ob stops the call
     /// before its end, so the run fails all the same: it reached no
-    /// answer, and the call may have taken effect.
-    fn undelivered(error: io::Error) -> Self {
+    /// answer, and the call may have taken effect. One whose answer is
+    /// `fixed` in the document had none.
+    fn undelivered(error: io::Error, fixed: bool) -> Self {
         let mut error = Self::output(error);
         error.status = 1;
-        if error.message.is_empty() {
+        let gone = error.message.is_empty();
+        if gone {
             error.message = "the output reader closed before ob could deliver the result".into();
         }
-        error.report.may_have_taken_effect = Some(true);
+        error.report.may_have_taken_effect = Some(!fixed);
+        if fixed {
+            return match gone {
+                true => error.hint("keep the output reader open"),
+                false => error,
+            };
+        }
         error.message.push_str("; the call may have taken effect");
         error.hint("keep the output reader open and check the service before retrying")
     }

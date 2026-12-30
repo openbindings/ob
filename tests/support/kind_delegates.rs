@@ -109,8 +109,11 @@ local.usage-7.7.r1         check, invoke          built in (preview)
 const GRAPH: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
 /// What ob has built in, as ob lists it.
 fn builtin() -> String {
-    let mcp = crate::kinds::MCP_KIND;
-    format!("{BEFORE}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH}")
+    let (mcp, literal) = (crate::kinds::MCP_KIND, crate::kinds::LITERAL_KIND);
+    format!(
+        "{BEFORE}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH}\
+         {literal:<27}check, invoke          built in (preview)\n"
+    )
 }
 const QUEUE: &str = "fixture.queue@1            invoke                 delegate d_0001\n";
 const BRIDGE: &str = "fixture.bridge@1           pull, invoke           delegate d_0002\n";
@@ -180,7 +183,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
         Status::Done
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(v["kinds"].as_array().unwrap().len(), 7);
+    assert_eq!(v["kinds"].as_array().unwrap().len(), 8);
     let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation returns: test unavailable";
     assert_eq!(
         v["unasked"],

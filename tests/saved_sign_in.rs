@@ -617,6 +617,30 @@ fn all_steps_of_a_graph_are_settled_before_the_first() {
     }
 }
 
+/// The steps send what is stored for two sources. Both are in the one refusal.
+#[test]
+fn the_sign_ins_of_two_sources_are_settled_together() {
+    let world = World::new(|obi| {
+        with_graphs(obi);
+        obi["sources"]["more"] = obi["sources"]["api"].clone();
+        obi["bindings"]["listClosed.http"]["source"] = json!("more");
+    });
+    let store = ["context", "set", &world.url, "more", "@key.json"];
+    world.desk.done(&store);
+    world.sends("tidy", &[READ, "GET /closed k-1"]);
+    world.change(|obi| {
+        for binding in ["listTasks.http", "listClosed.http"] {
+            obi["bindings"][binding]["data"] = wipe();
+        }
+    });
+    let end = world.refuses("tidy", &[]);
+    let told = format!(
+        "error: the sign-ins for sources api and more of {} were not given for this call of \"tidy\", and you have not agreed; no step has begun (ERR_REFUSED)\n",
+        world.url
+    );
+    assert!(end.err.contains(&told), "{end:?}");
+}
+
 /// The environment that a person keeps for a program can hold a sign-in. From an
 /// address it reaches no program, neither the one it was given for nor another.
 #[test]

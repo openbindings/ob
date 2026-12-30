@@ -42,6 +42,7 @@ mod finding;
 pub use finding::*;
 mod input;
 mod invoke;
+mod literal;
 mod mcp;
 mod openapi_r3;
 mod provider;
@@ -67,6 +68,7 @@ pub use exchange::{
 pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
 pub use input::{InputMismatch, Takes};
+pub use literal::register as register_literal;
 pub use mcp::{
     Sends as McpSends, Servers as McpServers, reachable as mcp_reachable, register as register_mcp,
     run_of as mcp_run_of, server_name as mcp_server_name,
@@ -80,6 +82,9 @@ pub use openapi_r3::sending_notice as openapi_sending_notice;
 pub use openapi_r3::{EDITIONS as OPENAPI_EDITIONS, edition_names};
 pub use openapi_r3::{credential_path as openapi_credential_path, options as openapi_options};
 pub use openapi_r3::{repeat_hint as openapi_repeat_hint, safe_method as safe_openapi_method};
+/// The name of the kind whose binding data is the answer. The kind defines it, and ob writes it
+/// nowhere else.
+pub use openbindings_json_literal::KIND as LITERAL_KIND;
 /// The name under which ob has MCP servers. The kind defines it, and ob writes it nowhere else.
 pub use openbindings_mcp::KIND as MCP_KIND;
 pub use provider::{
@@ -290,12 +295,23 @@ impl Registry {
         }
     }
 
-    /// Whether ob's built-in support for `kind` takes one input value per
-    /// call, whatever it answers with. False for a kind ob cannot judge, such
-    /// as a delegate's.
-    pub fn carries_one_input(&self, kind: &str) -> bool {
-        self.iter()
-            .any(|p| p.kind() == kind && p.origin() == "built-in" && p.one_input_per_call())
+    /// Why no stream of frames goes through `binding`, in words after its kind's name. None
+    /// where ob's built-in support for that kind says that it carries one, and where ob has
+    /// no such support.
+    pub fn carries_no_frames(&self, binding: &openbindings::Binding) -> Option<&'static str> {
+        let source = binding.source();
+        let kind = source.kind();
+        let provider = self.for_invoke(&kind)?;
+        if provider.origin() != "built-in" || provider.carries_frames() {
+            return None;
+        }
+        Some(if provider.one_input_per_call() {
+            "takes one input value per call"
+        } else if provider.has_fixed_answer(binding) {
+            "takes no input and gives one fixed answer"
+        } else {
+            "carries no such stream"
+        })
     }
 
     fn answered(&self, p: &Provider) -> bool {

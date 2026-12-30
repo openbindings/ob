@@ -6,7 +6,7 @@
 ob source add tasks.obi.json records --from api.json
 ```
 
-`ob kind` lists the seven built-in kinds in this order.
+`ob kind` lists the eight built-in kinds in this order.
 
 1. `local.openapi-3.2.r4` for OpenAPI 3.2
 2. `local.openapi-3.1.r3` for OpenAPI 3.1
@@ -15,6 +15,7 @@ ob source add tasks.obi.json records --from api.json
 5. `local.usage-7.7.r1` for a [command-line program](command-line-programs.md)
 6. `local.mcp.r1` for an MCP server
 7. `local.operation-graph.r1` for an [operation made of others](operation-graphs.md)
+8. `local.json-literal.r1` for a fixed answer
 
 ## One value per record
 

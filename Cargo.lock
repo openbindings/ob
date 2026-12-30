@@ -1339,6 +1339,7 @@ dependencies = [
  "openbindings-http-discovery",
  "openbindings-internal-json",
  "openbindings-invocation",
+ "openbindings-json-literal",
  "openbindings-json-schema-evaluator",
  "openbindings-kind-description",
  "openbindings-mcp",
@@ -1430,6 +1431,15 @@ dependencies = [
  "openbindings-internal-cancellation",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "openbindings-json-literal"
+version = "0.0.0"
+dependencies = [
+ "openbindings",
+ "openbindings-invocation",
+ "openbindings-kind-description",
 ]
 
 [[package]]

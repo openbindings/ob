@@ -2,6 +2,7 @@
 // private store per test. External mutable state is never consulted.
 #[path = "support/job_contract.rs"]
 mod job_contract;
+use openbindings_cli::kinds::{LITERAL_KIND, MCP_KIND};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -815,7 +816,11 @@ fn a_delegate_may_also_offer_a_command_line_tool() {
     let graphs = json!({"kind": "local.operation-graph.r1"});
     let steps =
         json!({"nodes": {"step": "step"}, "edges": [["$input", "step"], ["step", "$output"]]});
-    for (source, data) in [(tool, None), (graphs, Some(steps))] {
+    // An MCP server can be a program, so none counts, also not one at an address.
+    let server = json!({"server": {"url": "http://127.0.0.1:9/mcp"}, "revisions": ["2025-11-25"]});
+    let server = json!({"kind": MCP_KIND, "data": server});
+    let call = json!({"tool": "ask", "input": "none", "output": "text"});
+    for (source, data) in [(tool, None), (graphs, Some(steps)), (server, Some(call))] {
         let mut both = api.clone();
         both["sources"]["other"] = source.clone();
         for key in api["operations"].as_object().unwrap().keys() {
@@ -2013,6 +2018,38 @@ fn bound_through_openapi(contract: &str) -> Value {
     }
     doc["bindings"] = bindings.into();
     doc
+}
+
+/// A fixed answer is right for the list of a delegate's kinds. It cannot carry a call.
+#[test]
+fn a_fixed_answer_lists_kinds_and_carries_no_call() {
+    let fix = |doc: &mut Value, operation: &str, data: Value| {
+        doc["sources"]["fixed"] = json!({"kind": LITERAL_KIND});
+        let bindings = doc["bindings"].as_object_mut().unwrap();
+        bindings.retain(|_, binding| binding["operation"] != operation);
+        let fixed = json!({"operation": operation, "source": "fixed", "data": data});
+        bindings.insert("fixed".into(), fixed);
+    };
+    let s = Install::new();
+    let mut invoker = bound_through_openapi(job_contract::invoke());
+    let invoke = "openbindings.binding-invoker.invokeBinding";
+    fix(&mut invoker, invoke, json!({"kind": "complete"}));
+    let add = ["delegate", "add", "-", "--job", "invoke"];
+    let refused = s.input(&add, invoker.to_string().as_bytes(), 3);
+    assert_eq!(
+        text(&refused.stderr),
+        format!(
+            "error: cannot register for invoke: {invoke} exchanges a stream of frames, but the \
+             binding ob would call it through, fixed, uses {LITERAL_KIND}, which takes no input \
+             and gives one fixed answer; nothing was registered (ERR_DELEGATE)\n"
+        )
+    );
+    let mut puller = serde_json::from_str(&callable(job_contract::pull())).unwrap();
+    let kinds = serde_json::from_str(MINI_TEXT).unwrap();
+    fix(&mut puller, "openbindings.kind-descriptor.listKinds", kinds);
+    s.add(&puller.to_string(), "pull");
+    let listed = s.call(&["kind"], 0);
+    assert!(text(&listed.stdout).contains("mini.text@1"), "{listed:?}");
 }
 
 /// An invoke registration needs a binding of invokeBinding that ob would
@@ -3421,6 +3458,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
     let s = seeded_for("pull", &doc);
     let list = s.call(&["kind"], 0);
     let mcp = openbindings_cli::kinds::MCP_KIND;
+    let literal = openbindings_cli::kinds::LITERAL_KIND;
     assert_eq!(
         text(&list.stdout),
         format!(
@@ -3432,6 +3470,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
          local.usage-7.7.r1         check, invoke          built in (preview)\n\
          {mcp:<27}check, pull, invoke    built in (preview)\n\
          local.operation-graph.r1   invoke                 built in (preview)\n\
+         {literal:<27}check, invoke          built in (preview)\n\
          mini.none@1                -                      delegate d_0001\n"
         )
     );
@@ -3446,7 +3485,7 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    let delegate = &s.json(&["kind"])["kinds"][7];
+    let delegate = &s.json(&["kind"])["kinds"][8];
     assert_eq!(delegate["kind"], "mini.none@1");
     assert_eq!(delegate["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
