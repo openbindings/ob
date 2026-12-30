@@ -999,8 +999,9 @@ and is not kept.
   possible: `default`, `responseRecords` and `failure` now count as the kinds say. With
   `each`, a known value shows a conflict before the first step.
 - A step whose binding has a map for its `input` that names no member takes any number of
-  objects, and no other value, as a direct call does. Before, a graph dropped a text or
-  `null` and made the call. Set `input` to the text `"{}"` to take any one value.
+  objects in a graph, and no other value. A direct call refuses other values too, but a
+  graph dropped a text or `null` and made the call. Set `input` to the text `"{}"` to take
+  any one value.
 - With `ob invoke --timeout`, a step of a graph waits for an answer as long as a direct call
   does. Before, `ob` gave up on it after 30 seconds.
 - A step of a graph whose MCP server never got the call counts as one without effect, also

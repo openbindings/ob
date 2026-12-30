@@ -87,7 +87,10 @@ The source has the kind and no `data`. The binding's `data` has these members:
 A step gets exactly the value that the step before it gave. If the two do not
 fit, put the change in a binding's `input` or `output`, not in the graph. For a command
 or an HTTP call that needs nothing of the value, set `input` to the text `"{}"`. A map
-that names no member takes only objects, in any number. A graph
+that names no member takes only objects, in any number, also one that repeats a member
+name, which a direct HTTP call refuses. `ob source pull` writes such a map for every
+OpenAPI operation without an input. If you change it to `"{}"`, `ob source pull --check`
+no longer judges that binding and exits with 4. A graph
 holds no conditions and cannot name a binding: each step uses the one binding of
 its operation that `ob` can call. If it passes over another one, it says so before the
 first step, and in `--preflight`.
