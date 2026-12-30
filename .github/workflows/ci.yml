@@ -141,7 +141,7 @@ jobs:
       - name: Change documents there
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         run: >-
-          cargo test --locked --test windows --
+          cargo test --locked --workspace --test windows --
           --ignored --test-threads=1 --nocapture a_volume_without_the_newer_rename_
       - name: Remove the volumes and the share
         if: always() && runner.os == 'Windows' && runner.environment == 'github-hosted'
