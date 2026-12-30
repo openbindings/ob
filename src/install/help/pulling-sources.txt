@@ -1,9 +1,10 @@
 Pull reports, proposals and checks
 
-Built-in OpenAPI pulls read the embedded description and fetch nothing.
-For a URL alone, re-add with --from. For other kinds, see ob kind <kind>.
-Pull and --check may list callback and webhook methods in supplementaryNotices.
-A missing notice leaves discovery unknown. This creates no dependencies.
+Built-in OpenAPI pulls read the embedded description and fetch nothing. For a
+URL alone, re-add with --from. Pulls from MCP servers have limits of their own
+(ob help kind-support), and Ctrl-C ends one. Pull and --check may list
+callbacks and webhooks in supplementaryNotices. Without one, discovery is
+unknown. This creates no dependencies. See ob kind <kind>.
 
 If a named source cannot be pulled, the run stops. Otherwise ob can skip a
 source, say why and continue, exiting 4 unless another exit takes precedence.
@@ -54,10 +55,9 @@ What pull writes, and what it leaves to you:
   - A rename hint suggests a match or lists tied alternatives. Confirm the move
     before editing the binding's target to keep your work. Run --check after
     editing. Preview removals with --dry-run --prune. Even with --add, --prune
-    removes every unmatched binding of the selected sources. ob keeps
-    operations and reports those left unbound (unboundOperations in JSON).
-    Entries the kind could not judge stay unassessed, without a proposal or
-    duplicate.
+    removes every unmatched binding of the selected sources. ob keeps operations
+    and reports those left unbound (unboundOperations in JSON). Entries the kind
+    could not judge stay unassessed, without a proposal or duplicate.
 
 Pruning requires an exhaustive pull that can read every operation an
 unmatched binding may have moved to: none is implementation-unsupported, and
@@ -65,7 +65,7 @@ none has a faulty declaration, whatever its name. If not, ob refuses (exit 3)
 and says what it could not read and what to correct. An operation the kind reads
 but cannot call as declared does not count. Unassessed entries stay in place.
 
-The report goes to standard error, or to standard output with --check.
+The report goes to standard error, but with --check or JSON to standard output.
 It lists kinds, delegates, entries and reasons for partial reads, then totals.
 Text shows ten current entries per source. JSON lists them all. A pull can
 exit 0 with a "read in part" warning. In JSON, .sources[].report.exhaustive

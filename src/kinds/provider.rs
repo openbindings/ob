@@ -96,6 +96,13 @@ type CallName = fn(JsonRef<'_>) -> Option<String>;
 /// The kind's context, as stored for a source with this data. None where it is
 /// not the kind's.
 type HeldBy = fn(JsonRef<'_>, Option<JsonRef<'_>>) -> Option<super::Held>;
+/// A task that a server may go on with while the caller does not know its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftTask {
+    pub server: String,
+    pub task: String,
+}
+type HandedOver = fn(&openbindings_invocation::InvocationControl) -> Option<LeftTask>;
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 /// Whether a call of a binding can give several output values, if it can tell.
 type SeveralOutputs = Rc<dyn Fn(&Binding) -> Option<bool>>;
@@ -109,6 +116,45 @@ type Plan = Rc<
         &[JsonValue],
     ) -> std::result::Result<super::Planned, Box<(InvocationError, Explanation)>>,
 >;
+/// What a kind whose calls can run programs on this computer tells of them. All of
+/// it comes together, so that no kind can plan a program and leave out that it
+/// runs one.
+#[derive(Clone)]
+pub struct RunsPrograms {
+    pub sources: RunsFor,
+    /// What such a source calls its program, for a person. Where the kind cannot
+    /// read that, the name of what it could not read, such as "Usage file".
+    pub named: NameProgram,
+    /// The program file that a call would start.
+    pub outline: OutlineOf,
+    pub plan: Plan,
+    /// Whether the plan depends on the input. If not, a preflight reads none for it, and
+    /// so waits for none.
+    pub plan_reads_input: bool,
+}
+/// The sources whose calls run a program.
+#[derive(Clone, Copy)]
+pub enum RunsFor {
+    All,
+    /// Those of which `which` says so. The calls of the others go to a server, and a
+    /// kind that has such sources has to tell where to: for an interface from an
+    /// address, ob judges that before the call begins.
+    These {
+        /// ob asks it often, so it reads nothing but the source's data. Where the data
+        /// does not tell, the answer is yes.
+        which: fn(Option<JsonRef<'_>>) -> bool,
+        leads_to: LeadTo,
+    },
+}
+impl RunsFor {
+    fn has(self, source: Option<JsonRef<'_>>) -> bool {
+        match self {
+            Self::All => true,
+            Self::These { which, .. } => which(source),
+        }
+    }
+}
+type NameProgram = Rc<dyn Fn(Option<JsonRef<'_>>) -> std::result::Result<String, &'static str>>;
 type TargetInput = Rc<dyn Fn(Option<&JsonValue>, &JsonValue) -> Option<super::Takes>>;
 type CarrierOf = Rc<dyn Fn(&InvocationError) -> Option<Carrier>>;
 /// A sentence on a whole binding.
@@ -276,8 +322,26 @@ pub struct Explanation {
     pub notes: Vec<String>,
     /// A successful outcome worth reporting with the kind's facts.
     pub success_note: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Another value from context could let the call through. The host says how a person
+    /// gives one, after [`Self::hints`].
+    pub another_value: Option<AnotherValue>,
+    /// The service can have begun with the call before it refused it. A person looks for that
+    /// first.
+    pub refused_late: bool,
+    /// The error is what the operation itself answered, such as a tool's word that it failed.
+    /// ob gives that as it came, and masks what context gave in the data of any other error.
+    pub operations_own: bool,
     /// Kind-specific facts. The provider labels these with its kind.
     pub diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// What a value from context needs before a call can use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnotherValue {
+    /// The source takes one already.
+    Taken,
+    /// The source has to say first that it takes one, so a person has to change the document.
+    Undeclared,
 }
 
 impl Explanation {
@@ -490,11 +554,11 @@ pub struct Provider {
     preflight_note: Option<BindingNote>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
-    plan: Option<Plan>,
+    programs: Option<RunsPrograms>,
     several_outputs: Option<SeveralOutputs>,
-    outline: Option<OutlineOf>,
     reach: Option<ReachOf>,
     held: Option<HeldBy>,
+    handed_over: Option<HandedOver>,
     recall: Option<Recall>,
     explain_finding: Option<super::ExplainFinding>,
     reader: Option<Rc<dyn super::DescriptionReader>>,
@@ -643,11 +707,11 @@ impl Provider {
             preflight_note: None,
             binding_diagnostic: None,
             explain: None,
-            plan: None,
+            programs: None,
             several_outputs: None,
-            outline: None,
             reach: None,
             held: None,
+            handed_over: None,
             recall: None,
             explain_finding: None,
             reader: None,
@@ -737,17 +801,46 @@ impl Provider {
         self.several_outputs.as_ref()?(binding)
     }
 
-    /// Attach what finds the program file that a call would start.
+    /// Attach what the kind tells of the programs that its calls run. ob then asks
+    /// about each itself, just before its start, and about each that a pull starts too,
+    /// so it asks nothing before such a pull. Only built-in support has this: the
+    /// interface's preflight takes no input value.
     #[must_use]
-    pub(super) fn with_outline(mut self, outline: OutlineOf) -> Self {
-        self.outline = Some(outline);
+    pub fn with_programs(mut self, programs: RunsPrograms) -> Self {
+        if let RunsFor::These { leads_to, .. } = programs.sources {
+            self = self.with_leads_to(leads_to);
+        }
+        self.programs = Some(programs);
         self
+    }
+
+    /// Whether ob asks about this kind's programs itself, just before a start. For
+    /// some sources a call may run none ([`Self::runs_program`]).
+    pub fn runs_programs(&self) -> bool {
+        self.programs.is_some()
+    }
+
+    /// Whether the calls of a source with this data run a program that ob asks about.
+    pub fn runs_program(&self, source: Option<JsonRef<'_>>) -> bool {
+        (self.programs.as_ref()).is_some_and(|programs| programs.sources.has(source))
+    }
+
+    /// What a source with this data calls the program that its calls run, or the name
+    /// of what the kind could not read for that. None where they run none.
+    pub fn program_name(
+        &self,
+        source: Option<JsonRef<'_>>,
+    ) -> Option<std::result::Result<String, &'static str>> {
+        let programs = self.programs.as_ref()?;
+        (programs.sources)
+            .has(source)
+            .then(|| (programs.named)(source))
     }
 
     /// The program that a call with this context would start, and what is known of
     /// it whatever the input, if it starts one and the kind finds it.
     pub fn outline(&self, request: &BindingRequest) -> Option<super::Outlined> {
-        self.outline.as_ref()?(request)
+        (self.programs.as_ref()?.outline)(request)
     }
 
     #[must_use]
@@ -1033,14 +1126,6 @@ impl Provider {
         self
     }
 
-    /// Attach the answer to what a call would run. Only built-in support has
-    /// one: the interface's preflight takes no input value.
-    #[must_use]
-    pub(super) fn with_plan(mut self, plan: Plan) -> Self {
-        self.plan = Some(plan);
-        self
-    }
-
     /// What a call would run on this computer, for a kind whose calls run
     /// something and that can tell.
     pub fn plan(
@@ -1048,7 +1133,13 @@ impl Provider {
         request: &BindingRequest,
         input: &[JsonValue],
     ) -> Option<std::result::Result<super::Planned, Box<(InvocationError, Explanation)>>> {
-        self.plan.as_ref().map(|plan| plan(request, input))
+        let programs = self.programs.as_ref()?;
+        Some((programs.plan)(request, input))
+    }
+
+    /// Whether [`Self::plan`] depends on the input.
+    pub fn plan_reads_input(&self) -> bool {
+        (self.programs.as_ref()).is_some_and(|programs| programs.plan_reads_input)
     }
 
     /// Attach what the kind can tell of where a source's calls go.
@@ -1069,6 +1160,23 @@ impl Provider {
     /// `data`, holds, never their values. None where the kind cannot tell.
     pub fn held(&self, context: JsonRef<'_>, data: Option<JsonRef<'_>>) -> Option<super::Held> {
         self.held.filter(|_| self.origin == "built-in")?(context, data)
+    }
+
+    /// Attach what tells of a call whether it was giving the caller a task that goes on
+    /// at the server.
+    #[must_use]
+    pub fn with_handed_over(mut self, handed_over: HandedOver) -> Self {
+        self.handed_over = Some(handed_over);
+        self
+    }
+
+    /// The task that a call was giving to the caller. Whether the caller has it, only the
+    /// one who writes the output knows.
+    pub fn handed_over(
+        &self,
+        control: &openbindings_invocation::InvocationControl,
+    ) -> Option<LeftTask> {
+        self.handed_over?(control)
     }
 
     /// Attach the kind's words for a call that is another one now.
@@ -1126,11 +1234,6 @@ impl Provider {
             bound: self.credentials_stay_bound(),
             ..reach.map_or_else(Default::default, |reach| reach(source, bindings))
         }
-    }
-
-    /// Whether ob asks about this kind's programs itself, just before a start.
-    pub fn runs_programs(&self) -> bool {
-        self.plan.is_some()
     }
 
     pub fn explain(&self, end: CallEnd<'_>, hints: Option<&dyn CallHints>) -> Explanation {
@@ -1441,15 +1544,23 @@ impl Provider {
         self.left_out?(context, answer)
     }
 
-    pub(super) fn with_leads_to(mut self, leads_to: LeadTo) -> Self {
+    /// Attach what tells where the kind's calls go. [`RunsFor::These`] has it in it, so a
+    /// kind gives one of the two. A second one would replace the first without a word.
+    #[must_use]
+    pub fn with_leads_to(mut self, leads_to: LeadTo) -> Self {
+        assert!(
+            self.leads_to.is_none(),
+            "{} tells twice where its calls go",
+            self.kind()
+        );
         self.leads_to = Some(leads_to);
         self
     }
     /// Where the binding's call can go with this context, as far as the kind can tell
-    /// without the network: any of these, and none where it cannot tell.
-    pub fn leads_to(&self, binding: &Binding, context: Option<&JsonValue>) -> Vec<LeadsTo> {
-        self.leads_to
-            .map_or_else(Vec::new, |it| it(binding, context))
+    /// without the network: any of these, and an empty list where it cannot tell for
+    /// this one. None is for a kind that never tells.
+    pub fn leads_to(&self, binding: &Binding, context: Option<&JsonValue>) -> Option<Vec<LeadsTo>> {
+        Some(self.leads_to?(binding, context))
     }
 
     pub fn input_credentials(&self) -> Option<ProtectInput> {

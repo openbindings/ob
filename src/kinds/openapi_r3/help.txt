@@ -10,9 +10,9 @@ ob invoke <obi> <operation> --preflight --no-input shows any challenge. It does
 not know the input. Key credentials by origin, then by scheme name. The security
 array names one alternative. Where an operation offers several, holding a
 credential does not choose one: set security, or answer at a terminal. A
-security choice that the operation does not offer, also one for the whole
-source, is replaced by no other: ob asks, or returns the challenge. The call
-goes on without a login only if none is needed and nothing is stored for another
+security choice that the operation does not offer is replaced by no other: ob
+asks, or returns the challenge. Only a choice for the whole source can give way
+to no login, with a warning, if none is needed and nothing is stored for another
 one offered. If the service rejects the credentials, ob never sends another
 login's. It asks for them again at a terminal if it can ask for those alone, or
 returns the challenge. A required parameter that a login could fill chooses
@@ -21,18 +21,18 @@ operation offers needs a resource ob lacks, supply it or set security to the
 exact keys of a fully resolved alternative with unambiguous scopes or roles. An
 empty set selects only a declared anonymous one. Store a security or server
 choice for every operation, or with --operation for one. Credentials stay in the
-source context. In this example, choice.json holds {"security":["bearerAuth"]}.
+source context. Here choice.json holds {"security":["bearerAuth"]}.
   ob context set tasks.obi.json httpApi --all-operations @choice.json
 Callers run plain ob invoke tasks.obi.json listTasks. See 'ob help invoking'.
 
-Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel
-over plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1).
-API keys and Basic credentials can go over plain HTTP to any host. Browser
-sign-in requests declared scopes. ob never checks a token's scopes. Only Bearer
-(any case) or an omitted token_type is accepted. ob keeps a refresh token only
+Bearer tokens, including OAuth 2.0 and OpenID Connect access tokens, travel over
+plain HTTP only to loopback hosts (localhost, 127.0.0.0/8 and ::1). API keys and
+Basic credentials can go over plain HTTP to any host. Browser sign-in requests
+declared scopes. ob never checks a token's scopes. Only Bearer (any case) or an
+omitted token_type is accepted. ob keeps a refresh token (a renewal token) only
 from an HTTPS token endpoint. Plain HTTP keeps none, even on loopback. If the
-service rejects the access token, ob renews it once at the original endpoint
-and retries the call. Local removal leaves the provider's grant in effect.
+service rejects the access token, ob renews it once at the original endpoint and
+retries the call. Local removal leaves the provider's grant in effect.
 After successful browser sign-in, ob remembers the public OAuth client ID
 under oauth-client-ids in its per-user config, beside delegate registrations.
 OB_CONFIG_DIR sets the config directory. ob offers the ID on the next sign-in

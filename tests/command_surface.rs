@@ -276,7 +276,7 @@ fn removed_service_commands_get_the_drafted_hint() {
         ),
         (
             vec!["sync", "tasks.obi.json"],
-            "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates source <key>, one that ob show <obi> lists, from a newer description, and exits 1 if something is left for you to settle",
+            "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates source <key>, one that ob show <obi> lists, from a newer description, and exits 1 if something is left for you to settle, or 4 if ob cannot tell",
         ),
         (
             vec!["info"],
@@ -970,11 +970,11 @@ fn the_topics_say_what_failing_differing_and_oversized_runs_do() {
     // from, and of source pull's report (choice 74).
     let output = output.replace('\n', " ");
     for said in [
-        "ob invoke --preflight prints its answer before the error that gives its exit status.",
+        "ob invoke --preflight prints its answer, if it has one, before the error that gives its exit status.",
         "A finding's pointer is within the document (with ob validate --at, within the file), \
          and a value problem's within the value, while an example value's line, column and \
          offset give its place in the document.",
-        "and ob source pull's report, which is its summary, except with --check, where it \
+        "and ob source pull's text report, which is its summary, except with --check, where it \
          is its result.",
         // Every warning is in the report; what only the text shows is no
         // fact of the result (choice 76), nor words it holds in other members
@@ -1257,9 +1257,14 @@ fn swapped_document_and_name_get_the_corrected_command() {
 #[test]
 fn only_the_runs_warnings_write_a_warning_line() {
     for (path, code) in code() {
-        let lines = code.matches("\"warning:").count() + code.matches("\"warning\"").count();
+        let [line, word] = ["\"warning:", "\"warning\""].map(|it| code.matches(it).count());
+        // Once the word is the name of one of MCP's log levels, and writes no line.
+        if path == *"crates/mcp/src/request.rs" {
+            assert_eq!((line, word), (0, 1), "{}", path.display());
+            continue;
+        }
         let own = usize::from(path == *"output.rs");
-        assert_eq!(lines, own, "{}", path.display());
+        assert_eq!(line + word, own, "{}", path.display());
     }
 }
 

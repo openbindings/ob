@@ -536,6 +536,10 @@ fn ordinary_api_keys_stay_masked_in_diagnostics() {
         service.expect(wire, Reply::new(400, format!("Rejected {KEY}.")));
         let refused = call(&j, operation, &["--input", &input, "-Fjson", "--frames"], 1);
         refused.says(&["Rejected <masked>.", "openbindings.openapi.status"]);
+        let frame = refused.out.lines().last().unwrap();
+        let frame: Value = serde_json::from_str(frame).unwrap();
+        let code = json!({"code": "openbindings.openapi.status"});
+        assert_eq!(frame["error"], code, "a caller gets nothing of the answer");
     }
     #[cfg(unix)]
     {

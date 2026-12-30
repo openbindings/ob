@@ -29,10 +29,10 @@ const PAGE_RUNTIME: &str = r####"Register interfaces by name (preview)
 Usage: ob runtime <command> [options]
 
 A registered interface is an OBI that ob keeps under a name you choose.
-Every command that reads an OBI then takes interface:<name> in its place,
-from any directory, and calls what was registered even after the original
-file or page changes. ob runtime update puts a new version in place after
-a review.
+Commands that read an OBI then take interface:<name> in its place, from
+any directory, and use what was registered even after the original file or
+page changes. For ob describe, use ob runtime describe. ob runtime update
+puts a new version in place after a review.
 
 Use the default context profile (OB_PROFILE unset or set to default)
 to change a registration, manage its context or call a registered
@@ -328,8 +328,8 @@ const PAGE_EXPOSE: &str = r####"Give a registered interface a command
 Usage: ob runtime expose [options] <name> [<operation>] --at <path>
 
 Put every operation of a registered interface below a path, or one
-operation at the path itself. ob then has a command for each, with an
-option for each member of the operation's input, and calls it as ob invoke
+operation at the path itself. ob then has a command for each, with
+options for members of the operation's input, and calls it as ob invoke
 does. An interface can have several paths, and none of them affects
 another. This command itself calls nothing.
 
@@ -359,7 +359,7 @@ of paths given up here: it cannot ask about a call that comes from another
 computer, or once its directory of registered interfaces was deleted.
 
 A command gives nobody a permission, and an operation without one can
-still be called with ob invoke interface:<name>.
+still be called with ob invoke interface:<name> <operation>.
 
 Arguments:
   <name>         The registered interface's name, as ob runtime list shows it
@@ -549,7 +549,7 @@ Examples:
   # Read it again from where it was registered, and ask
   ob runtime update tasks
 
-  # Take another file, as a script that has seen the review
+  # Take another file, with the whole digest that the review gave
   ob runtime update tasks new.obi.json --accept sha256:1f0c...
 
 Exit status:

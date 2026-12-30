@@ -372,6 +372,49 @@ fn a_look_shows_the_programs_and_runs_none() {
     assert_eq!(shown["programs"], json!(runs));
     assert!(desk.log().is_empty());
 }
+/// An empty list says that no step starts a program. So there is no list while something is
+/// missing, also where the program of another step is known.
+#[test]
+fn a_look_lists_the_programs_only_when_it_knows_them_all() {
+    let absent = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
+    let absent = json!({"kind": "local.usage-7.7.r1", "data": {"document": absent}});
+    let bank = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+        "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
+        "servers": [{"url": "http://127.0.0.1:9"}],
+        "paths": {"/pay": {"post": {"responses": {"200": {"description": "Paid"}}}}}
+    }}});
+    let alone = [("$input", "pay"), ("pay", "$output")];
+    let both = [("$input", "check"), ("check", "pay"), ("pay", "$output")];
+    let cases: [(&[_], _, _, Option<&[&str]>); 5] = [
+        (&alone, Some(&bank), 0, Some(&[])),
+        (&alone, None, 0, Some(&["pay"])),
+        (&both, Some(&bank), 0, Some(&["check"])),
+        (&alone, Some(&absent), 3, None),
+        (&both, Some(&absent), 3, None),
+    ];
+    for (edges, source, code, known) in cases {
+        let mut document = obi(&[("order", graph(edges))]);
+        if let Some(source) = source {
+            document["sources"]["other"] = source.clone();
+            document["bindings"]["pay.cli"]["source"] = json!("other");
+        }
+        if source == Some(&bank) {
+            document["bindings"]["pay.cli"]["data"] = json!({"path": "/pay", "method": "post"});
+        }
+        let desk = Shop::of(&document);
+        let end = desk.order(&["--preflight"]);
+        assert_eq!(end.code, Some(code), "{end:?}");
+        let shown: Value = serde_json::from_str(&end.out).unwrap();
+        assert_eq!(shown["challenge"].is_null(), code == 0, "{end:?}");
+        let programs = shown.get("programs").map(|programs| {
+            let programs = programs.as_array().unwrap().iter();
+            let programs = programs.map(|it| it["operation"].as_str().unwrap());
+            programs.collect::<Vec<_>>()
+        });
+        assert_eq!(programs.as_deref(), known, "{end:?}");
+        assert!(desk.log().is_empty(), "{end:?}");
+    }
+}
 fn folder(desk: &Desk) -> String {
     let folder = desk.path("shop").parent().unwrap().to_owned();
     folder.into_os_string().into_string().unwrap()

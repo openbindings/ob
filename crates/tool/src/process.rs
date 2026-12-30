@@ -3,7 +3,7 @@ use ob_runner::{Cause, Ended, Failure, NotFound, Program};
 use std::{
     cell::Cell,
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -33,6 +33,9 @@ pub struct Start<'a> {
     pub input: Option<&'a [u8]>,
     pub folder: &'a Path,
     pub environment: Option<&'a [(String, String)]>,
+    /// Variables beside those, for a tool that is [talked to](Process::talk). None for
+    /// a run, which has all of its input from the start.
+    pub talks: Option<&'a [(String, String)]>,
 }
 impl<'a> Start<'a> {
     /// The start of `run` from `file` in `folder`.
@@ -45,6 +48,7 @@ impl<'a> Start<'a> {
             input: run.input.as_deref(),
             folder,
             environment: run.environment.as_deref(),
+            talks: None,
         }
     }
     /// Why nothing but a process can do it, if that is so. The variables of a
@@ -52,7 +56,9 @@ impl<'a> Start<'a> {
     /// be started in is for a start to report.
     #[must_use]
     pub fn needs_a_process(&self) -> Option<&'static str> {
-        if self.environment.is_some() {
+        if self.talks.is_some() {
+            Some("ob talks to it while it runs")
+        } else if self.environment.is_some() {
             Some("it has environment variables of its own")
         } else if !self.folder.is_absolute() || !self.folder.join(".").is_dir() {
             Some("nothing can start in its folder")
@@ -68,7 +74,7 @@ impl<'a> Start<'a> {
 /// come to an end. A program that clears it starts the count again.
 pub const DEPTH: &str = "OB_PROGRAM_DEPTH";
 /// How deep a run may be inside others.
-const DEEPEST: usize = 8;
+pub(crate) const DEEPEST: usize = 8;
 thread_local! {
     /// The runs in this process that this thread is inside.
     pub(crate) static INSIDE: Cell<usize> = const { Cell::new(0) };
@@ -96,7 +102,7 @@ pub(crate) fn depth(name: &str) -> Result<usize, NotStarted> {
 /// run is killed when its own time is over, and then it can no longer kill what
 /// it started, which no signal to the host reaches. So each has half the time of
 /// the one around it, and is done with its program before that.
-fn time_to_end(outermost: Duration, depth: usize) -> Duration {
+pub(crate) fn time_to_end(outermost: Duration, depth: usize) -> Duration {
     outermost / (1 << (depth - 1))
 }
 
@@ -131,7 +137,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
         limits: &Limits,
         start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
     ) -> Result<Outcome, NotStarted> {
-        let settled = self.settle(&run).await?;
+        let settled = self.settle(&run, None).await?;
         settled
             .start(&run, limits, self.outlived, start_program)
             .await
@@ -139,10 +145,18 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
 
     /// Everything before the start: how deep it would be, the program, and
     /// whether it may run.
-    pub(crate) async fn settle(&self, run: &Run) -> Result<Settled, NotStarted> {
+    pub(crate) async fn settle(
+        &self,
+        run: &Run,
+        talks: Option<&[(String, String)]>,
+    ) -> Result<Settled, NotStarted> {
         let depth = depth(&run.tool.name)?;
         let (file, folder) = self.place(run)?;
-        let allowed = (self.allow)(&Start::of(run, &file, &folder)).await;
+        let start = Start {
+            talks,
+            ..Start::of(run, &file, &folder)
+        };
+        let allowed = (self.allow)(&start).await;
         allowed.map_err(NotStarted::Refused)?;
         Ok(Settled {
             file,
@@ -156,9 +170,33 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
 pub(crate) struct Settled {
     pub file: PathBuf,
     pub folder: PathBuf,
-    depth: usize,
+    pub depth: usize,
 }
 impl Settled {
+    pub fn program<'a>(&'a self, run: &'a Run, mark: &'a str) -> Program<'a> {
+        Program {
+            file: &self.file,
+            words: &run.words,
+            stdin: run.input.as_deref(),
+            folder: &self.folder,
+            environment: run.environment.as_deref(),
+            mark: Some((DEPTH, mark)),
+        }
+    }
+    pub fn limits(&self, limits: &Limits, outlived: fn()) -> ob_runner::Limits {
+        let usual = ob_runner::Limits::default();
+        ob_runner::Limits {
+            stdout: limits.output,
+            stderr: limits.messages,
+            stop: time_to_end(usual.stop, self.depth),
+            outlived,
+            ..usual
+        }
+    }
+    pub fn failed(&self, run: &Run, why: &ob_runner::NotStarted) -> NotStarted {
+        failed(&run.tool.name, &reason(&self.file, &self.folder, why))
+    }
+
     pub async fn start(
         self,
         run: &Run,
@@ -166,33 +204,15 @@ impl Settled {
         outlived: fn(),
         start_program: impl AsyncFnOnce(&Program<'_>, &ob_runner::Limits) -> Result<Ended, Failure>,
     ) -> Result<Outcome, NotStarted> {
-        let (file, folder) = (&self.file, &self.folder);
         let mark = self.depth.to_string();
-        let program = Program {
-            file,
-            words: &run.words,
-            stdin: run.input.as_deref(),
-            folder,
-            environment: run.environment.as_deref(),
-            mark: Some((DEPTH, &mark)),
-        };
-        let usual = ob_runner::Limits::default();
-        let limits = ob_runner::Limits {
-            stdout: limits.output,
-            stderr: limits.messages,
-            stop: time_to_end(usual.stop, self.depth),
-            outlived,
-            ..usual
-        };
-        match start_program(&program, &limits).await {
+        let limits = self.limits(limits, outlived);
+        match start_program(&self.program(run, &mark), &limits).await {
             Ok(ended) => Ok(Outcome {
                 status: status(ended.status),
                 output: Ok(ended.stdout),
                 messages: ended.stderr.into(),
             }),
-            Err(Failure::NotStarted(why)) => {
-                Err(failed(&run.tool.name, &reason(file, folder, &why)))
-            }
+            Err(Failure::NotStarted(why)) => Err(self.failed(run, &why)),
             Err(Failure::Started { cause, stderr }) => {
                 let (status, output) = match cause {
                     Cause::TooMuchOutput => (
@@ -247,6 +267,41 @@ impl<A> Process<A> {
                 .map_err(|error| failed(name, &format!("ob's folder: {}", said(&error))))?,
         };
         Ok((file, folder))
+    }
+
+    /// Whether a file that the run names itself can be started, as far as it shows, in the
+    /// words of its start. [`Self::place`] takes such a file as it is.
+    pub fn is_there(&self, run: &Run) -> Result<(), NotStarted> {
+        let Some(file) = &run.tool.program else {
+            return Ok(());
+        };
+        let why = match file.metadata() {
+            _ if self.is_shell_script(run) => ob_runner::NotStarted::ShellScript,
+            // Windows can add an ending to a name that has none.
+            Err(_) if cfg!(windows) && file.extension().is_none() => return Ok(()),
+            Err(why) if why.kind() == io::ErrorKind::NotFound => ob_runner::NotStarted::File(why),
+            Ok(it) if it.is_file() && !ob_runner::is_executable(file) => {
+                ob_runner::NotStarted::File(io::ErrorKind::PermissionDenied.into())
+            }
+            _ => return Ok(()),
+        };
+        Err(failed(&run.tool.name, &reason(file, Path::new(""), &why)))
+    }
+
+    /// Whether Windows would run this tool through its shell, so that it does not start.
+    pub fn is_shell_script(&self, run: &Run) -> bool {
+        match &run.tool.program {
+            Some(file) => {
+                let script = |ending: &OsStr| {
+                    ending.eq_ignore_ascii_case("cmd") || ending.eq_ignore_ascii_case("bat")
+                };
+                cfg!(windows) && file.extension().is_some_and(script)
+            }
+            None => matches!(
+                ob_runner::find(&run.tool.name, &self.path),
+                Err(NotFound::ShellScript(_))
+            ),
+        }
     }
 }
 
@@ -318,7 +373,7 @@ impl From<ob_runner::Tail> for Tail {
     }
 }
 
-fn status(status: ExitStatus) -> Status {
+pub(crate) fn status(status: ExitStatus) -> Status {
     match status.code() {
         // Windows has unsigned statuses, which the standard library gives as
         // the signed number of the same bits.

@@ -9,8 +9,18 @@ use crate::{
 };
 use std::collections::BTreeMap;
 pub(crate) fn builtins() -> kinds::Registry {
+    // A test can have its own kinds where ob would find only these.
+    #[cfg(test)]
+    if let Some(kinds) = crate::service_cases::builtins() {
+        return kinds;
+    }
+    shipped()
+}
+/// The kinds that this ob has itself.
+pub(crate) fn shipped() -> kinds::Registry {
     let mut registry = kinds::registry_with_openapi(crate::openapi_transport::Native::default());
     kinds::register_usage(&mut registry, crate::programs::Local);
+    kinds::register_mcp(&mut registry, crate::mcp_transport::Remote::default());
     crate::service::register_graphs(&mut registry);
     registry
 }

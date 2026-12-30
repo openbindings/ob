@@ -2,6 +2,7 @@
 //! Only built-ins bootstrap these calls. A registration never selects its own
 //! transport, and caller/stored context is never copied into a delegate request.
 use crate::kinds::{Carrier, Cause, Explained, Explanation, Provider, ProviderError, Registry};
+use crate::service::{self, OwnRequest};
 use openbindings::{ConformantDocument, JsonValue};
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, ContextChallenge,
@@ -601,11 +602,12 @@ impl BindingInvoker for Host {
                         .unwrap_or_else(|_| InvocationError::refused()),
                 );
             }
-            provider
+            let invoker = provider
                 .invoker()
-                .ok_or_else(InvocationError::binding_not_found)?
-                .handle_invoke(request, io, control)
-                .await
+                .ok_or_else(InvocationError::binding_not_found)?;
+            // Within a call, the rule for the addresses of that call holds here too.
+            let ask = invoker.handle_invoke(request, io, control);
+            service::without_a_call(OwnRequest::AsksDelegate, ask).await
         })
     }
     fn handle_preflight<'a>(
@@ -800,7 +802,10 @@ impl Delegate {
     fn ended(&self, error: Option<InvocationError>) -> InvocationError {
         let mut carrier = self.carrier(INVOKE_BINDING);
         carrier.why = Some(match error {
-            Some(error) => Unasked::failed(INVOKE_BINDING, &error, None).to_string(),
+            Some(error) => {
+                let error = crate::kinds::Exchange::credential_mask().error(error);
+                Unasked::failed(INVOKE_BINDING, &error, None).to_string()
+            }
             None => format!("its {INVOKE_BINDING} call ended without a terminal frame"),
         });
         self.record(InvocationError::transport_closed(), carrier)

@@ -562,7 +562,7 @@ pub(crate) fn unsupported(shown: &str, refusal: &VersionRefusal) -> Problem {
     if refusal.declared().starts_with("0.1.") {
         return problem
             .hint("ob does not convert 0.1 documents; make a new one from an OpenAPI description with ob init <new-obi>, then ob source add <new-obi> <key> --from <description> --pull".to_owned())
-            .hint("ob kind lists the source kinds this ob supports; a 0.1 source of another kind has no built-in replacement".to_owned());
+            .hint("ob kind lists the source kinds this ob supports; a 0.1 source that fits none of them has no built-in replacement".to_owned());
     }
     problem.hint("ob help documents says which versions this ob reads".to_owned())
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    closings::{Closings, OUTLIVED},
     install::interfaces::Origin,
     kinds::{self, InvocationBindingCheck, LeadsTo, Provider, Registry, Rejected},
     network::address::{Barred, HandedOut},
@@ -262,28 +263,32 @@ pub(super) fn run(
     {
         deadline.has_read(took, status);
     }
+    /// What ended the call before its own end.
+    enum Cut {
+        Signal(u8),
+        Deadline,
+    }
+    let closings = Closings::default();
     let runtime = runtime()?;
-    let ended = runtime
+    runtime
         .block_on(async {
-            let mut work = Box::pin(INVOKE_DEADLINE.scope(
+            let mut work = Box::pin(closings.during(INVOKE_DEADLINE.scope(
                 deadline.clone(),
-                kinds::observe_call(
-                    opts.may_ask(), None, async {
-                        let result = call(&opts, &deadline, kinds, &control, warnings).await;
-                        // Include synchronous errors. Never replace a published terminal answer.
-                        if !opts.terminal_sent.get() {
-                            deadline.checkpoint().await;
+                kinds::observe_call(opts.may_ask(), None, async {
+                    let result = call(&opts, &deadline, kinds, &control, warnings).await;
+                    // Include synchronous errors. Never replace a published terminal answer.
+                    if !opts.terminal_sent.get() {
+                        deadline.checkpoint().await;
+                    }
+                    match (result, deadline.signalled()) {
+                        // It ended what ob did after the call.
+                        (Err(error), Some(status)) if error.code == "ERR_CANCELLED" => {
+                            Err(deadline.cancelled(status))
                         }
-                        match (result, deadline.signalled()) {
-                            // It ended what ob did after the call.
-                            (Err(error), Some(status)) if error.code == "ERR_CANCELLED" => {
-                                Err(deadline.cancelled(status))
-                            }
-                            (result, _) => result,
-                        }
-                    },
-                ),
-            ));
+                        (result, _) => result,
+                    }
+                }),
+            )));
             // One listener for the whole call, so that no signal falls between two turns of the loop.
             // A caller that stops the run in memory stands for the signal it would send a process.
             let run = Run::here();
@@ -293,41 +298,69 @@ pub(super) fn run(
                     () = run.stopped() => Ok(130),
                 }
             });
-            // The losing call future is dropped before an interruption reads its dispatch evidence.
-            loop { tokio::select! { biased;
-                signal = &mut interrupted => {
-                    let status = signal?;
-                    control.cancel();
-                    drop(work);
-                    deadline.dispatches.interrupted();
-                    break Err(deadline.cancelled(status));
-                }
-                _ = deadline.passed() => {
-                    if deadline.dispatches.finish_on_deadline() {
-                        // Let the native transport recover what it had already
-                        // received. It stops at the transport unless that is
-                        // a complete response.
-                        let ended = std::future::poll_fn(|cx| {
-                            std::task::Poll::Ready(std::future::Future::poll(work.as_mut(), cx))
-                        }).await;
-                        if deadline.answered.borrow().is_some() {
-                            match ended {
-                                std::task::Poll::Ready(result) => break deadline.answer(&opts, result),
-                                std::task::Poll::Pending => continue,
+            // The losing call future is dropped before anything is closed.
+            let end = loop {
+                tokio::select! { biased;
+                    signal = &mut interrupted => {
+                        let status = signal?;
+                        control.cancel();
+                        drop(work);
+                        break Err(Cut::Signal(status));
+                    }
+                    _ = deadline.passed() => {
+                        if deadline.dispatches.finish_on_deadline() {
+                            // Let the native transport recover what it had already
+                            // received. It stops at the transport unless that is
+                            // a complete response.
+                            let ended = std::future::poll_fn(|cx| {
+                                std::task::Poll::Ready(std::future::Future::poll(work.as_mut(), cx))
+                            }).await;
+                            if deadline.answered.borrow().is_some() {
+                                match ended {
+                                    std::task::Poll::Ready(result) => break Ok(result),
+                                    std::task::Poll::Pending => continue,
+                                }
                             }
                         }
+                        control.cancel();
+                        drop(work);
+                        break Err(Cut::Deadline);
                     }
-                    control.cancel();
-                    drop(work);
-                    deadline.dispatches.interrupted();
-                    break Err(if deadline.reading.get() {
-                        deadline.read_error(opts.doc)
-                    } else {
-                        deadline_error(&opts, &deadline)
-                    });
+                    result = &mut work => break Ok(result),
                 }
-                result = &mut work => break deadline.answer(&opts, result),
-            } }
+            };
+            // The graph of this step may not wait as long as the step does.
+            if let Some(step) = Run::here().step() {
+                step.leaves(&deadline.tasks.borrow());
+            }
+            // Before anything is said of the end, since that says what ob stopped. Another
+            // signal ends the wait. The one before is used up, so this listens anew.
+            let left = closings.end(another_signal(&deadline)).await;
+            // Last of all: a connection that was still being set up can have carried the call
+            // while ob waited. Nothing waits from here on, so nothing more goes out.
+            if end.is_err() {
+                deadline.dispatches.interrupted();
+            }
+            if !left.is_empty() {
+                Run::here().gives_up();
+                deadline.outlived.borrow_mut().extend_from_slice(&left);
+            }
+            let ended = match end {
+                Err(Cut::Signal(status)) => Err(deadline.cancelled(status)),
+                Err(Cut::Deadline) if deadline.reading.get() => Err(deadline.read_error(opts.doc)),
+                Err(Cut::Deadline) => Err(deadline_error(&opts, &deadline)),
+                Ok(result) => deadline.answer(&opts, result),
+            };
+            if ended.is_ok() {
+                // No error is there to say it.
+                for name in left {
+                    warnings.warn(format!("{name}: {OUTLIVED}"));
+                }
+                for task in deadline.tasks.take() {
+                    warnings.warn(task);
+                }
+            }
+            ended
         })
         .map_err(|mut error| {
             relay(&deadline, warnings);
@@ -348,6 +381,7 @@ pub(super) fn run(
                         .extend(steps.iter().map(|step| format!("{step}: {OUTLIVED}"))),
                 }
             }
+            error.details.extend(deadline.tasks.take());
             opts.report_changes(&mut error.report.diagnostic);
             if let Some(how) = &*deadline.delivery.borrow() {
                 let inside = how.as_ref().map_err(String::as_str);
@@ -383,16 +417,8 @@ pub(super) fn run(
                     && !matches!(error.code.as_str(), "ERR_REFUSED" | "CONTEXT_REQUIRED"),
             );
             error
-        });
-    // Dropped, it would wait for a name lookup that nobody can stop, and with it
-    // whoever stopped the call.
-    runtime.shutdown_background();
-    ended
+        })
 }
-
-/// Said of any failed call, since ob also stops a program that wrote too much.
-const OUTLIVED: &str =
-    "ob gave up before everything that it tried to stop had ended, so some of it may still run";
 
 async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     #[cfg(unix)]
@@ -405,8 +431,13 @@ async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
             }
         }
         async fn caught(deadline: &Deadline, kind: SignalKind, status: u8) -> io::Result<u8> {
-            if crate::signals::default_action(kind.as_raw_value()).is_none() {
-                return std::future::pending().await;
+            let raw = kind.as_raw_value();
+            // Once this call listened to it, it is no longer at its default.
+            if !deadline.heard.borrow().contains(&raw) {
+                if crate::signals::default_action(raw).is_none() {
+                    return std::future::pending().await;
+                }
+                deadline.heard.borrow_mut().push(raw);
             }
             let mut listener = signal(kind)?;
             // Tokio wakes the supervisor when the reactor runs again. Record
@@ -441,6 +472,67 @@ async fn cancellation_signal(deadline: &Deadline) -> io::Result<u8> {
     }
     #[cfg(not(any(unix, windows)))]
     tokio::signal::ctrl_c().await.map(|()| 130)
+}
+
+/// Does `work` of another command than a call, and waits for what that has to close. A
+/// signal still ends ob as it ends any program, but `work` is dropped first, and that
+/// stops the programs that it started. On Windows ob takes them with it. `tell` gets a
+/// line for each that may still run.
+pub(crate) async fn dropped_by_signals<T>(
+    work: impl Future<Output = T>,
+    tell: impl Fn(String),
+) -> io::Result<T> {
+    let closings = Closings::default();
+    let work = closings.during(work);
+    let tell_of = |left: Vec<String>| {
+        if !left.is_empty() {
+            Run::here().gives_up();
+        }
+        for name in left {
+            tell(format!("{name}: {OUTLIVED}"));
+        }
+    };
+    #[cfg(unix)]
+    {
+        let deadline = Deadline::new(None);
+        let lent = crate::signals::Lent::new();
+        let mut heard = std::pin::pin!(cancellation_signal(&deadline));
+        let ended = tokio::select! { biased;
+            signal = &mut heard => Err(signal?),
+            // The listener is there by now, since it comes first.
+            done = async {
+                lent.listens();
+                work.await
+            } => Ok(done),
+        };
+        tell_of(closings.end(another_signal(&deadline)).await);
+        // From here on a signal ends ob at once. One that came before may be known here
+        // alone, if it did not end `work`.
+        drop(lent);
+        let came = (deadline.signal_pending).load(std::sync::atomic::Ordering::Relaxed);
+        let status = ended.as_ref().err().copied().unwrap_or(came);
+        if status != 0 {
+            crate::signals::end(i32::from(status) - 128);
+        }
+        Ok(ended.unwrap_or_else(|status| std::process::exit(status.into())))
+    }
+    #[cfg(not(unix))]
+    {
+        let done = work.await;
+        tell_of(closings.end(std::future::pending::<()>()).await);
+        Ok(done)
+    }
+}
+
+/// Waits for a signal after the one that ended the call or the pull. One that comes at the
+/// same moment is the same wish: GNU timeout signals a program and then its group, a closed
+/// terminal and its shell each send a hangup, and one that came while the work held the
+/// thread is heard only now. So nobody listens for the first tenth of a second.
+async fn another_signal(deadline: &Deadline) {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if cancellation_signal(deadline).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// Lets no step of a graph begin after a person removed what it is of. A new
@@ -929,6 +1021,9 @@ pub(super) const TAKEN_EFFECT: &str = "; the call may have taken effect";
 /// Its end when attempts were made but none may have taken effect. It says
 /// only what ob knows, not whether any attempt was sent or recorded.
 const NO_CHANGE: &str = "; each attempt asked for no change or was rejected";
+/// Its end when the program that serves the call started, and the call had not begun to go
+/// to it.
+const NOT_CALLED: &str = "; the program was started, and the call was not sent to it";
 tokio::task_local! {
     static INVOKE_DEADLINE: Rc<Deadline>;
 }
@@ -976,11 +1071,46 @@ impl Approval {
     }
 }
 
+/// Nobody knows for which interface something is done. A task of its own does not know
+/// of the call that began it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NotInACall;
+impl std::fmt::Display for NotInACall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ob lost track of the interface that this is for, so it sent nothing")
+    }
+}
+
+/// Why ob sends something that belongs to no call of an interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnRequest {
+    /// It asks a delegate, which the person registered.
+    AsksDelegate,
+    /// A source command signs in, for a file of the person's own.
+    SourceCommand,
+}
+tokio::task_local! {
+    static OWN_REQUEST: OwnRequest;
+}
+/// Says that `work` belongs to no call, where there is none. Within a call it changes
+/// nothing, and a task that `work` leaves behind does not have it.
+pub(crate) async fn without_a_call<T>(why: OwnRequest, work: impl Future<Output = T>) -> T {
+    OWN_REQUEST.scope(why, work).await
+}
+/// The same for work that waits for nothing.
+#[cfg(test)]
+pub(super) fn now_without_a_call<T>(why: OwnRequest, work: impl FnOnce() -> T) -> T {
+    OWN_REQUEST.sync_scope(why, work)
+}
+
 /// What handed out the document of the call that this is part of, if ob read it from
-/// an address.
-pub(crate) fn handed_out() -> Option<HandedOut> {
+/// an address. Outside a call, only [`without_a_call`] says that there is none: a rule
+/// about addresses must not be off because nobody knows of the call.
+pub(crate) fn handed_out() -> std::result::Result<Option<HandedOut>, NotInACall> {
     let by = INVOKE_DEADLINE.try_with(|deadline| deadline.handed_out.borrow().clone());
-    by.ok().flatten()
+    // The call comes first, also while it asks a delegate.
+    by.or_else(|_| OWN_REQUEST.try_with(|_| None))
+        .map_err(|_| NotInACall)
 }
 /// How to get a file of one's own, for which ob makes such a call. The file has no
 /// context: without what the call used of it, it could go to another server.
@@ -1030,19 +1160,31 @@ fn leads_to(origin: &str, why: Barred, chosen: bool) -> String {
 const NOT_SENT: &str = "This request was not sent";
 const NOT_STARTED: &str = "The program was not started";
 
-/// Whether the program of a call may start: asked when everything about it is
+/// Whether the program of a call or a pull may start: asked when everything about it is
 /// settled, so what the person sees is what runs. An error says why not.
 pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Result<(), String> {
-    if handed_out().is_some() {
-        let name = text::visible(start.name);
+    let name = text::visible(start.name);
+    // Without a call or a pull, nobody could be asked about the program either.
+    let from = handed_out().map_err(|NotInACall| not_allowed(&name))?;
+    if from.is_some() {
         let what = format!("the call runs {name}, a program on this computer");
         let error = barred(&what, NOT_STARTED);
         let why = error.message.clone();
         let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.denied.set(Some(error)));
         return Err(why);
     }
-    let shows = |about: &str, asks: bool| crate::programs::shown(about, start, asks);
-    allow(&text::visible(start.name), "the program was not run", shows).await?;
+    if let Some(agreed) = pulls::allow(start).await {
+        return if agreed {
+            Ok(())
+        } else {
+            Err(not_allowed(&name))
+        };
+    }
+    let shows = |about: &str, asks: bool| {
+        let whole = "--preflight shows everything and runs nothing.";
+        crate::programs::shown(about, start, asks, whole)
+    };
+    allow(&name, "the program was not run", shows).await?;
     match Run::here().step() {
         Some(step) if !step.may_start(start.file) => {
             let message = format!(
@@ -1058,6 +1200,15 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     }
 }
 
+/// Whether it is decided already that no program starts here: for an interface from an
+/// address, after a no in a pull, and where there is neither a call nor a pull. This
+/// asks nobody and uses up no approval, so a kind can look before it asks for context,
+/// and in a preflight. The question belongs to the start alone, in [`allow_program`].
+pub(crate) fn bars_programs() -> bool {
+    let in_a_call = || INVOKE_DEADLINE.try_with(|_| ()).is_ok();
+    handed_out() != Ok(None) || pulls::said_no().unwrap_or_else(|| !in_a_call())
+}
+
 /// Whether the programs that the steps of a graph would start may run: asked
 /// once, before the first step. They are in [`Deadline::programs`]. The answer
 /// says whether ob asks about this document at all, also if there is no program:
@@ -1067,7 +1218,7 @@ pub(super) async fn allow_steps() -> std::result::Result<bool, String> {
     let approval = deadline.approval.take();
     let asks = (approval.as_ref()).is_none_or(|approval| approval.about.is_some());
     deadline.approval.set(approval);
-    let programs = deadline.programs.borrow().clone();
+    let programs = deadline.programs.borrow().clone().unwrap_or_default();
     if !programs.is_empty() {
         let shows = |about: &str, asks| crate::programs::steps_shown(about, &programs, asks);
         allow("a program of the graph", "no program was run", shows).await?;
@@ -1075,12 +1226,15 @@ pub(super) async fn allow_steps() -> std::result::Result<bool, String> {
     Ok(asks)
 }
 
+fn not_allowed(name: &str) -> String {
+    format!("{name} was not allowed to run")
+}
 async fn allow(
     name: &str,
     undone: &str,
     shows: impl FnOnce(&str, bool) -> String,
 ) -> std::result::Result<(), String> {
-    let refused = || format!("{name} was not allowed to run");
+    let refused = || not_allowed(name);
     let deadline = INVOKE_DEADLINE.try_with(Rc::clone).map_err(|_| refused())?;
     let approval = deadline.approval.take().ok_or_else(refused)?;
     let hint = "--yes allows it, and --preflight shows what would run";
@@ -1110,7 +1264,7 @@ pub(super) fn document_argument() -> String {
 /// steps of which something is not known.
 pub(super) fn steps_start(programs: BTreeMap<String, Runs>, unsaid: Option<String>) {
     INVOKE_DEADLINE.with(|deadline| {
-        deadline.programs.replace(programs);
+        deadline.programs.replace(Some(programs));
         deadline.unsaid.replace(unsaid);
     });
 }
@@ -1161,6 +1315,11 @@ pub(super) fn steps_outlive(steps: Vec<String>) {
     Run::here().gives_up();
     let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.outlived.replace(steps));
 }
+/// Notes that a server may go on with a task whose outcome the caller does not have,
+/// where a kind says that it leaves one.
+pub(crate) fn leaves_task(left: &kinds::LeftTask) {
+    let _ = INVOKE_DEADLINE.try_with(|deadline| deadline.leaves(left));
+}
 /// Whether this is the first look of the call that finds `line` for `operation`. A call
 /// at a terminal can look through its graph twice.
 pub(super) fn is_new(operation: &str, line: &str) -> bool {
@@ -1178,6 +1337,14 @@ pub(super) fn step_warns(warnings: Vec<Warning>) {
             }
         }
     });
+}
+/// Warns of what the work of a call or a pull noticed beside its result. Either says it at
+/// its end.
+pub(crate) fn noticed(line: String) {
+    match INVOKE_DEADLINE.try_with(|_| ()) {
+        Ok(()) => step_warns(vec![Warning::new(line)]),
+        Err(_) => pulls::noticed(line),
+    }
 }
 fn relay(deadline: &Deadline, warnings: &Warnings) {
     for warning in deadline.relayed.take() {
@@ -1346,6 +1513,9 @@ struct Deadline {
     /// The status of a signal that came, and else 0.
     #[cfg(unix)]
     signal_pending: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// The signals that the call listens to, or did.
+    #[cfg(unix)]
+    heard: RefCell<Vec<i32>>,
     #[cfg(windows)]
     ctrl_c: RefCell<Option<tokio::signal::windows::CtrlC>>,
     /// The listener tells of a signal once.
@@ -1374,8 +1544,9 @@ struct Deadline {
     document: RefCell<String>,
     /// The call's words give a context.
     gives_context: Cell<bool>,
-    /// What the operations of a graph's steps would run on this computer.
-    programs: RefCell<BTreeMap<String, Runs>>,
+    /// What the operations of a graph's steps would run on this computer. None until ob has
+    /// looked at all of them, with nothing missing.
+    programs: RefCell<Option<BTreeMap<String, Runs>>>,
     unsaid: RefCell<Option<String>>,
     /// Who is asked before the steps of a graph send a stored sign-in.
     guard: RefCell<Option<(covered::Guard, String)>>,
@@ -1388,8 +1559,11 @@ struct Deadline {
     /// Why the input of a graph broke off.
     input_broke: RefCell<Option<graph::Said>>,
     input_changed: tokio::sync::Notify,
-    /// The steps of a graph of which something may still run.
+    /// The steps of a graph of which something may still run, and what ob did not wait
+    /// for any longer.
     outlived: RefCell<Vec<String>>,
+    /// The tasks that may go on at a server, in lines.
+    tasks: RefCell<Vec<String>>,
     /// What was said of the bindings that a graph's operations use.
     chosen: RefCell<BTreeSet<(String, String)>>,
     /// The warnings of a graph's steps.
@@ -1432,6 +1606,18 @@ impl Deadline {
             _ => Ok(()),
         }
     }
+    /// Server and task are what others wrote, and are shown whole: the person needs the
+    /// exact id. ob does not know whether the task does go on.
+    fn leaves(&self, left: &kinds::LeftTask) {
+        let shown = |text: &str| text::visible(&quoted(text)).into_owned();
+        let (server, task) = (shown(&left.server), shown(&left.task));
+        let line = format!("a task may go on at {server}: {task}");
+        let mut tasks = self.tasks.borrow_mut();
+        if !tasks.contains(&line) {
+            tasks.push(line);
+        }
+    }
+
     /// The call's result. A response the deadline left in hand that could only
     /// lead to another request, such as a redirect, missed the deadline.
     fn answer(&self, opts: &Options<'_>, result: Result<u8>) -> Result<u8> {
@@ -1478,6 +1664,8 @@ impl Deadline {
     fn effect(&self) -> (u8, &'static str) {
         if self.dispatches.may_have_taken_effect() {
             (1, TAKEN_EFFECT)
+        } else if self.dispatches.server_waits() {
+            (1, NOT_CALLED)
         } else if self.dispatches.any() {
             (1, NO_CHANGE)
         } else {
@@ -1598,6 +1786,8 @@ impl Deadline {
         Self {
             #[cfg(unix)]
             signal_pending: Default::default(),
+            #[cfg(unix)]
+            heard: Default::default(),
             #[cfg(windows)]
             ctrl_c: Default::default(),
             #[cfg(windows)]
@@ -1626,6 +1816,7 @@ impl Deadline {
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
             outlived: RefCell::default(),
+            tasks: RefCell::default(),
             chosen: RefCell::default(),
             relayed: RefCell::default(),
             uses: RefCell::default(),
@@ -1990,7 +2181,8 @@ async fn select<'a, 'ctx: 'a>(
         )
     })?;
     deadline.kind.replace(Some(provider.kind().to_owned()));
-    deadline.runs.set(provider.runs_programs());
+    let runs = provider.runs_program(binding.source().value().get("data"));
+    deadline.runs.set(runs);
     deadline.document.replace(arg(opts.words, "obi").to_owned());
     deadline.gives_context.set(opts.context.is_some());
     let itself = crate::programs::itself(&opts.exact, &binding.source());
@@ -2084,7 +2276,7 @@ async fn execute(
         call.deadline.approval.set(Some(Approval::new(opts)));
         let guard = || (call.guard(), opts.operation.to_owned());
         (call.deadline.guard).replace(call.guards_steps().then(guard));
-        let (outcome, mut explanation) = kinds::observe_attempt(
+        let (outcome, mut explanation, mask) = kinds::observe_attempt(
             opts.may_ask(),
             context.as_ref().map(|ctx| ctx.value().value().clone()),
             async {
@@ -2103,6 +2295,11 @@ async fn execute(
                 };
                 // A stop can end the call before what follows says it.
                 let _unsaved = Unsaved(call);
+                let handed = HandsOver {
+                    call,
+                    control: &observed,
+                    written: Cell::new(false),
+                };
                 let result = crate::install::answer::run(
                     answer,
                     call.deadline
@@ -2113,6 +2310,7 @@ async fn execute(
                         )),
                 )
                 .await;
+                handed.written.set(matches!(&result, Ok((None, _))));
                 if let Some(pending) = held.pending.take() {
                     if matches!(&result, Ok((Some(e), _)) if e.code() == "CONTEXT_REQUIRED") {
                         held.superseded = Some(pending);
@@ -2145,7 +2343,8 @@ async fn execute(
                     control: &observed,
                 };
                 let explanation = call.provider.explain(end, Some(&advice));
-                Ok::<_, Error>((outcome, explanation))
+                let mask = outcome.is_some().then(kinds::Exchange::credential_mask);
+                Ok::<_, Error>((outcome, explanation, mask))
             },
         )
         .await?;
@@ -2188,7 +2387,19 @@ async fn execute(
                 }
                 // A challenge is the binding's, unless the kind carrying the
                 // call to a delegate raised it, which no answer reaches.
-                let carrier = call.provider.carrier(&error);
+                let mut carrier = call.provider.carrier(&error);
+                // Whose answer a delegate gives, ob cannot tell. The steps of a graph were
+                // masked one by one.
+                let by_a_kind = call.provider.errors_are_its_own()
+                    && !makes_calls
+                    && !explanation.operations_own;
+                let error = match mask {
+                    Some(mask) if by_a_kind || carrier.is_some() => {
+                        carrier = carrier.map(|carrier| mask.carrier(carrier));
+                        mask.error(error)
+                    }
+                    _ => error,
+                };
                 // The interface has both codes assert that there was no effect.
                 if matches!(error.code(), "CONTEXT_REQUIRED" | "ERR_REFUSED") {
                     call.deadline.dispatches.ended_without_effect();
@@ -3412,6 +3623,23 @@ impl Call<'_> {
     }
 }
 
+/// Says of a task that it may go on, where the call ends before all of its output was
+/// written. Nobody knows then whether the caller has its id.
+struct HandsOver<'a> {
+    call: &'a Call<'a>,
+    control: &'a openbindings_invocation::InvocationControl,
+    written: Cell<bool>,
+}
+impl Drop for HandsOver<'_> {
+    fn drop(&mut self) {
+        if !self.written.get()
+            && let Some(left) = self.call.provider.handed_over(self.control)
+        {
+            self.call.deadline.leaves(&left);
+        }
+    }
+}
+
 /// Says of an answer that it is not stored, where the call ends in between.
 struct Unsaved<'a>(&'a Call<'a>);
 impl Drop for Unsaved<'_> {
@@ -4098,7 +4326,7 @@ impl Call<'_> {
                     return Ok(None);
                 }
                 Err(e) => {
-                    let carrier = self.provider.carrier(&e);
+                    let mut carrier = self.provider.carrier(&e);
                     let unsaid = e.data().is_none() || self.provider.makes_calls();
                     let explanation = if carrier.is_none() && e.code() == "ERR_REFUSED" && unsaid {
                         let mut request = BindingRequest::new(
@@ -4117,6 +4345,16 @@ impl Call<'_> {
                         ))
                     } else {
                         None
+                    };
+                    // A delegate gets what a person answered, and its answer or its own
+                    // binding's error can repeat that. A kind of ob's own sends nothing here.
+                    let e = match context.as_ref().filter(|_| carrier.is_some()) {
+                        Some(given) => {
+                            let mask = kinds::CredentialMask::of(given.value().value().view());
+                            carrier = carrier.map(|carrier| mask.carrier(carrier));
+                            mask.error(e)
+                        }
+                        None => e,
                     };
                     return Err(terminal(
                         &e,
@@ -4261,6 +4499,12 @@ impl Call<'_> {
         }
     }
 
+    /// Whether the call runs a program that ob asks about itself.
+    fn runs_program(&self) -> bool {
+        let source = self.binding.source();
+        self.provider.runs_program(source.value().get("data"))
+    }
+
     /// What the call would run on this computer, if its kind runs something and
     /// ob can tell. A call that ob would refuse is refused here in its words.
     async fn planned(
@@ -4268,11 +4512,15 @@ impl Call<'_> {
         context: Option<&Context>,
         inputs: &mut [input::Input],
     ) -> Result<Option<kinds::Planned>> {
-        if !self.provider.runs_programs() {
+        if !self.runs_program() {
             return Ok(None);
         }
-        // A second value is enough to know that the kind refuses it.
-        let values = input::first(inputs, 2).await?;
+        let values = if self.provider.plan_reads_input() {
+            // A second value is enough to know that the kind refuses it.
+            input::first(inputs, 2).await?
+        } else {
+            Vec::new()
+        };
         let mut request = BindingRequest::new(self.binding.document().clone(), self.binding.key());
         request.context = context.cloned();
         let planned = self.provider.plan(&request, &values).transpose();
@@ -4292,16 +4540,16 @@ impl Call<'_> {
         if let Some(unsaid) = self.deadline.unsaid.take() {
             self.warnings.warn(unsaid);
         }
-        let programs = match self.provider.makes_calls() {
-            true => {
-                let programs = self.deadline.programs.borrow();
+        // Left out as `run` is, as long as they are not known.
+        let programs = match &*self.deadline.programs.borrow() {
+            Some(programs) if self.provider.makes_calls() => {
                 let programs = programs
                     .iter()
                     .map(|(operation, runs)| runs.json(operation));
                 let programs: serde_json::Value = programs.collect();
                 format!(",\"programs\":{programs}")
             }
-            false => String::new(),
+            _ => String::new(),
         };
         // Keep the exact challenge, compacting only when its whitespace would split the report.
         let value = carrier(raw.as_deref().unwrap_or("null"));
@@ -4317,6 +4565,9 @@ impl Call<'_> {
                     "environment": planned.environment,
                     "stdin": planned.input,
                 });
+                if let Some(added) = &planned.talks {
+                    run["addedVariables"] = serde_json::json!(added);
+                }
                 let inside = planned.in_memory.as_ref().map_err(String::as_str);
                 (run.as_object_mut().expect("an object")).extend(delivery_members(inside));
                 format!(",\"run\":{run}")
@@ -4334,11 +4585,11 @@ impl Call<'_> {
     /// leads to a program, or to a server that is barred for it, as far as the document
     /// shows that. The transport judges each request again.
     async fn may_go(&self, context: Option<&Context>, control: &CancellationToken) -> Result<()> {
-        let Some(from) = handed_out() else {
+        let Some(from) = self.deadline.handed_out.borrow().clone() else {
             return Ok(());
         };
         let binding = quoted(self.binding.key());
-        if self.provider.runs_programs() {
+        if self.runs_program() {
             let what = format!("{binding} runs a program on this computer");
             return Err(barred(&what, NOT_STARTED));
         }
@@ -4346,7 +4597,8 @@ impl Call<'_> {
         if self.provider.makes_calls() {
             return Ok(());
         }
-        if self.runs_something(control).await?.is_some() {
+        // A kind that ob asks about its programs has told that this source runs none.
+        if !self.provider.runs_programs() && self.runs_something(control).await?.is_some() {
             let what = format!("{binding} runs something on this computer");
             return Err(barred(&what, "It was not started"));
         }
@@ -4358,7 +4610,12 @@ impl Call<'_> {
             return Err(barred(&what, "The delegate was not called"));
         }
         let context = context.map(|it| it.value().value());
-        let led = self.provider.leads_to(&self.binding, context);
+        let Some(led) = self.provider.leads_to(&self.binding, context) else {
+            let kind = text::visible(self.provider.kind()).into_owned();
+            let what =
+                format!("{binding} is of kind {kind}, which does not tell ob where its calls go");
+            return Err(barred(&what, NOT_SENT));
+        };
         let judge = |to: &LeadsTo| {
             let url = to.url.as_ref()?;
             let route = crate::network::proxy::route(url.as_str()).ok()?;
@@ -4543,6 +4800,43 @@ impl Call<'_> {
             Some(path) => format!("the object in {}", text::shell(path)),
             None => "the object given on standard input".into(),
         })
+    }
+    /// How a person gives a value that a server may accept, after the hints on the value.
+    fn gives_another(&self, value: kinds::AnotherValue, hints: &mut Vec<String>) {
+        let is_step = Run::here().step().is_some();
+        let undeclared = value == kinds::AnotherValue::Undeclared;
+        if undeclared && let Some(name) = self.opts.doc.strip_prefix("interface:") {
+            hints.insert(
+                0,
+                format!(
+                    "ob show interface:{name} -F json prints the registered interface. Save it as a file, change that, and ob runtime update {name} <file> puts it in place"
+                ),
+            );
+        } else if undeclared && self.deadline.handed_out.borrow().is_some() {
+            // What is stored for the address does not go with the file.
+            hints.insert(
+                0,
+                format!(
+                    "ob get {} saves the interface as a file of yours, which you can change",
+                    text::shell(&obi::typed(self.opts.doc))
+                ),
+            );
+            hints.push(format!(
+                "ob context set <file> {} - stores it for that file",
+                text::shell(&self.binding.source_key())
+            ));
+            return;
+        }
+        hints.push(match self.one_call() {
+            Some(given) if !is_step => format!("correct {given}"),
+            _ if self.opts.doc == "-" => "give --context @FILE for this call".into(),
+            // Only stored context reaches a step.
+            _ if is_step => self.set_stores(None, true),
+            _ => format!(
+                "{}. For one call, supply it with --context @FILE",
+                self.set_stores(None, true)
+            ),
+        });
     }
     /// Why the binding cannot proceed: one sentence for invoke and
     /// --preflight alike (STYLE S4), with the producer's message after it.
@@ -5341,7 +5635,10 @@ pub(crate) async fn refresh_preflight(
         withheld: Vec::new(),
         withdrawn: false,
     };
-    let Some(challenge) = predicted(provider, binding, context, &mut held).await? else {
+    // What a call would need, so it is asked as in one, and the file is the person's own.
+    let as_in_a_call = Rc::new(Deadline::new(None));
+    let predicted = predicted(provider, binding, context, &mut held);
+    let Some(challenge) = INVOKE_DEADLINE.scope(as_in_a_call, predicted).await? else {
         return Some(ContextNeed::NoChallenge);
     };
     let choice = prompt::choice_only(
@@ -5733,6 +6030,8 @@ fn terminal(
         status == 1 && opened && call.deadline.dispatches.may_have_taken_effect();
     let sentence = if may_have_taken_effect {
         sentence + TAKEN_EFFECT
+    } else if opened && call.deadline.dispatches.server_waits() {
+        sentence + NOT_CALLED
     } else {
         sentence
     };
@@ -5772,15 +6071,18 @@ fn terminal(
         error.report.diagnostic.clone_from(&why.diagnostic);
         error.report.text_details.clone_from(&why.text_details);
         error.hints.extend(why.hints.iter().cloned());
+        if let Some(value) = why.another_value {
+            call.gives_another(value, &mut error.hints);
+        }
     }
-    if may_have_taken_effect
-        && let Some(diagnostic) = &error.report.diagnostic
-        && matches!(
+    let refused_late = explanation.is_some_and(|why| why.refused_late) && carrier.is_none();
+    let may_retry = error.report.diagnostic.as_ref().is_some_and(|diagnostic| {
+        matches!(
             diagnostic.get("status").and_then(serde_json::Value::as_u64),
             Some(429 | 503)
-        )
-        && diagnostic.contains_key("retryAfter")
-    {
+        ) && diagnostic.contains_key("retryAfter")
+    });
+    if may_have_taken_effect && (refused_late || may_retry) {
         error.hints.insert(
             0,
             "check whether the call took effect before sending it again".into(),
@@ -5919,10 +6221,9 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         let (status, effect) = deadline.effect();
         error.status = status;
         error.message.push_str("; ob cancelled the call");
-        error.message.push_str(match status {
-            2 => effect,
-            _ if deadline.dispatches.may_have_taken_effect() => ", which may have taken effect",
-            _ => NO_CHANGE,
+        error.message.push_str(match effect {
+            TAKEN_EFFECT => ", which may have taken effect",
+            other => other,
         });
         error
     };
@@ -6029,6 +6330,75 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A task of its own does not know of the call that began it, and must not take
+    /// that for a call of the person's own file.
+    #[tokio::test]
+    async fn only_a_call_knows_what_handed_out_its_interface() {
+        assert_eq!(handed_out(), Err(NotInACall));
+        in_a_call(async { assert_eq!(handed_out(), Ok(None)) }).await;
+        // Work of ob's own says so, and what it leaves behind does not have that.
+        let apart = async || {
+            let apart = tokio::spawn(async { handed_out() == Err(NotInACall) });
+            assert!(apart.await.unwrap());
+        };
+        for why in [OwnRequest::AsksDelegate, OwnRequest::SourceCommand] {
+            without_a_call(why, async {
+                assert_eq!(handed_out(), Ok(None));
+                apart().await;
+            })
+            .await;
+        }
+        let url = url::Url::parse("https://api.example.com/obi.json").unwrap();
+        let by = HandedOut::by(&url, None);
+        in_a_call_from(by.clone().unwrap(), async {
+            assert_eq!(handed_out(), Ok(by.clone()));
+            apart().await;
+            // In a call it does not loosen the call's rule.
+            let asked = without_a_call(OwnRequest::AsksDelegate, async { handed_out() });
+            assert_eq!(asked.await, Ok(by));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn no_program_starts_from_an_address_or_without_a_call() {
+        let run = ob_tool::Run {
+            tool: ob_tool::Tool {
+                name: "noter".into(),
+                program: None,
+            },
+            words: vec![],
+            input: None,
+            folder: None,
+            environment: None,
+        };
+        let start = ob_tool::Start::of(&run, "noter".as_ref(), "/".as_ref());
+        let refused = Err("noter was not allowed to run".to_owned());
+        assert_eq!(allow_program(&start).await, refused);
+        assert!(bars_programs());
+        // To look, however often, uses up nothing.
+        let looks_and_starts = async {
+            assert!(!bars_programs() && !bars_programs());
+            allow_program(&start).await
+        };
+        assert_eq!(in_a_call(looks_and_starts).await, Ok(()));
+        let asks_a_delegate = async {
+            assert!(bars_programs());
+            allow_program(&start).await
+        };
+        let asks_a_delegate = without_a_call(OwnRequest::AsksDelegate, asks_a_delegate);
+        assert_eq!(asks_a_delegate.await, refused);
+        let url = url::Url::parse("https://api.example.com/obi.json").unwrap();
+        let by = HandedOut::by(&url, None).unwrap();
+        let from_an_address = async {
+            assert!(bars_programs());
+            allow_program(&start).await
+        };
+        let why = in_a_call_from(by, from_an_address).await.unwrap_err();
+        let said = "the call runs noter, a program on this computer. Somebody else can change";
+        assert!(why.starts_with(said), "{why}");
+    }
 
     #[tokio::test]
     async fn a_late_document_hop_keeps_the_previous_response_status() {

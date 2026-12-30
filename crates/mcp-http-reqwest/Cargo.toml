@@ -1,0 +1,25 @@
+# The sources are copies, with their digests in crates/mcp-copies.sha256. This file is ob's.
+[package]
+name = "mcp-streamable-http-reqwest"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A host for the MCP HTTP engine on reqwest, for the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+mcp-streamable-http = { path = "../mcp-http" }
+same-address = { path = "../same-address" }
+bytes = "1"
+http = "1.5.0"
+http-body = "1"
+# These two features and no other: features add up in one program.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "form"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
+# Only the two traits, for the one thing that reqwest does not tell: whether a connection was made.
+tower-layer = "0.3"
+tower-service = "0.3"

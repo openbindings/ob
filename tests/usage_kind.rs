@@ -650,6 +650,58 @@ fn a_list_of_commands_offers_what_ob_can_call() {
     assert_eq!(desk.starts(), 0);
 }
 
+/// The list follows a reference as a call does. Where a call is refused because ob
+/// cannot follow one, nothing is offered.
+#[test]
+fn a_list_of_commands_follows_references_as_a_call_does() {
+    let desk = Desk::new();
+    let to = |place: &str| json!({"$ref": place});
+    let mut plain = obi();
+    // One that ob cannot call, so that both parts of the answer count.
+    plain["bindings"]["wait.notes"]["data"]["command"] = json!("gone");
+    let list = |document: &Value| {
+        desk.write("notes.obi.json", &document.to_string());
+        desk.run(&["describe", "notes.obi.json"])
+    };
+    let whole = list(&plain);
+    assert_eq!(whole.code, Some(0), "{whole:?}");
+    assert!(whole.out.contains("addNote"), "{whole:?}");
+    assert!(
+        whole.err.contains("left out wait: cannot be called"),
+        "{whole:?}"
+    );
+    let (map, key) = (["bindings", "sources"], ["addNote.notes", "cli"]);
+    for behind in [&[0][..], &[1], &[0, 1]] {
+        let mut document = plain.clone();
+        for &at in behind {
+            let entry = document[map[at]][key[at]].take();
+            document[format!("x-{at}")] = entry;
+            // Over one more step.
+            document[format!("x-to-{at}")] = to(&format!("#/x-{at}"));
+            document[map[at]][key[at]] = to(&format!("#/x-to-{at}"));
+        }
+        let same = list(&document);
+        assert_eq!(
+            (&same.out, &same.err),
+            (&whole.out, &whole.err),
+            "{behind:?}"
+        );
+    }
+    for at in [0, 1] {
+        for place in ["https://a.test/obi.json#/x", "#/x-round"] {
+            let mut document = plain.clone();
+            document["x-round"] = to("#/x-round");
+            document[map[at]][key[at]] = to(place);
+            let none = list(&document);
+            assert_ne!(none.code, Some(0), "{none:?}");
+            assert_eq!(none.out, "", "{none:?}");
+            let call = desk.run(&["invoke", "notes.obi.json", "addNote", "--input", NOTE]);
+            assert_ne!(call.code, Some(0), "{call:?}");
+        }
+    }
+    assert_eq!(desk.starts(), 0);
+}
+
 /// Whoever gives an interface a key is told where that interface came
 /// from, as its help tells them, and never what the address kept secret.
 #[test]
@@ -724,7 +776,7 @@ fn programs_help_distinguishes_a_local_merge_from_a_fetched_one() {
     assert_eq!(help.code, Some(0), "{help:?}");
     let text = help.out.replace('\n', " ");
     for part in [
-        "ob merge reads the other OBI from an address, it warns about new Usage bindings",
+        "ob merge reads the other OBI from an address, it warns about new bindings that run a program",
         "changes to their operation name, binding data or source data",
         "Changing only the source key does not trigger this warning",
         "merge from a file or standard input or copy a source from a file, you get no such warning",
@@ -1540,6 +1592,41 @@ fn a_failure_after_the_start_says_what_the_tool_said() {
         end.out,
         "{\"kind\":\"error\",\"binding\":\"addNote.notes\",\"error\":{\"code\":\"openbindings.usage.status\"}}\n"
     );
+}
+
+/// What a tool answers is its own, also where that is a value from context. Its error
+/// has nothing of it but the code.
+#[cfg(unix)]
+#[test]
+fn a_tool_that_repeats_a_value_from_context_is_given_as_it_came() {
+    let desk = Desk::new();
+    desk.script(
+        "notes",
+        "#!/bin/sh\nprintf '%s' \"$KEY\"\nexit \"$STATUS\"\n",
+    );
+    let call = ["invoke", "notes.obi.json", "addNote", "--input", NOTE];
+    let call = [&call[..], &["--context", "@context", "--frames"]].concat();
+    for (status, code, frame) in [
+        (
+            "0",
+            0,
+            r#"{"kind":"output","binding":"addNote.notes","value":"made-up-key"}"#,
+        ),
+        (
+            "7",
+            1,
+            r#"{"kind":"error","binding":"addNote.notes","error":{"code":"openbindings.usage.status"}}"#,
+        ),
+    ] {
+        let context = json!({"environment": {"KEY": "made-up-key", "STATUS": status}});
+        desk.write("context", &context.to_string());
+        let end = desk.run(&call);
+        assert_eq!(
+            (end.code, end.out.lines().next()),
+            (Some(code), Some(frame)),
+            "{end:?}"
+        );
+    }
 }
 
 /// The tool ran, so its output cannot be shown again. The message says what the

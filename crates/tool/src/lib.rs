@@ -38,6 +38,7 @@ use std::{ops::ControlFlow, path::PathBuf};
 
 mod memory;
 mod process;
+pub mod talk;
 pub use memory::{
     Code, Entered, Memory, Messages, Output, Stop, Together, enter, enter_whole, has_room,
 };

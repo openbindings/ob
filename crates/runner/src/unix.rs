@@ -8,7 +8,7 @@
 //! last, after the last signal. Until then no stranger can have the group's ID,
 //! and only that is ever signalled, never a process by its own.
 use crate::{
-    NotStarted, Program,
+    Hurry, NotStarted, Program,
     exchange::{CHUNK, Pipes},
 };
 use rustix::{
@@ -21,7 +21,8 @@ use std::collections::HashMap;
 use std::{
     env,
     ffi::{CString, OsString, c_char},
-    fs, io,
+    fs,
+    io::{self, PipeReader, PipeWriter},
     os::unix::{ffi::OsStringExt, process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
@@ -57,6 +58,8 @@ static STARTING: Mutex<()> = Mutex::new(());
 
 pub type Reader = Receiver;
 pub type Writer = Sender;
+/// This process's end of a pipe that the program writes to, for a thread that waits.
+pub type Output = PipeReader;
 
 /// A started program.
 pub struct Process {
@@ -67,6 +70,38 @@ pub struct Process {
 
 impl Process {
     pub fn start(program: &Program<'_>) -> Result<(Self, Pipes), NotStarted> {
+        Self::begin(program, &[], program.stdin.is_some(), |ends| {
+            let stdin = ends.stdin.map(|end| Sender::from_owned_fd(end.into()));
+            Ok(Pipes {
+                stdin: stdin.transpose()?,
+                stdout: Some(Receiver::from_owned_fd(ends.stdout.into())?),
+                stderr: Some(Receiver::from_owned_fd(ends.stderr.into())?),
+            })
+        })
+    }
+
+    /// The same for a program that is talked to. `messages` takes its standard error
+    /// before it runs.
+    pub fn talk(
+        program: &Program<'_>,
+        added: &[(String, String)],
+        messages: impl FnOnce(Output) -> io::Result<()>,
+    ) -> Result<(Self, (PipeWriter, Output)), NotStarted> {
+        Self::begin(program, added, true, |ends| {
+            messages(ends.stderr)?;
+            let stdin = ends.stdin.ok_or(io::ErrorKind::NotConnected)?;
+            Ok((stdin, ends.stdout))
+        })
+    }
+
+    /// `given` says whether it gets an input, and `take` makes of this process's ends
+    /// of the pipes what is wanted of them.
+    fn begin<T>(
+        program: &Program<'_>,
+        added: &[(String, String)],
+        given: bool,
+        take: impl FnOnce(Ends) -> io::Result<T>,
+    ) -> Result<(Self, T), NotStarted> {
         access(program.folder, Access::EXEC_OK).map_err(|why| NotStarted::Folder(why.into()))?;
         // What can fail is done first, so that a failure means nothing ran.
         // Listening also ends an inherited wish to ignore the end of children,
@@ -77,7 +112,7 @@ impl Process {
         let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut command = Command::new(program.file);
         command.current_dir(program.folder);
-        let image = Image::new(program).map_err(NotStarted::File)?;
+        let image = Image::new(program, added).map_err(NotStarted::File)?;
         // SAFETY: between fork and exec this makes two system calls. It takes
         // no lock and allocates nothing.
         unsafe {
@@ -87,18 +122,13 @@ impl Process {
             })
         };
 
-        let (stdin, stdout, stderr) =
-            connect(&mut command, program.stdin.is_some()).map_err(NotStarted::Setup)?;
+        let ends = connect(&mut command, given).and_then(take);
+        let ends = ends.map_err(NotStarted::Setup)?;
         let child = command.spawn().map_err(|why| match why.raw_os_error() {
             Some(libc::ENOEXEC) => NotStarted::NotAProgram,
             _ => NotStarted::File(why),
         })?;
-        let pipes = Pipes {
-            stdin,
-            stdout: Some(stdout),
-            stderr: Some(stderr),
-        };
-        Ok((Self { child, ended }, pipes))
+        Ok((Self { child, ended }, ends))
     }
 
     /// Waits until the program has ended.
@@ -111,16 +141,21 @@ impl Process {
         }
     }
 
+    /// Whether the program has ended and nobody is left in its group.
+    pub fn is_over(&self) -> bool {
+        has_ended(&self.child) && !inhabited(Path::new("/proc"), pid(&self.child))
+    }
+
     /// Collects a program that has ended. What it left behind goes on.
     pub fn collect(&mut self) -> io::Result<ExitStatus> {
         self.child.wait()
     }
 
     /// Ask everything in the group to end and, after a while, kill what is
-    /// left. This blocks the thread, as a dropped call can await nothing. It is
-    /// false if some of the group may still run.
-    pub fn stop(&mut self, limit: Duration, pipes: &mut Pipes) -> bool {
-        self.signal_until_quiet(pipes, Signal::TERM, limit, 1);
+    /// left. `hurry` ends that while. This blocks the thread, as a dropped call can
+    /// await nothing. It is false if some of the group may still run.
+    pub fn stop(&mut self, limit: Duration, hurry: &Hurry, pipes: &mut Pipes) -> bool {
+        self.signal_until_quiet(pipes, Signal::TERM, limit, hurry, 1);
         let gone = self.kill(pipes, KILLED);
         // Not a wait: a program that could not be killed is left to the system,
         // which collects it once ob has ended.
@@ -139,7 +174,7 @@ impl Process {
     /// missed.
     #[cfg(not(target_vendor = "apple"))]
     fn kill(&mut self, pipes: &mut Pipes, limit: Duration) -> bool {
-        self.signal_until_quiet(pipes, Signal::KILL, limit, KILLS)
+        self.signal_until_quiet(pipes, Signal::KILL, limit, &Hurry::default(), KILLS)
     }
 
     /// On macOS a process can start another while the signal goes round, and
@@ -212,13 +247,14 @@ impl Process {
     }
 
     /// Send the signal `times` times at least and, if that is more than once,
-    /// until all is quiet or the limit passes: the outputs are closed, and the
-    /// whole group has ended. The last alone decides what this returns.
+    /// until all is quiet, the limit passes or `hurry` comes: the outputs are closed,
+    /// and the whole group has ended. The last alone decides what this returns.
     fn signal_until_quiet(
         &mut self,
         pipes: &mut Pipes,
         signal: Signal,
         limit: Duration,
+        hurry: &Hurry,
         times: usize,
     ) -> bool {
         let limit = Instant::now() + limit;
@@ -239,10 +275,9 @@ impl Process {
             // Both are read, so that a program held by a full pipe goes on.
             let closed =
                 closed(&mut pipes.stdout, &mut scrap) & closed(&mut pipes.stderr, &mut scrap);
-            let late = Instant::now() >= limit;
+            let late = Instant::now() >= limit || hurry.is_on();
             if late || sent >= times && closed {
-                let gone =
-                    has_ended(&self.child) && !inhabited(Path::new("/proc"), pid(&self.child));
+                let gone = self.is_over();
                 if gone || late {
                     return gone;
                 }
@@ -265,7 +300,7 @@ struct Image {
 unsafe impl Send for Image {}
 unsafe impl Sync for Image {}
 impl Image {
-    fn new(program: &Program<'_>) -> io::Result<Self> {
+    fn new(program: &Program<'_>, added: &[(String, String)]) -> io::Result<Self> {
         let file = CString::new(program.file.as_os_str().as_encoded_bytes())?;
         let mut texts = vec![file.clone()];
         for word in program.words {
@@ -275,12 +310,15 @@ impl Image {
         let variable = |(name, value): (OsString, OsString)| {
             CString::new([name.into_vec(), value.into_vec()].join(&b'='))
         };
-        let given: Vec<(OsString, OsString)> = match program.environment {
-            None => env::vars_os().collect(),
-            Some(given) => (given.iter())
-                .map(|(name, value)| (name.into(), value.into()))
-                .collect(),
+        let system = |(name, value): &(String, String)| -> (OsString, OsString) {
+            (name.into(), value.into())
         };
+        let mut given: Vec<(OsString, OsString)> = match program.environment {
+            None => env::vars_os().collect(),
+            Some(given) => given.iter().map(system).collect(),
+        };
+        given.retain(|(name, _)| !added.iter().any(|(new, _)| name == new.as_str()));
+        given.extend(added.iter().map(system));
         let marked = |name: &OsString| program.mark.is_some_and(|(mark, _)| name == mark);
         for one in given.into_iter().filter(|(name, _)| !marked(name)) {
             texts.push(variable(one)?);
@@ -317,11 +355,11 @@ impl Image {
 
 /// A pipe for each of the program's standard streams, but the null device for
 /// an input it is not given.
-fn connect(command: &mut Command, given: bool) -> io::Result<(Option<Sender>, Receiver, Receiver)> {
+fn connect(command: &mut Command, given: bool) -> io::Result<Ends> {
     let stdin = if given {
         let (theirs, stdin) = io::pipe()?;
         command.stdin(theirs);
-        Some(Sender::from_owned_fd(stdin.into())?)
+        Some(stdin)
     } else {
         command.stdin(Stdio::null());
         None
@@ -330,11 +368,18 @@ fn connect(command: &mut Command, given: bool) -> io::Result<(Option<Sender>, Re
     command.stdout(theirs);
     let (stderr, theirs) = io::pipe()?;
     command.stderr(theirs);
-    Ok((
+    Ok(Ends {
         stdin,
-        Receiver::from_owned_fd(stdout.into())?,
-        Receiver::from_owned_fd(stderr.into())?,
-    ))
+        stdout,
+        stderr,
+    })
+}
+
+/// This process's ends of the pipes, as the system gives them.
+struct Ends {
+    stdin: Option<PipeWriter>,
+    stdout: PipeReader,
+    stderr: PipeReader,
 }
 
 fn pid(child: &Child) -> Pid {
@@ -512,11 +557,12 @@ mod tests {
             environment: None,
             mark: None,
         };
+        let hurry = Hurry::default();
         for ask in [true, false] {
             let (mut running, mut pipes) = Process::start(&program).unwrap();
             let begun = Instant::now();
             let gone = match ask {
-                true => running.signal_until_quiet(&mut pipes, Signal::TERM, much, 1),
+                true => running.signal_until_quiet(&mut pipes, Signal::TERM, much, &hurry, 1),
                 false => running.kill(&mut pipes, much),
             };
             let took = begun.elapsed();
@@ -544,10 +590,17 @@ mod tests {
         while !folder.path().join("ready").exists() {
             thread::sleep(LOOK);
         }
-        assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, LOOK, 1));
+        let hurry = Hurry::default();
+        assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, LOOK, &hurry, 1));
         // On Linux a kill is this with another signal. The program does not end for
         // this one, so somebody is left for certain.
-        assert!(!running.signal_until_quiet(&mut pipes, Signal::TERM, Duration::ZERO, KILLS));
+        assert!(!running.signal_until_quiet(
+            &mut pipes,
+            Signal::TERM,
+            Duration::ZERO,
+            &hurry,
+            KILLS
+        ));
         // A kill can end the program before it looks, and then says so in truth.
         let gone = running.kill(&mut pipes, Duration::ZERO);
         assert!(!gone || has_ended(&running.child));
@@ -594,7 +647,7 @@ mod tests {
         };
         let (mut running, mut pipes) = Process::start(&program).unwrap();
         process::waitpid(Some(pid(&running.child)), process::WaitOptions::empty()).unwrap();
-        assert!(!running.stop(Limits::default().stop, &mut pipes));
+        assert!(!running.stop(Limits::default().stop, &Hurry::default(), &mut pipes));
         let left = std::fs::read_to_string(folder.path().join("left")).unwrap();
         let left = Pid::from_raw(left.trim().parse().unwrap()).unwrap();
         // One that was signalled may take a moment to go.

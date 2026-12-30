@@ -1,6 +1,6 @@
 pub(crate) mod carry;
 mod challenge;
-pub(crate) use invoke::document_read_status;
+pub(crate) use invoke::{document_read_status, dropped_by_signals};
 pub(crate) mod context;
 mod covered;
 mod credentials;
@@ -18,14 +18,16 @@ pub(crate) use graph::{
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 pub(crate) use invoke::{
-    ContextNeed, allow_program, answered_by_deadline, bar_call, confirm_call, delivered,
-    handed_out, has_deadline, invocation_checkpoint, itself, refresh_preflight, saved_file_hint,
+    ContextNeed, OwnRequest, allow_program, answered_by_deadline, bar_call, bars_programs,
+    confirm_call, delivered, handed_out, has_deadline, invocation_checkpoint, itself, leaves_task,
+    noticed, refresh_preflight, saved_file_hint, without_a_call,
 };
 #[cfg(test)]
 pub(crate) use invoke::{in_a_call, in_a_call_from};
 mod oauth;
 use oauth::Renewal;
 pub(crate) mod prompt;
+pub(crate) mod pulls;
 #[cfg(any(windows, test))]
 mod sealed;
 pub(crate) mod store;
@@ -424,10 +426,8 @@ fn arg<'a>(m: &'a ArgMatches, key: &str) -> &'a str {
         .map(String::as_str)
         .unwrap_or_default()
 }
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    Ok(tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?)
+fn runtime() -> Result<crate::network::Runtime> {
+    Ok(crate::network::Runtime::new()?)
 }
 fn load(name: &str, warnings: &Warnings) -> Result<Loaded> {
     let loaded = obi::Reader::new(warnings).read(name)?;

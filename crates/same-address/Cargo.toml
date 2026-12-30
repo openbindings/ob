@@ -1,0 +1,12 @@
+# The sources are copies, with their digests in crates/mcp-copies.sha256. This file is ob's.
+[package]
+name = "same-address"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Whether two addresses are the same, for the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"

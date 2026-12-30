@@ -1,8 +1,8 @@
 # OpenBindings CLI (`ob`)
 
-This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes six built-in previews. Four of them, `local.openapi-3.2.r4`, `local.openapi-3.1.r3`, `local.openapi-3.0.r3` and `local.openapi-2.0.r3`, are for their respective OpenAPI and Swagger 2.0 descriptions and the HTTP APIs they describe. A fifth, `local.usage-7.7.r1`, runs [command-line programs](docs/command-line-programs.md) on this computer. A sixth, `local.operation-graph.r1`, makes [one operation out of others](docs/operation-graphs.md) of the same document. Other tools can be registered for jobs with `ob delegate add`. A 3.2 description gets `local.openapi-3.2.r4` automatically, which gives one value per record of an NDJSON or other sequence response. A 3.0 or 3.1 binding can ask for the same. [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md) explains it and how to move old development files from the retired `local.openapi-3.2.r3`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
+This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes seven built-in previews. Four of them, `local.openapi-3.2.r4`, `local.openapi-3.1.r3`, `local.openapi-3.0.r3` and `local.openapi-2.0.r3`, are for their respective OpenAPI and Swagger 2.0 descriptions and the HTTP APIs they describe. A fifth, `local.usage-7.7.r1`, runs [command-line programs](docs/command-line-programs.md) on this computer. A sixth, `local.mcp.r1`, calls MCP servers at an address or as programs on this computer. A seventh, `local.operation-graph.r1`, makes [one operation out of others](docs/operation-graphs.md) of the same document. Other tools can be registered for jobs with `ob delegate add`. A 3.2 description gets `local.openapi-3.2.r4` automatically, which gives one value per record of an NDJSON or other sequence response. A 3.0 or 3.1 binding can ask for the same. [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md) explains it and how to move old development files from the retired `local.openapi-3.2.r3`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
 
-ob does what needs OpenBindings, and you edit the file: ob has no command that adds, renames or removes a part of a document. Write a document in your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
+ob does what needs OpenBindings, and you edit the file. `ob source add`, `ob source pull` and `ob merge` bring parts into a document. For any other change, such as an operation of your own or a rename, use your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
 
 The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
 
@@ -10,7 +10,7 @@ A binding names its body's media type in `media` where the type decides what the
 
 The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
 
-`ob validate` checks conformance, examples, and values against operation schemas. With `--kinds`, it checks source and binding data against the matching descriptor. An unavailable descriptor gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full. `ob get <address> [<file>]` saves a published document exactly as it was served, and says which servers and programs its calls lead to.
+`ob validate` checks conformance. With `--examples` it also checks the examples, and with `--operation` the values you give against that operation's schemas. With `--kinds`, it checks source and binding data against the schemas of their kinds. A kind that `ob` finds no schemas for gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full. `ob get <address> [<file>]` saves a published document exactly as it was served, and says which servers and programs its calls lead to.
 
 `ob invoke` routes the supplied JSON values and prints each output as it arrives. It does not check the values against the operation's schemas. A binding can still refuse an input it cannot map or send. A completed call does not establish that a value meets the declared contract.
 
@@ -68,10 +68,10 @@ practice API's description:
 ./target/release/ob source pull preview.obi.json api --check -F json
 ```
 
-The first pull adds callable bindings to the preview. Read its report for
-omitted items and information lost in projection. The check compares the
-result with the stored description without editing the file. Keep the
-preview or discard it after inspection.
+The first pull adds callable bindings to the preview. Read its report
+for skipped items and for details that the preview cannot hold. The
+check compares the result with the stored description without editing
+the file. Keep the preview or discard it after inspection.
 
 With built-in OpenAPI 3.x support, look under each source's
 `supplementaryNotices` for `openbindings.openapi.receiver-inventory`.
@@ -89,19 +89,23 @@ provider needs.
 ## Use a document as a command
 
 With a file as its first word, `ob` has a command for each operation. Nothing
-is installed or registered:
+is installed or registered. With the preview from above:
 
 ```sh
-ob tasks.obi.json                                     # lists the commands
-ob tasks.obi.json create-task --help                  # its options, without a call
-ob tasks.obi.json create-task --payload.title "Fix the gate"
+./target/release/ob preview.obi.json                       # lists the commands
+./target/release/ob preview.obi.json create-task --help    # its options, without a call
 ```
+
+[Getting started](docs/getting-started.md) puts `ob` on your `PATH`, starts the
+service behind this description and calls it. The commands below use its
+`tasks.obi.json`.
 
 A word with a dot or a slash is a file, so a file never hides a command. An
 address works too, such as `ob https://api.example.com list-tasks`: `ob` reads the
 document there each time and keeps no copy. From an address it starts no program and
-calls nothing on this computer or in a private network. `ob get` saves a file, which
-has no such limit. `ob help commands` and `ob help programs` have the rules.
+calls nothing on this computer or in a private network, except the host and port that
+served it. `ob get` saves a file, which has no such limit. `ob help commands` and
+`ob help programs` have the rules.
 
 A shortcut is a word of your own for a file or an address, and works from any
 folder:
@@ -140,7 +144,7 @@ the conflicting shortcut. See the [practice example](docs/getting-started.md#giv
 
 | Area | Commands |
 | --- | --- |
-| Documents | `init`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
+| Documents | `init`, `get`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
 | Using a service | `invoke`, `describe`, `context` (`set`, `list`, `remove`), `list`, `shortcut` (`add`, `remove`) |
 | This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `describe`, `remove`, `expose`, `unexpose`, `update`, `restore`; a preview) |

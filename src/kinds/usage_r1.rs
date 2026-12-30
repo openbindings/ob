@@ -5,7 +5,7 @@ mod description;
 
 use super::{
     BindingCheck, BindingProblem, CallData, CallEnd, Destination, Explanation, Held, Provider,
-    Recalled, Registry, Uncallable, Unchecked,
+    Recalled, Registry, RunsFor, RunsPrograms, Uncallable, Unchecked,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
 use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Outline, Refusal};
@@ -55,6 +55,9 @@ pub struct Planned {
     pub environment: Option<Vec<String>>,
     /// Its standard input, or none if it gets no input.
     pub input: Option<String>,
+    /// The names of what it gets beside those, for a program that ob talks to while it
+    /// runs. None for one that has all of its input from the start.
+    pub talks: Option<Vec<String>>,
     /// Whether the host does it itself, in memory, and else why not.
     pub in_memory: Result<(), String>,
 }
@@ -66,6 +69,8 @@ pub struct Outlined {
     pub folder: PathBuf,
     /// The names of all its variables, or none if it gets ob's own.
     pub environment: Option<Vec<String>>,
+    /// As in [`Planned`].
+    pub talks: Option<Vec<String>>,
     pub fixed: Outline,
 }
 
@@ -80,6 +85,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let (plan, look) = (usage.clone(), usage.clone());
     let (reach, recall) = (usage.clone(), usage.clone());
     let (framing, outline) = (usage.clone(), usage.clone());
+    let named = usage.clone();
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_description_reader(Rc::new(description::Reader))
@@ -103,11 +109,21 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             let read = framing.with_binding(binding.document(), binding.key(), by_line);
             read.ok()
         }))
-        .with_outline(Rc::new(move |request| outline.outlined(request)))
-        .with_plan(Rc::new(move |request, input| {
-            let planned = plan.plan(request, input);
-            planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
-        }))
+        .with_programs(RunsPrograms {
+            sources: RunsFor::All,
+            // A file that ob cannot read can still name a program, for a call that
+            // reads it alone or for another ob.
+            named: Rc::new(move |source| {
+                let read = named.cli(source).map_err(|_| "Usage file");
+                read.map(|cli| cli.bin.clone())
+            }),
+            outline: Rc::new(move |request| outline.outlined(request)),
+            plan: Rc::new(move |request, input| {
+                let planned = plan.plan(request, input);
+                planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
+            }),
+            plan_reads_input: true,
+        })
         .with_reach(Rc::new(move |source, bindings| super::Reach {
             to: reach.reach(source, bindings),
             ..super::Reach::default()
@@ -320,6 +336,7 @@ impl<P: Programs> Usage<P> {
             file,
             folder,
             environment: names(run.environment),
+            talks: None,
             fixed,
         })
     }
@@ -385,6 +402,7 @@ impl<P: Programs> Usage<P> {
             file,
             folder,
             environment: names(run.environment),
+            talks: None,
             input: (run.input).map(|input| String::from_utf8_lossy(&input).into_owned()),
             words: run.words,
         })
@@ -607,7 +625,7 @@ fn failed(failure: Failure, tool: &str, messages: &Tail) -> InvocationProblem {
 }
 
 /// At most 1 KiB from the end of what the tool said, in whole lines if it can.
-fn last_lines(tool: &str, tail: &Tail) -> Vec<String> {
+pub(super) fn last_lines(tool: &str, tail: &Tail) -> Vec<String> {
     const SHOWN: usize = 1024;
     let text = String::from_utf8_lossy(&tail.bytes);
     let text = text.trim_end();

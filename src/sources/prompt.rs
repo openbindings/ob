@@ -1,5 +1,8 @@
 use super::*;
-use crate::{kind_data::KindSchema, service::prompt as answers};
+use crate::{
+    kind_data::KindSchema,
+    service::{OwnRequest, prompt as answers, without_a_call},
+};
 use openbindings::ValueOutcome;
 use openbindings_context::{Context, ContextChallenge};
 use std::borrow::Cow;
@@ -409,7 +412,7 @@ pub(super) fn challenge(
         .and_then(|v| v.conformant())
         .ok_or_else(|| Error::refuse("cannot check the answers"))?;
     // A source command asks for each member as the schema names it.
-    ask(answers::acquire(
+    let answer = answers::acquire(
         challenge,
         &origin,
         &document,
@@ -417,8 +420,8 @@ pub(super) fn challenge(
         false,
         &[],
         Default::default(),
-    ))
-    .map(|answer| answer.value)
+    );
+    ask(without_a_call(OwnRequest::SourceCommand, answer)).map(|answer| answer.value)
 }
 
 #[cfg(test)]

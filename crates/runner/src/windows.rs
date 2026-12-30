@@ -9,13 +9,13 @@
 //! starts opens one, and it can neither read what is typed at the terminal of ob
 //! nor write there. One that asks at its console waits for an answer that nobody
 //! can give, until the call is stopped.
-use crate::{NotStarted, Program, exchange::Pipes, find::is_shell_script, line::line};
+use crate::{Hurry, NotStarted, Program, exchange::Pipes, find::is_shell_script, line::line};
 use std::{
     env,
     ffi::{OsStr, OsString, c_void},
     fs::File,
     hash::{BuildHasher, Hasher, RandomState},
-    io,
+    io::{self, PipeReader, PipeWriter},
     marker::PhantomData,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
@@ -85,6 +85,46 @@ pub struct Process {
 
 impl Process {
     pub fn start(program: &Program<'_>) -> Result<(Self, Pipes), NotStarted> {
+        Self::begin(program, &[], || {
+            let (stdin, input) = match program.stdin {
+                Some(_) => pipe(Direction::In).map(|(ours, theirs)| (Some(ours), theirs))?,
+                None => (None, File::open("NUL")?),
+            };
+            let (stdout, output) = pipe(Direction::Out)?;
+            let (stderr, messages) = pipe(Direction::Out)?;
+            let pipes = Pipes {
+                stdin,
+                stdout: Some(Reader::new(stdout)),
+                stderr: Some(Reader::new(stderr)),
+            };
+            Ok(([input, output, messages], pipes))
+        })
+    }
+
+    /// The same for a program that is talked to. `messages` takes its standard error
+    /// before it runs.
+    pub fn talk(
+        program: &Program<'_>,
+        added: &[(String, String)],
+        messages: impl FnOnce(Output) -> io::Result<()>,
+    ) -> Result<(Self, (PipeWriter, Output)), NotStarted> {
+        Self::begin(program, added, || {
+            let (theirs, input) = io::pipe()?;
+            let theirs = File::from(OwnedHandle::from(theirs));
+            let (output, writes) = Output::pipe()?;
+            let (stderr, warns) = Output::pipe()?;
+            messages(stderr)?;
+            Ok(([theirs, writes, warns], (input, output)))
+        })
+    }
+
+    /// `connect` gives the program's three streams, and this process's ends of them as
+    /// they are wanted.
+    fn begin<T>(
+        program: &Program<'_>,
+        added: &[(String, String)],
+        connect: impl FnOnce() -> io::Result<([File; 3], T)>,
+    ) -> Result<(Self, T), NotStarted> {
         if is_shell_script(program.file) {
             return Err(NotStarted::ShellScript);
         }
@@ -99,15 +139,9 @@ impl Process {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(program.folder)
             .map_err(NotStarted::Folder)?;
-        let mut image = Image::new(program).map_err(NotStarted::File)?;
+        let mut image = Image::new(program, added).map_err(NotStarted::File)?;
         let job = Job::new().map_err(NotStarted::Setup)?;
-        let (stdin, input) = match program.stdin {
-            Some(_) => pipe(Direction::In).map(|(ours, theirs)| (Some(ours), theirs)),
-            None => File::open("NUL").map(|null| (None, null)),
-        }
-        .map_err(NotStarted::Setup)?;
-        let (stdout, output) = pipe(Direction::Out).map_err(NotStarted::Setup)?;
-        let (stderr, messages) = pipe(Direction::Out).map_err(NotStarted::Setup)?;
+        let (streams, ends) = connect().map_err(NotStarted::Setup)?;
         // The thread is there before the program, so that nothing can fail
         // once that runs. Without a program it ends at once.
         let (started, starts) = mpsc::channel::<Arc<OwnedHandle>>();
@@ -121,25 +155,25 @@ impl Process {
         let thread = thread::Builder::new().name("ob-runner-wait".into());
         thread.spawn(wait).map_err(NotStarted::Setup)?;
 
-        let program = image.start(&job, [&input, &output, &messages]);
+        let program = image.start(&job, streams.each_ref());
         let program = Arc::new(program.map_err(|why| image.not_started(why))?);
         let _ = started.send(program.clone());
-        let pipes = Pipes {
-            stdin,
-            stdout: Some(Reader::new(stdout)),
-            stderr: Some(Reader::new(stderr)),
-        };
         let process = Self {
             program,
             job,
             ended,
         };
-        Ok((process, pipes))
+        Ok((process, ends))
     }
 
     /// Waits until the program has ended.
     pub async fn ended(&mut self) {
         let _ = (&mut self.ended).await;
+    }
+
+    /// Whether the program has ended and nobody is left in its job.
+    pub fn is_over(&self) -> bool {
+        has_ended(&self.program, 0) && !self.job.inhabited()
     }
 
     /// The status of a program that has ended. What it left behind goes on.
@@ -153,11 +187,11 @@ impl Process {
 
     /// Kill everything in the job. This blocks the thread, as a dropped call can
     /// await nothing. It is false if some of it may still run.
-    pub fn stop(&mut self, _: Duration, _: &mut Pipes) -> bool {
+    pub fn stop(&mut self, _: Duration, _: &Hurry, _: &mut Pipes) -> bool {
         let limit = Instant::now() + KILLED;
         loop {
             self.job.kill();
-            let gone = has_ended(&self.program, 0) && !self.job.inhabited();
+            let gone = self.is_over();
             if gone || Instant::now() >= limit {
                 return gone;
             }
@@ -237,7 +271,7 @@ struct Image {
     folder: Vec<u16>,
 }
 impl Image {
-    fn new(program: &Program<'_>) -> io::Result<Self> {
+    fn new(program: &Program<'_>, added: &[(String, String)]) -> io::Result<Self> {
         let file = wide(program.file.as_os_str())?;
         // No file has a quote in its name, so this one's needs no more than two.
         let mut line = OsString::from("\"");
@@ -251,7 +285,7 @@ impl Image {
         Ok(Self {
             file,
             line,
-            variables: variables(program)?,
+            variables: variables(program, added)?,
             folder: wide(Path::as_os_str(program.folder))?,
         })
     }
@@ -385,13 +419,14 @@ impl Drop for Attributes<'_> {
 /// The variables as one text, each with a zero at its end, and one more after the
 /// last. The system wants them in its own order, in which case does not count, and
 /// that is how the standard library keeps those of a command.
-fn variables(program: &Program<'_>) -> io::Result<Vec<u16>> {
+fn variables(program: &Program<'_>, added: &[(String, String)]) -> io::Result<Vec<u16>> {
     let mut all = Command::new("");
     all.env_clear();
     match program.environment {
         None => all.envs(env::vars_os()),
         Some(given) => all.envs(given.iter().map(|(name, value)| (name, value))),
     };
+    all.envs(added.iter().map(|(name, value)| (name, value)));
     all.envs(program.mark);
     let mut block = Vec::new();
     for (name, value) in all.get_envs() {
@@ -497,11 +532,37 @@ impl Reader {
             closed: false,
         }
     }
+}
 
-    fn is_closed(&self) -> bool {
-        let (buffer, none) = (ptr::null_mut(), ptr::null_mut);
-        // SAFETY: the handle is open, and each of the others may be null.
-        unsafe { PeekNamedPipe(self.pipe.as_raw_handle(), buffer, 0, none(), none(), none()) == 0 }
+/// Whether the other end of a pipe was closed, and the pipe is empty.
+fn is_closed(pipe: &impl AsRawHandle) -> bool {
+    let (buffer, none) = (ptr::null_mut(), ptr::null_mut);
+    // SAFETY: the handle is open, and each of the others may be null.
+    unsafe { PeekNamedPipe(pipe.as_raw_handle(), buffer, 0, none(), none(), none()) == 0 }
+}
+
+/// This process's end of a pipe that the program writes to, for a thread that waits.
+/// A pipe without a name is enough for that.
+pub struct Output {
+    pipe: PipeReader,
+    closed: bool,
+}
+impl Output {
+    fn pipe() -> io::Result<(Self, File)> {
+        let (pipe, theirs) = io::pipe()?;
+        let closed = false;
+        Ok((Self { pipe, closed }, OwnedHandle::from(theirs).into()))
+    }
+}
+impl io::Read for Output {
+    /// Nothing read means that it has ended, as for [`read`].
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match io::Read::read(&mut self.pipe, into)? {
+                0 if !into.is_empty() && !self.closed => self.closed = is_closed(&self.pipe),
+                n => return Ok(n),
+            }
+        }
     }
 }
 
@@ -512,7 +573,7 @@ impl Reader {
 pub async fn read(pipe: &mut Reader, into: &mut [u8]) -> io::Result<usize> {
     loop {
         match pipe.pipe.read(into).await? {
-            0 if !pipe.closed => pipe.closed = pipe.is_closed(),
+            0 if !pipe.closed => pipe.closed = is_closed(&pipe.pipe),
             n => return Ok(n),
         }
     }

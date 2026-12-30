@@ -517,7 +517,7 @@ fn external_schemas(
     };
     if incomplete {
         warnings.warn(Warning::new(format!(
-            "{}: could not inspect every referenced operation schema",
+            "{}: could not inspect every referenced operation schema, so some external schemas may be missing from this report",
             loaded.shown()
         )));
     }

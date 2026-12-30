@@ -74,6 +74,12 @@ ob-tool = { path = "crates/tool" }
 ob-usage = { path = "crates/usage" }
 # The kind whose bindings make an operation of other operations.
 ob-graph = { path = "crates/graph" }
+# The kind of MCP servers, and how it reaches one over HTTP. Their sources
+# are copies, and crates/mcp-copies.sha256 has the digest of each.
+openbindings-mcp = { path = "crates/mcp", default-features = false, features = ["native"] }
+mcp-streamable-http = { path = "crates/mcp-http" }
+openbindings-mcp-http = { path = "crates/mcp-http-link" }
+mcp-streamable-http-reqwest = { path = "crates/mcp-http-reqwest" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -97,7 +103,7 @@ clap_usage = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/compat", "crates/expose", "crates/graph", "crates/runner", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
+members = ["crates/compat", "crates/expose", "crates/graph", "crates/mcp", "crates/mcp-http", "crates/mcp-http-link", "crates/mcp-http-reqwest", "crates/runner", "crates/same-address", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
 
 # Tests start ob thousands of times, and a debug build spends most of such a start in these.
 [profile.dev.package]

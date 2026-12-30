@@ -657,7 +657,9 @@ fn require_by_value(references: bool) -> Result<()> {
     if references {
         return Err(crate::native::unsupported(
             "source commands cannot assign edits across native references. No provider was asked and nothing was written.".into(),
-        ).into());
+        )
+        .hint("replace each $ref that stands for a source, binding, dependency, operation or example with what it names. References to schemas can stay".into())
+        .into());
     }
     Ok(())
 }
@@ -1062,10 +1064,8 @@ fn unestablished(registry: &Registry, kind: &str, what: &str) -> Option<String> 
         )
     })
 }
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    Ok(tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?)
+fn runtime() -> Result<crate::network::Runtime> {
+    Ok(crate::network::Runtime::new()?)
 }
 fn descriptor_reason(error: &KindError<io::Error>) -> String {
     match error {
@@ -1167,6 +1167,31 @@ fn provider_failures_identify_the_task_and_the_source_repair() {
             .iter()
             .any(|hint| hint.contains("ob validate --kinds"))
     );
+}
+
+/// A lookup of a name blocks a thread, and a source command that gave up does not wait
+/// for it.
+#[cfg(test)]
+#[test]
+fn a_command_that_gave_up_waits_for_no_name_lookup() {
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let (begins, begun) = mpsc::channel();
+    let (_answer, never) = mpsc::channel::<()>();
+    let rt = runtime().ok().unwrap();
+    rt.block_on(async {
+        tokio::task::spawn_blocking(move || {
+            begins.send(()).unwrap();
+            // Whoever does wait for it comes to an end as well.
+            let _ = never.recv_timeout(Duration::from_secs(60));
+        });
+    });
+    begun.recv().unwrap();
+    let gave_up = Instant::now();
+    drop(rt);
+    assert!(gave_up.elapsed() < Duration::from_secs(30));
 }
 
 #[cfg(test)]

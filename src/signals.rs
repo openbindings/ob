@@ -1,7 +1,10 @@
 //! Signals that would end ob, handled so that something is put right first.
 #![cfg(unix)]
 use libc::c_int;
-use std::mem::MaybeUninit;
+use std::{
+    mem::MaybeUninit,
+    sync::{Mutex, PoisonError},
+};
 
 pub(crate) type Handler = extern "C" fn(c_int);
 
@@ -31,6 +34,51 @@ impl Drop for Caught {
                 // SAFETY: `old` is the action sigaction gave for this signal.
                 unsafe { libc::sigaction(*signal, old, std::ptr::null_mut()) };
             }
+        }
+    }
+}
+
+/// The signals that something listens to for a while, and what each does otherwise. A
+/// listener of Tokio's keeps its signal for good, so without this a later Ctrl-C would
+/// do nothing.
+///
+/// Only one at a time: of two, the first to go gives the signals back while the other
+/// still listens. The pulls of a command run one after another, and `ob source pull`
+/// never runs inside another ob ([`crate::inside`]), but as a process of its own.
+pub(crate) struct Lent(Vec<(c_int, libc::sigaction)>);
+/// What a listener put there. It does so once in a process.
+static LISTENERS: Mutex<Vec<(c_int, libc::sigaction)>> = Mutex::new(Vec::new());
+impl Lent {
+    pub(crate) fn new() -> Self {
+        let all = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP];
+        let lent = all.map(|signal| Some((signal, default_action(signal)?)));
+        Self(lent.into_iter().flatten().collect())
+    }
+    /// To be called once something listens, so that it also hears if it did before.
+    pub(crate) fn listens(&self) {
+        let listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
+        for (signal, listener) in listeners.iter() {
+            let is_lent = self.0.iter().any(|(lent, _)| lent == signal);
+            if is_lent && default_action(*signal).is_some() {
+                // SAFETY: sigaction gave `listener` for this signal.
+                unsafe { libc::sigaction(*signal, listener, std::ptr::null_mut()) };
+            }
+        }
+    }
+}
+impl Drop for Lent {
+    fn drop(&mut self) {
+        let mut listeners = LISTENERS.lock().unwrap_or_else(PoisonError::into_inner);
+        for (signal, old) in &self.0 {
+            let Some(now) = action(*signal).filter(|now| now.sa_sigaction != old.sa_sigaction)
+            else {
+                continue;
+            };
+            if listeners.iter().all(|(known, _)| known != signal) {
+                listeners.push((*signal, now));
+            }
+            // SAFETY: sigaction gave `old` for this signal.
+            unsafe { libc::sigaction(*signal, old, std::ptr::null_mut()) };
         }
     }
 }
@@ -72,5 +120,67 @@ pub(crate) fn end(signal: c_int) {
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::dropped_by_signals;
+    use std::{future::pending, os::unix::process::ExitStatusExt, process::Command};
+
+    struct Says;
+    impl Drop for Says {
+        fn drop(&mut self) {
+            println!("dropped");
+        }
+    }
+
+    /// The same process listens three times. In between a signal does what it did before.
+    /// What the work had open is waited for, also where the signal came twice, and where
+    /// the work ended before anybody heard it.
+    #[test]
+    fn a_signal_drops_the_work_and_then_ends_ob() {
+        const CHILD: &str = "OB_TEST_DROPPED_BY_SIGNALS";
+        if let Ok(work) = std::env::var(CHILD) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            // As if nobody had it ignored, such as nohup.
+            unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+            for _ in 0..2 {
+                let work = async { default_action(libc::SIGTERM).is_none() };
+                let listens = runtime.block_on(dropped_by_signals(work, |_| ()));
+                assert!(listens.unwrap());
+                assert!(default_action(libc::SIGTERM).is_some());
+            }
+            let work = async {
+                let _says = Says;
+                crate::closings::wait_for("notes", async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    println!("closed");
+                    true
+                });
+                for _ in 0..2 {
+                    unsafe { libc::raise(libc::SIGTERM) };
+                }
+                if work == "goes on" {
+                    pending::<()>().await;
+                }
+            };
+            let _ = runtime.block_on(dropped_by_signals(work, |_| ()));
+            unreachable!("the signal ends this");
+        }
+        let test = "signals::tests::a_signal_drops_the_work_and_then_ends_ob";
+        for work in ["goes on", "ends"] {
+            let ended = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture", "--quiet"])
+                .env(CHILD, work)
+                .output()
+                .unwrap();
+            assert_eq!(ended.status.signal(), Some(libc::SIGTERM), "{ended:?}");
+            assert!(ended.stdout.ends_with(b"dropped\nclosed\n"), "{ended:?}");
+        }
     }
 }

@@ -42,6 +42,7 @@ mod finding;
 pub use finding::*;
 mod input;
 mod invoke;
+mod mcp;
 mod openapi_r3;
 mod provider;
 mod reach;
@@ -58,13 +59,18 @@ pub use diagnosed::{
 };
 
 pub use exchange::{
-    Bound, CONNECT_FAILED, Carried, Dispatches, Exchange, Hop, MaskedRequest, Response,
-    dispatch_started, field_display, may_ask, observe_attempt, observe_call, program_starting,
+    Bound, CONNECT_FAILED, Carried, CredentialMask, Dispatches, Exchange, Hop, MaskedRequest,
+    NoStart, ProgramTrouble, RefusedRedirect, Response, Unanswered, dispatch_started,
+    field_display, may_ask, observe_attempt, observe_call, program_starting, server_starting,
     tell_first, unconnected,
 };
 pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
 pub use input::{InputMismatch, Takes};
+pub use mcp::{
+    Sends as McpSends, Servers as McpServers, reachable as mcp_reachable, register as register_mcp,
+    run_of as mcp_run_of, server_name as mcp_server_name,
+};
 pub use openapi_r3::invocation_problem_message as openapi_invocation_problem_message;
 pub use openapi_r3::keys::protect_prepared;
 pub use openapi_r3::operation_lookup as openapi_operation_lookup;
@@ -74,11 +80,13 @@ pub use openapi_r3::sending_notice as openapi_sending_notice;
 pub use openapi_r3::{EDITIONS as OPENAPI_EDITIONS, edition_names};
 pub use openapi_r3::{credential_path as openapi_credential_path, options as openapi_options};
 pub use openapi_r3::{repeat_hint as openapi_repeat_hint, safe_method as safe_openapi_method};
+/// The name under which ob has MCP servers. The kind defines it, and ob writes it nowhere else.
+pub use openbindings_mcp::KIND as MCP_KIND;
 pub use provider::{
-    BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd, CallHints, Carrier,
-    Ending, Explained, Explanation, InvocationBindingCheck, KindFailure, ProtectedChoice, Provider,
-    ProviderError, Rejected, ShownChoice, Uncallable, Unchecked, explanation, invocation_error,
-    kind_code, kind_remedy,
+    AnotherValue, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
+    CallHints, Carrier, Ending, Explained, Explanation, InvocationBindingCheck, KindFailure,
+    LeftTask, ProtectedChoice, Provider, ProviderError, Rejected, RunsFor, RunsPrograms,
+    ShownChoice, Uncallable, Unchecked, explanation, invocation_error, kind_code, kind_remedy,
 };
 
 pub use usage_r1::{Outlined, Planned, Programs, register as register_usage};

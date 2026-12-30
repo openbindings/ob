@@ -1,0 +1,47 @@
+# The sources of the crates openbindings-mcp, openbindings-mcp-http, mcp-streamable-http,
+# mcp-streamable-http-reqwest and same-address. The OpenBindings project develops them outside
+# this repository and has not published them, so these are copies. Do not change them here:
+# tests/mcp_copies.rs compares each one with its SHA-256 below.
+8dbb62c8532c6e529bf6018b0822aaf7909ae73283d03db00dcb8deb24a8081b  crates/mcp/src/agree.rs
+1efb8a378fcc7cf123ff0d9e11ad2c83da230871fc5cd11d9ef9e371ff540c31  crates/mcp/src/ask.rs
+0c2eb2649c76b74e3fdebb7c5cdcbc0d6c8b65c783310e47815e7792962d83fd  crates/mcp/src/common.rs
+64c03762f7a68047cea108d26dda54fd18b253b0f3ef049457d6da2fb3994197  crates/mcp/src/data.rs
+afbc7d1058fea10f9b061589fc81d99e2a38e04bba5a7c5d2050fed1cbeb1ff5  crates/mcp/src/decode.rs
+1ac54b679fdf13d23971c4fb954c42e53fa3ae2a3bced38440c296b02eb50682  crates/mcp/src/describe.rs
+f5ba39fa9a89b82f560563fe4278d2d0bea9772e55cbbba7c537bf0c73871f46  crates/mcp/src/draft07.rs
+d970d8eb0a9d5c7ed7430015ddb7552c0baa4805870b2397d9fc6e34d44f7304  crates/mcp/src/expose.rs
+5e49face7962bb1a83090147f4fb2ac5ab7c2f2518448f1a28042a3d9e820b67  crates/mcp/src/invoke.rs
+a8f537f6d08e940a4a8bf7148aaa8480e06479af04cd295aabe7b533b19246c9  crates/mcp/src/invoke/others.rs
+25c4edc5f7eb50f62bcba45d70105d7025431bbd4177625a40accbab69157a34  crates/mcp/src/json.rs
+2b7d93dbe119479bf4a00f1d31124f50c84c1fbbebc43aeec3e66ad89af6fbdb  crates/mcp/src/kept.rs
+3cea9fd57165efd2cb29583f460af1bdcfa60e2ec07abc65088559cb20fe834d  crates/mcp/src/lib.rs
+15818b8c8374bd7f5a9089975e610910978ed3162b8cf542a5dec1e0fc2d8245  crates/mcp/src/link.rs
+880d1d73fc4ba875404bc04e284267808fabcb23fcc4c64129e6a94a94436b5e  crates/mcp/src/mount.rs
+5fdd9f9cdc48e706d48b2b0d3606beb2db20ee30452300e87c6dbc7d772ed0c7  crates/mcp/src/opening.rs
+3e175b67480587c2ed4dd4c63be1828166e4832fd344f87ec266d0338dfcf9ea  crates/mcp/src/project.rs
+a0c5a1a45c2a71d046f4c18cf49c71af2a26c2c4bd1ca919020f71b3b10b1862  crates/mcp/src/request.rs
+b0436290da6bcba424110e912443f7cb740081ec48f90d73fbbd5165399bee49  crates/mcp/src/run.rs
+c7b4f6763a2794bdffa8b8b381fee198df33f4a5f51f23d59287383bbd68b193  crates/mcp/src/schema.rs
+f3fd59be107b82c57aea4d5a7226b48a38d29431a4dc5b7e806785f34a92c4e4  crates/mcp/src/stdio.rs
+a7d49e22c18b3f896f9210fa204c1820875a4e45621b531cfbdb8368fc0795d6  crates/mcp/src/tasks.rs
+49df06808e010389e776450788bc645561b6033cec22aca32e126cf4ef2bf405  crates/mcp/src/template.rs
+0b2deca392628ddcdf35a6815790c0dfa10afa2c469874e915f5f2d16e498569  crates/mcp/src/wire.rs
+477834aa1b63c252bf8f3c8568a32a21c4c460f743c73c96ed61f1410f6b198b  crates/mcp-http/src/address.rs
+08adb0638a7966a83f748dcbec48efcccb3ebce6916d00a890118978772724b9  crates/mcp-http/src/auth.rs
+943edd16c1c73e8203ee9330e8a6bc324edd6730c36d1626e1498e55b4b2c5eb  crates/mcp-http/src/client.rs
+f6b1b93b8b095d40679d2b4f4087f72179c1e3690cbcdf2bccb9712a83119795  crates/mcp-http/src/driver.rs
+02f3ec9f2aba5c50d408d67d77209d05f9afacae313001ce314340fd057f1f74  crates/mcp-http/src/fields.rs
+8919dd299e188b9d763572503babf7a60bb703918b1603216054d582eb69290b  crates/mcp-http/src/host.rs
+8bbef32e1a49aaf4a1b4d8713634c148a860a1f7be1630b196d0099c6f86215a  crates/mcp-http/src/json.rs
+3538081925566678b156f7949aa38c726517b53b652aac58638603df75ebaf90  crates/mcp-http/src/lib.rs
+88f219975ac19d527b78c7b84ba36a228c679edc19df2aa337a5c163e98d7515  crates/mcp-http/src/message.rs
+69e27eaf274d4f41404872ad598460030a767974f5c2516f870be24af34f1bff  crates/mcp-http/src/mirror.rs
+387a2a5f0737e0612c255df254e48a30e9e3b4b2c8d751dbd78787f5bcf9155c  crates/mcp-http/src/rounds.rs
+2c318c1dd924c7117728f033098719007b57a68f4982719c153fa65b5409927d  crates/mcp-http/src/server.rs
+52fdac0ef1467e8e84a678ac46292ec6ca3ce7a135562e87d5a7ec957e28dc28  crates/mcp-http/src/sse.rs
+57cd1af84b1bc1229f5e13f3d510b8894ce727ff5f513cb875129430be6f0930  crates/mcp-http-link/src/clients.rs
+c928cf3cde1c234c48caa9420f44d24d53042f34bca820c9139ede97278140d4  crates/mcp-http-link/src/lib.rs
+42df712aa8b7bbb6538d4ac464ee8d5fe37a9606670df42b9a0f3b4cd89cad04  crates/mcp-http-link/src/room.rs
+51ffc24af821c8eb0b2f2bab350a58cfd174545b137c779ed39805a0aad426e1  crates/mcp-http-link/src/runs.rs
+e9784b313a76947ad068fef51c8c86f64d17d73b88896fc2feede36c2e01c1d6  crates/mcp-http-reqwest/src/lib.rs
+b523a5c8ccac66b965e8781062d263d3666fcd69586a5d4629f293a00ff0fca3  crates/same-address/src/lib.rs

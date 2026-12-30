@@ -216,7 +216,7 @@ pull. Use --add for a named addition or --apply=<entry> for one proposal.
 Use --apply=<entry> for breaking or unverified output changes.
 
   stale        the source still offers the entry but would change it
-  unmatched    the source no longer offers a match for the entry
+  unmatched    ob found no match for the entry in what it read
   unassessed   the source could not judge the entry
 
 Each pull compares the supplied sources with the current document. Review
@@ -243,7 +243,7 @@ Options:
       --prune                  Remove unmatched bindings after a full read
                                with no unsupported omissions
       --check                  Write nothing; exit 1 when the check fails
-  -q, --quiet                  With --check, print nothing; answer
+  -q, --quiet                  With --check, print no report; answer
                                through the exit status
       --yes                    Approve running what the source or binding
                                names, without asking

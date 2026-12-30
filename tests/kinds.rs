@@ -14,14 +14,19 @@ mod warnings;
 
 const KIND: &str = KIND_31;
 const GRAPH: &str = "local.operation-graph.r1";
-const LIST: &str = "KIND                       SUPPORTS               PROVIDER
+const HEAD: &str = "KIND                       SUPPORTS               PROVIDER
 local.openapi-3.2.r4       check, pull, invoke    built in (preview)
 local.openapi-3.1.r3       check, pull, invoke    built in (preview)
 local.openapi-3.0.r3       check, pull, invoke    built in (preview)
 local.openapi-2.0.r3       check, pull, invoke    built in (preview)
 local.usage-7.7.r1         check, invoke          built in (preview)
-local.operation-graph.r1   invoke                 built in (preview)
 ";
+const GRAPH_ROW: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
+/// What ob has built in, as ob lists it.
+fn listed() -> String {
+    let mcp = kinds::MCP_KIND;
+    format!("{HEAD}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH_ROW}")
+}
 const DESCRIPTION: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 
 /// ob with no registrations: a per-user state directory that holds none,
@@ -61,7 +66,7 @@ fn original() -> Value {
 
 #[test]
 fn j27_description_and_j29_builtin_table() {
-    assert_eq!(out(&["kind"]), LIST);
+    assert_eq!(out(&["kind"]), listed());
     // J27: the description, then the provider ob would use for each job.
     assert_eq!(
         out(&["kind", KIND]),
@@ -376,6 +381,7 @@ fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
         KIND_30,
         KIND_20,
         "local.usage-7.7.r1",
+        kinds::MCP_KIND,
         GRAPH,
     ] {
         let description = out(&["kind", kind]);
@@ -384,9 +390,9 @@ fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
         assert_eq!(report["preview"], true);
     }
     // The list marks them as their descriptions do, in text and in JSON.
-    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 6);
+    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 7);
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
-    for row in 0..6 {
+    for row in 0..7 {
         assert_eq!(list["kinds"][row]["preview"], true);
     }
     // A definite no carries its fact in JSON too, as validate's does, and
@@ -488,6 +494,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
             row(KIND_30, &support),
             row(KIND_20, &support),
             row("local.usage-7.7.r1", &[INVOKE_BINDING, CHECK_SOURCE]),
+            row(kinds::MCP_KIND, &support),
             row(GRAPH, &[INVOKE_BINDING]),
         ],"unasked":[],"warnings":[]})
     );

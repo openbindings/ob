@@ -100,13 +100,18 @@ fn add(
     reg.register(p);
 }
 const HEADER: &str = "KIND                       SUPPORTS               PROVIDER\n";
-const BUILTIN: &str = "local.openapi-3.2.r4       check, pull, invoke    built in (preview)
+const BEFORE: &str = "local.openapi-3.2.r4       check, pull, invoke    built in (preview)
 local.openapi-3.1.r3       check, pull, invoke    built in (preview)
 local.openapi-3.0.r3       check, pull, invoke    built in (preview)
 local.openapi-2.0.r3       check, pull, invoke    built in (preview)
 local.usage-7.7.r1         check, invoke          built in (preview)
-local.operation-graph.r1   invoke                 built in (preview)
 ";
+const GRAPH: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
+/// What ob has built in, as ob lists it.
+fn builtin() -> String {
+    let mcp = crate::kinds::MCP_KIND;
+    format!("{BEFORE}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH}")
+}
 const QUEUE: &str = "fixture.queue@1            invoke                 delegate d_0001\n";
 const BRIDGE: &str = "fixture.bridge@1           pull, invoke           delegate d_0002\n";
 
@@ -127,7 +132,7 @@ async fn j26_j27_and_j29_list_only_the_built_in_kinds() {
         .unwrap(),
         Status::Done
     );
-    assert_eq!(out, format!("{HEADER}{BUILTIN}").as_bytes());
+    assert_eq!(out, format!("{HEADER}{}", builtin()).as_bytes());
     assert!(err.is_empty());
 }
 
@@ -146,14 +151,17 @@ async fn the_list_adds_what_each_delegate_advertises_in_registration_order() {
             .unwrap(),
         Status::Done
     );
-    assert_eq!(out, format!("{HEADER}{BUILTIN}{QUEUE}").as_bytes());
+    assert_eq!(out, format!("{HEADER}{}{QUEUE}", builtin()).as_bytes());
     assert!(err.is_empty());
     add(&mut reg, "fixture.bridge@1", "d_0002", 0, Some(0), false);
     let mut out = Vec::new();
     list(&reg, false, &mut out, &mut Vec::new(), &Warnings::default())
         .await
         .unwrap();
-    assert_eq!(out, format!("{HEADER}{BUILTIN}{QUEUE}{BRIDGE}").as_bytes());
+    assert_eq!(
+        out,
+        format!("{HEADER}{}{QUEUE}{BRIDGE}", builtin()).as_bytes()
+    );
 }
 
 #[tokio::test]
@@ -172,7 +180,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
         Status::Done
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(v["kinds"].as_array().unwrap().len(), 6);
+    assert_eq!(v["kinds"].as_array().unwrap().len(), 7);
     let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation returns: test unavailable";
     assert_eq!(
         v["unasked"],

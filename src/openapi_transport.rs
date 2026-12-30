@@ -38,7 +38,7 @@ const REQUEST_DEADLINE: &str = "request deadline exceeded";
 /// How long ob waits for a connection, TLS included, for one request: the
 /// client's default, kept as ob's own limit so a message can name it. No
 /// option lifts it; --timeout governs the rest of a request.
-const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 
 /// ob's limits on one request, its host policy (OA31-112), set on the
 /// client rather than left to the client's defaults, so a failure names the
@@ -151,6 +151,12 @@ impl Native {
         mut report: TransportReport,
     ) -> Outcome {
         service::invocation_checkpoint().await;
+        // The address rule is about the calls of an interface, so whoever sends has to
+        // say if this is none.
+        let from = service::handed_out();
+        let known = from.as_ref().map_err(ToString::to_string);
+        let route = known.and(route);
+        let from = from.ok().flatten();
         let url = Url::parse(request.target()).expect("the adapter prepared a canonical URL");
         let origin = url.origin().ascii_serialization();
         noted(&request, &url, route.as_ref().ok());
@@ -159,7 +165,6 @@ impl Native {
             _ => None,
         };
         let (previous, shown_origin) = Exchange::request_origins(&origin);
-        let from = service::handed_out();
         // The connection to a proxy is no call of the interface.
         let names = (from.as_ref())
             .filter(|_| matches!(route, Ok(Route::Direct)))
@@ -505,7 +510,7 @@ fn rejected_gzip(request: &PreparedRequest, outcome: &Outcome) -> bool {
         })
 }
 
-fn masked_request(method: &str, path: &str) -> MaskedRequest {
+pub(crate) fn masked_request(method: &str, path: &str) -> MaskedRequest {
     let target = format!("{method} {path}");
     let mut values = Vec::new();
     if let Some((prefix, query)) = target.split_once('?') {
@@ -929,7 +934,7 @@ mod tests {
             Err(error) => error.to_string(),
             Ok(_) => panic!("an invalid User-Agent built a client"),
         };
-        Exchange::observe(false, async {
+        let call = Exchange::observe(false, async {
             let outcome = native
                 .execute_with(
                     request,
@@ -953,8 +958,42 @@ mod tests {
                     proxy: None,
                 }]
             );
-        })
-        .await;
+        });
+        asks_delegate(call).await;
+    }
+
+    /// Whoever sends says for which interface it is, or that it is for none. ob sends
+    /// nothing otherwise, and a task of its own has forgotten what the call knew.
+    #[tokio::test]
+    async fn a_request_that_nobody_knows_the_interface_of_is_not_sent() {
+        let send = async || {
+            let native = Native::default();
+            let request = read(Limits::default().body_bytes);
+            let call = native.execute_with(
+                request,
+                Cancellation::default(),
+                Ok(Route::Direct),
+                RequestLimits::current(),
+                Client::builder(),
+                TransportReport::default(),
+            );
+            let outcome = Exchange::observe(false, call).await;
+            assert_eq!(outcome.dispatch(), DispatchEvidence::NotDispatched);
+            outcome.host_error_detail().map(str::to_owned)
+        };
+        let lost = "ob lost track of the interface that this is for, so it sent nothing";
+        assert_eq!(send().await.as_deref(), Some(lost));
+        let apart = async {
+            let apart = tokio::task::spawn_local(async move { send().await });
+            assert_eq!(apart.await.unwrap().as_deref(), Some(lost));
+        };
+        tokio::task::LocalSet::new()
+            .run_until(service::in_a_call(apart))
+            .await;
+    }
+    /// The requests of these tests are for no interface.
+    async fn asks_delegate<T>(work: impl Future<Output = T>) -> T {
+        service::without_a_call(service::OwnRequest::AsksDelegate, work).await
     }
 
     /// A name that leads to this computer gets no connection in a call of an interface
@@ -1054,7 +1093,7 @@ mod tests {
                 )
                 .await
         });
-        tokio::join!(serve, call).1
+        tokio::join!(serve, asks_delegate(call)).1
     }
 
     #[tokio::test]
@@ -1121,7 +1160,7 @@ mod tests {
                 )
                 .await
         });
-        let (_stream, outcome) = tokio::join!(serve, call);
+        let (_stream, outcome) = tokio::join!(serve, asks_delegate(call));
         assert!(outcome.error().is_none() && !outcome.cancelled());
         assert_eq!(outcome.raw(), Some(&b"kept"[..]));
         assert_eq!(outcome.upload(), UploadState::Incomplete);
@@ -1583,7 +1622,7 @@ mod tests {
         };
         let kind = openbindings_openapi::KIND_32;
         let document = records(origin);
-        Exchange::observe(false, async move {
+        let call = Exchange::observe(false, async move {
             let registry = crate::kinds::registry_with_openapi(transport);
             let provider = registry.for_invoke(kind).unwrap();
             let invocation = (provider.invoker().unwrap())
@@ -1608,8 +1647,8 @@ mod tests {
                     None => panic!("{kind}: no terminal event after {values:?}"),
                 }
             }
-        })
-        .await
+        });
+        asks_delegate(call).await
     }
 
     /// Serve `parts` as the body of one call through [records].

@@ -76,7 +76,8 @@ impl<'a> Snapshot<'a> {
         }
         let provider = registry
             .for_invoke(&binding.source().kind())
-            .filter(|p| p.preflight_sends_nothing())?;
+            // A graph is looked at with all of its steps, and that takes a real call.
+            .filter(|p| p.preflight_sends_nothing() && !p.makes_calls())?;
         rt.block_on(refresh_preflight(provider, &binding, record))
     }
 }
@@ -187,7 +188,7 @@ pub(super) fn report(
         };
         let supply = action("it");
         let mut needs = Vec::new();
-        let mut new_needs = 0;
+        let mut new_needs = Vec::new();
         let mut lost = Vec::new();
         let mut commands = Supply::default();
         let mut new_commands = Supply::default();
@@ -228,7 +229,7 @@ pub(super) fn report(
                         command.clone()
                     };
                     if added {
-                        new_needs += 1;
+                        new_needs.push(binding);
                         if !preview(m) || operation_choice {
                             new_commands.add(schema, operation_choice, &command);
                         }
@@ -321,7 +322,7 @@ pub(super) fn report(
                     binding_names(lost.into_iter())
                 )?;
             }
-            let noun = if new_needs == needs.len() {
+            let noun = if new_needs.len() == needs.len() {
                 "new bindings"
             } else {
                 "bindings"
@@ -423,23 +424,25 @@ pub(super) fn report(
             }
         }
         io.append(details);
-        if new_needs > 0 {
-            let noun = if new_needs == 1 {
+        if !new_needs.is_empty() {
+            let noun = if new_needs.len() == 1 {
                 "binding"
             } else {
                 "bindings"
             };
             let verb = if preview(m) {
                 "would need"
-            } else if new_needs == 1 {
+            } else if new_needs.len() == 1 {
                 "needs"
             } else {
                 "need"
             };
             write!(
                 io.err(),
-                "{new_needs} new {noun} of source {} {verb} context according to preflight. ",
-                text::visible(source)
+                "{} new {noun} of source {} {verb} context according to preflight: {}. ",
+                new_needs.len(),
+                text::visible(source),
+                binding_names(new_needs.into_iter())
             )?;
             new_commands.write(&mut io.err(), &command, &supply, other_bindings.is_empty())?;
         }

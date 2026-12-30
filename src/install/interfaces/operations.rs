@@ -309,7 +309,7 @@ impl Supported {
     /// and context stored for the source may name another file.
     fn program(&self, provider: &Provider, binding: &Binding) -> Result<(), String> {
         let source = binding.source();
-        if !provider.runs_programs()
+        if !provider.runs_program(source.value().get("data"))
             || self
                 .shipped
                 .is_some_and(|bundled| bundled.is_run_by(&source) && inside::file().is_some())

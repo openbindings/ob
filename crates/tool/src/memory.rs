@@ -78,7 +78,7 @@ where
     L: Fn(&Start<'_>) -> Option<Code>,
 {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
-        let settled = self.program.settle(&run).await?;
+        let settled = self.program.settle(&run, None).await?;
         let Some(code) = self.code(&run, &settled) else {
             let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
                 ob_runner::run(program, limits).await
@@ -127,7 +127,7 @@ where
         limits: &Limits,
         take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<Outcome, NotStarted> {
-        let settled = self.program.settle(&run).await?;
+        let settled = self.program.settle(&run, None).await?;
         let Some(code) = self.code(&run, &settled) else {
             let start = async |program: &Program<'_>, limits: &ob_runner::Limits| {
                 ob_runner::stream(program, limits, take).await

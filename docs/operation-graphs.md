@@ -54,8 +54,10 @@ using binding outline.graph
 ["largest","rank","sizes"]
 ```
 
-`folder.obi.json` gives the ten largest files and folders in a folder. `--preflight`
-shows what a call would run, and runs nothing:
+`ob runtime remove macros` takes the command away again.
+
+`folder.obi.json` gives the ten largest files and folders in a folder, itself
+included. `--preflight` shows what a call would run, and runs nothing:
 
 ```console
 $ ob invoke folder.obi.json largest --input '{"folder":"."}' --preflight
@@ -95,13 +97,14 @@ same, the graph waits for it, and its failure is a failure of the graph.
 `ob validate FILE --kinds` checks the names and that no edge leads back to an
 earlier step. `ob invoke FILE OPERATION --preflight` looks through the whole
 graph, starts nothing and lists the programs that it would start, with what the
-document says of their words, folder, environment and input.
+document says of their words, folder, environment and input. `"programs":[]` means
+that no step starts one. While a step needs a context, `programs` is left out.
 
 ### Conditions and approvals
 
 An operation that gives nothing ends its branch: what comes after it is not
-called. That is how a graph decides. A binding can do it with an `output`
-expression:
+called. `null` and `[]` are values and do not end it. That is how a graph decides.
+A binding can do it with an `output` expression:
 
 ```json
 "output": "digest != current ? $"
@@ -220,7 +223,8 @@ With `each`, a step can end differently from one run to the next. Then `ob` coun
 `step "pay" completed 2 times and may have acted once`.
 
 The exit status is 3 only if nothing was done. As soon as one step completed or
-may have acted, it is 1. `-F json` has the same as `graph`, for programs:
+may have acted, it is 1, and after Ctrl-C 130. `-F json` has the same as
+`graph`, for programs:
 
 ```json
 {"cause":"call","node":"pay","outcome":"failed","calls":{"reserve":{"completed":1},"pay":{"mayHaveActed":1}}}
@@ -302,7 +306,8 @@ reader of the output.
 
 A graph may run for 24 hours. Then `ob` ends it, also if it only hands on a feed
 that never ends, such as a live log. `--timeout` sets another limit for the whole
-call, a shorter or a longer one. It also replaces the 2 minutes:
+call, a shorter or a longer one. It also replaces the 2 minutes. For example, for
+a graph of your own:
 
 ```sh
 ob invoke logs.obi.json watch --timeout 72h
@@ -322,7 +327,8 @@ graph can decide otherwise:
   operation, the graph is refused, also if the document prefers one of them.
 - The look at a graph may take 2 minutes, the whole run 24 hours, and steps at work
   get 30 seconds to end after another one failed.
-- At most 64 values or 1 MiB wait in front of a step. Then whoever gives them waits.
+- At most 64 values or 1 MiB wait in front of a step, unless it must have them all
+  before it begins. Then whoever gives them waits.
   A larger value waits there alone. All values that wait can have 256 MiB.
 - A failed step that only read something counts as one that may have acted, unless
   it is known not to have been carried out.

@@ -54,6 +54,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     future::Future,
+    io,
     net::{Ipv4Addr, Ipv6Addr},
     sync::Arc,
     time::{Duration, Instant},
@@ -622,21 +623,39 @@ pub(crate) struct Description {
     pub(crate) moved: Option<String>,
 }
 
+/// What asynchronous work runs on. Dropped, Tokio's own would wait for a name lookup that
+/// nobody can stop, however long that takes. This one leaves it behind.
+pub(crate) struct Runtime(Option<tokio::runtime::Runtime>);
+impl Runtime {
+    pub(crate) fn new() -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Ok(Self(Some(runtime)))
+    }
+}
+impl std::ops::Deref for Runtime {
+    type Target = tokio::runtime::Runtime;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("only its drop takes it")
+    }
+}
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// Reads for a command that does not otherwise run asynchronously: one
 /// runtime and one client, started by the first URL and reused after it.
 #[derive(Default)]
-pub(crate) struct Session(Option<(tokio::runtime::Runtime, Client)>);
+pub(crate) struct Session(Option<(Runtime, Client)>);
 impl Session {
-    fn started(
-        &mut self,
-        url: &str,
-        purpose: Purpose,
-    ) -> Result<&(tokio::runtime::Runtime, Client), Failure> {
+    fn started(&mut self, url: &str, purpose: Purpose) -> Result<&(Runtime, Client), Failure> {
         if self.0.is_none() {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| not_started(url, purpose, e))?;
+            let runtime = Runtime::new().map_err(|e| not_started(url, purpose, e))?;
             self.0 = Some((runtime, Client::default()));
         }
         Ok(self.0.as_ref().expect("started"))

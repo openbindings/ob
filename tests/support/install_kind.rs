@@ -260,6 +260,36 @@ impl BindingInvoker for Local {
                     exact(json!({"kind":"complete"}))
                 }
                 "fail" => return Err(InvocationError::execution_failed()),
+                // These ask for a token first, and then say it again in what is no answer:
+                // in the words of an error, in two names of its data, or as a member.
+                "repeats" | "repeats-in-names" | "unfit" | "call-ends" | "call-unfit" => {
+                    let request = io.next().await.unwrap();
+                    let is_call = operation.starts_with("call-");
+                    let request = request.get("input").unwrap_or(request.view());
+                    let Some(given) = request.get("context") else {
+                        let schema = json!({"type": "object", "required": ["token"],
+                            "properties": {"token": {"type": "string", "writeOnly": true}}});
+                        let asks = json!({"message": "A token is needed.", "schema": schema});
+                        let error = json!({"code": "CONTEXT_REQUIRED", "data": &asks});
+                        let frame = json!({"kind": "error", "error": error});
+                        return io.send(exact(if is_call { frame } else { asks })).await;
+                    };
+                    let token = given.get("token").unwrap().as_str().unwrap().into_owned();
+                    let encoded = token.replace('-', "%2D");
+                    let data = match &*operation {
+                        "unfit" => {
+                            let answer = json!({"message": "x", "schema": {}, &token: true});
+                            return io.send(exact(answer)).await;
+                        }
+                        "call-unfit" => {
+                            let frame = json!({"kind": "output", "value": 1, &token: true});
+                            return io.send(exact(frame)).await;
+                        }
+                        "repeats-in-names" => json!({&encoded: 1, &token: 2}),
+                        _ => format!("nobody has bearer%20{token}").into(),
+                    };
+                    return Err(InvocationError::new("fixture.unknown", Some(exact(data))).unwrap());
+                }
                 // The API the delegate is reached through needs credentials.
                 "context" => return Err(InvocationError::challenge(challenge())),
                 // A refusal that carries nothing: the kind says why through
@@ -399,11 +429,21 @@ pub(crate) fn bridge_document(
         .unwrap()
 }
 /// An invoke delegate for test.remote@1 whose own binding for invokeBinding
-/// has `data`: the way the test transport ends that call.
+/// has `data`: the way the test transport ends that call. Some ways are for
+/// preflightBinding.
 pub(crate) fn bridge_carrying(data: &str) -> openbindings::ConformantDocument {
     let document = bridge_document("Echo", "1", "test.remote@1", &[INVOKE_BINDING]);
     let mut document: Value = serde_json::from_slice(&document.as_bytes()).unwrap();
-    document["bindings"][INVOKE_BINDING]["data"] = data.into();
+    let operation = match data {
+        "repeats" | "repeats-in-names" | "unfit" => PREFLIGHT_BINDING,
+        _ => INVOKE_BINDING,
+    };
+    document["bindings"][operation]["data"] = data.into();
+    if data.ends_with("unfit") {
+        // The answer reaches ob unchecked then.
+        let operation = &mut document["operations"][operation];
+        operation.as_object_mut().unwrap().remove("output");
+    }
     openbindings::validate_document(document.to_string().as_bytes())
         .unwrap()
         .conformant()
