@@ -1899,6 +1899,47 @@ async fn a_graph_within_a_stopped_run_ends_what_it_began_and_begins_nothing() {
     assert_eq!(ran.out, ["1"]);
 }
 
+/// A stop reaches every level, also where a graph holds nothing but another one, all of
+/// whose input is there. What works may finish, and what would follow never begins, also
+/// if it would have got nothing (OG-033).
+#[tokio::test(start_paused = true)]
+async fn a_stop_goes_through_graphs_that_hold_only_a_graph() {
+    let check = Does {
+        before: 10,
+        ends: failed,
+        ..does(&[])
+    };
+    for receipt in [&["1"][..], &[]] {
+        let pay = Does {
+            before: 50,
+            ..does(receipt)
+        };
+        let lab = Lab::of(&[("check", check.clone()), ("pay", pay)])
+            .with(
+                "y",
+                graph(&[("$input", "pay"), ("pay", "book"), ("book", "$output")]),
+            )
+            .with("x", graph(&[("$input", "y"), ("y", "$output")]))
+            .with("w", graph(&[("$input", "x"), ("x", "$output")]));
+        let mut report = r#"{"cause":"cancelled","calls":{"pay":{"completed":1}}}"#.to_owned();
+        for top in ["y", "x", "w"] {
+            let main = graph(&[("$input", "check"), ("$input", top), (top, "$output")]);
+            let began = tokio::time::Instant::now();
+            let ran = ran(main, &["1"], &lab).await;
+            let took = began.elapsed().as_millis();
+            let within = format!(r#""within":[{{"node":"{top}","report":{report}}}],"calls":{{"#);
+            let calls = format!(r#""{top}":{{"mayHaveActed":1}}}}}}"#);
+            let all = format!(r#"{within}"check":{{"mayHaveActed":1}},{calls}"#);
+            assert!(ran.failed().1.ends_with(&all), "{}", ran.failed().1);
+            let said = lab.said();
+            assert!(said.iter().any(|it| it.starts_with("pay ")), "{said:?}");
+            assert!(!said.iter().any(|it| it.starts_with("book ")), "{said:?}");
+            assert!(ran.out.is_empty() && (50..1000).contains(&took), "{took}");
+            report = format!(r#"{{"cause":"cancelled",{within}{calls}"#);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_second_value_from_a_binding_that_gives_one_goes_nowhere() {
     let lab = Lab::of(&[("a", does(&["1", "2"]))]);
