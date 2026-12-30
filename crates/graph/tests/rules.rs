@@ -2074,7 +2074,8 @@ async fn only_objects_come_to_a_binding_that_uses_nothing_of_them() {
     }
 
     // What is known of the caller's values goes through graphs, and into each run.
-    let lab = Lab::of(&[("restart", restart)]).with("pass", graph(&[("$input", "$output")]));
+    let pass = graph(&[("$input", "$output"), ("$input", "act")]);
+    let lab = Lab::of(&[("restart", restart)]).with("pass", pass);
     let edges = [("$input", "pass"), ("pass", "restart"), ("$input", "act")];
     for order in [graph(&edges), each(&edges)] {
         for (count, no_object, fits) in [(1, true, false), (1, false, true), (0, false, true)] {

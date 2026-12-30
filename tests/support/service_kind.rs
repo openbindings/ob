@@ -984,7 +984,12 @@ impl BindingInvoker for Fixture {
                         all.push(value.text().into_owned());
                     }
                     std::fs::write("gathered", "").unwrap();
-                    io.send(output(&format!("[{}]", all.join(",")))).await?;
+                    // It can be longer than any one of them.
+                    let mut limits = openbindings::JsonLimits::default();
+                    limits.max_bytes = usize::MAX;
+                    let all = format!("[{}]", all.join(",")).into_bytes();
+                    let all = JsonValue::parse_owned_with_limits(all, limits).unwrap();
+                    io.send(all).await?;
                 }
                 // Failures whose errors carry nothing: what the kind's
                 // transport recorded says what happened.

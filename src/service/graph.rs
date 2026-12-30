@@ -887,9 +887,13 @@ impl Drop for Session {
         let cut_off = !self.over.get();
         let mut go_on = BTreeSet::new();
         for step in self.left.take() {
-            if step.may_go_on() {
+            let goes_on = step.may_go_on();
+            if goes_on {
                 go_on.insert(step.name.clone());
-            } else if cut_off && step.did_nothing() {
+            }
+            // What goes on of a call that was not sent only opened the way for it.
+            let known = !goes_on || step.not_sent.load(Ordering::SeqCst);
+            if cut_off && known && step.did_nothing() {
                 step.tells.did_nothing();
             }
             let mut waited = self.waited.borrow_mut();

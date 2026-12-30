@@ -675,32 +675,6 @@ fn values_that_wait_have_a_limit_of_size() {
     }
 }
 
-/// As JSON, a text can be longer than what ob reads as JSON from others. The next step
-/// takes it all the same, alone or as one of several. The caller's own is still read
-/// within the limit.
-#[test]
-fn a_step_can_give_a_very_long_text() {
-    let one = [("$input", "check"), ("check", "pass"), ("pass", "$output")];
-    let two = [&one[..], &[("$input", "tell"), ("tell", "pass")]].concat();
-    let long = 6_000_000;
-    for (edges, texts) in [(&one[..], 1), (&two[..], 2)] {
-        let pass = graph(&[("$input", "$output")]);
-        let desk = Shop::of(&obi(&[("order", graph(edges)), ("pass", pass)]));
-        for step in ["check", "tell"] {
-            desk.write(&format!("{step}.out"), &"\u{1}".repeat(long));
-        }
-        let end = desk.order(&[]);
-        assert_eq!(end.code, Some(0), "{}", first(&end.err));
-        assert_eq!(end.out.len(), texts * (6 * long + 3));
-        assert_eq!(desk.log().len(), texts);
-
-        desk.write("long.json", &format!("\"{}\"", "a".repeat(32 << 20)));
-        let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "@long.json"]);
-        assert_eq!(end.code, Some(2), "{}", first(&end.err));
-        assert!(end.err.contains("32 MiB"), "{}", first(&end.err));
-        assert_eq!(desk.log().len(), texts);
-    }
-}
 fn first(text: &str) -> String {
     text.chars().take(2000).collect()
 }

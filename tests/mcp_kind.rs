@@ -1336,7 +1336,7 @@ fn a_tool_without_input_is_called_once_whatever_comes() {
         let seen = server.seen();
         let calls = seen.iter().filter(|seen| seen.name() == "tools/call");
         let calls: Vec<_> = calls.map(|seen| seen.body["params"].clone()).collect();
-        assert!(calls.iter().all(|call| call.get("arguments").is_none()));
+        assert!(calls.iter().all(|call| call["arguments"] == json!({})));
         calls.len()
     };
     for value in ["null", "{}", "[]", "\"o1\""] {

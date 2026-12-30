@@ -5944,6 +5944,58 @@ fn a_step_can_take_several_values() {
     );
 }
 
+/// What a step gives can be longer than what ob reads from the caller. The next step takes
+/// it all the same, alone and as one of several.
+#[test]
+fn a_step_can_take_a_longer_value_than_the_caller_may_give() {
+    use serde_json::json;
+    let d = Dir::new();
+    let steps = [
+        ("left", "echo"),
+        ("right", "echo"),
+        ("small", "discard-input"),
+        ("join", "gather"),
+        ("alone", "echo"),
+        ("last", "gather"),
+    ];
+    let mut document = json!({
+        "openbindings": "0.2.0",
+        "operations": {"all": {}},
+        "sources": {
+            "echo": {"kind": "fixture.echo"},
+            "graph": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {"all.graph": {"operation": "all", "source": "graph", "data": {
+            "nodes": {},
+            "edges": [["$input", "left"], ["$input", "right"], ["$input", "small"],
+                ["left", "join"], ["right", "join"], ["join", "alone"],
+                ["alone", "last"], ["small", "last"], ["last", "$output"]]
+        }}}
+    });
+    for (step, does) in steps {
+        document["operations"][step] = json!({});
+        document["bindings"][format!("{step}.echo")] =
+            json!({"operation": step, "source": "echo", "data": does});
+        document["bindings"]["all.graph"]["data"]["nodes"][step] = json!(step);
+    }
+    fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+    let call = |bytes: usize| {
+        let text = "a".repeat(bytes - 2);
+        fs::write(d.path("long.json"), format!("\"{text}\"")).unwrap();
+        let words = ["invoke", "graph.obi.json", "all", "--input", "@long.json"];
+        let run = d.run(&words, "");
+        let err: String = run.err.chars().take(2000).collect();
+        (run.code, run.out.len(), err)
+    };
+    // Two of these are more than the caller's 32 MiB.
+    let bytes = 17 << 20;
+    let (code, out, err) = call(bytes);
+    assert_eq!((code, out), (0, 2 * bytes + "[[,],1]\n".len()), "{err}");
+    let (code, out, err) = call((32 << 20) + 1);
+    assert_eq!((code, out), (2, 0), "{err}");
+    assert!(err.contains("32 MiB"), "{err}");
+}
+
 /// Another provider can come first for a pull, or for a call. What ob says of the steps
 /// of a graph, and what it stores for calls, follows the one that makes the call.
 #[test]

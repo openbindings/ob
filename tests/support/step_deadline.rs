@@ -135,12 +135,10 @@ fn ends(late: Option<Duration>, options: &[&str]) -> Vec<(String, Option<i32>, S
         }
         let end = ob.output().unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
-        (
-            operation,
-            end.status.code(),
-            text(end.stdout),
-            text(end.stderr),
-        )
+        // The program of the test says first what it runs.
+        let out = text(end.stdout);
+        let out = out.trim_start().strip_prefix("running 1 test\n").unwrap();
+        (operation, end.status.code(), out.into(), text(end.stderr))
     };
     operations.into_iter().map(end).collect()
 }
@@ -162,27 +160,25 @@ fn a_step_waits_for_an_answer_as_long_as_the_caller_of_the_graph_does() {
 fn without_a_deadline_each_call_has_the_same_limit_for_an_answer() {
     for (operation, code, out, err) in ends(LATE, &[]) {
         assert_eq!((code, out.trim()), (Some(1), ""), "{operation}: {err}");
-        assert!(!err.contains("deadline passed"), "{operation}: {err}");
+        assert!(!err.contains("deadline for the call"), "{operation}: {err}");
     }
 }
 
+const PASSED: &str = "the 5s deadline for the call passed";
 /// The end is that of the graph, also where a step had waited longer than its own limit.
 #[test]
 fn a_deadline_that_passes_in_a_step_ends_the_graph() {
-    for (operation, code, out, err) in ends(None, &["--timeout", "2s"]) {
+    for (operation, code, out, err) in ends(None, &["--timeout", "5s"]) {
         assert_eq!((code, out.trim()), (Some(1), ""), "{operation}: {err}");
-        assert!(err.contains("the 2s deadline passed"), "{operation}: {err}");
+        assert!(err.contains(PASSED), "{operation}: {err}");
     }
-    for (operation, code, _, err) in ends(None, &["--timeout", "2s", "-F", "json"]) {
+    for (operation, code, _, err) in ends(None, &["--timeout", "5s", "-F", "json"]) {
         assert_eq!(code, Some(1), "{operation}: {err}");
         let error = err
             .lines()
             .find_map(|line| serde_json::from_str::<Value>(line).ok());
         let error = error.unwrap_or_else(|| panic!("{operation}: {err}"));
         let message = error["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains("the 2s deadline passed"),
-            "{operation}: {err}"
-        );
+        assert!(message.contains(PASSED), "{operation}: {err}");
     }
 }
