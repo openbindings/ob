@@ -11,7 +11,7 @@ use crate::{
     json::quoted,
     kinds::{
         self, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
-        Explanation, InvocationBindingCheck, Provider, Registry, Unused,
+        Explanation, InvocationBindingCheck, Provider, Registry,
     },
     network::address::HandedOut,
     output::Warning,
@@ -527,8 +527,8 @@ pub(super) fn takes(provider: &Provider, binding: &Binding) -> Takes {
         // Only support that comes with ob says whether it takes one.
         _ if provider.origin() != "built-in" => Takes::NotSaid,
         one => match provider.unused_input(binding) {
-            Some(Unused::Any) => Takes::Nothing,
-            Some(Unused::Objects) => Takes::Objects,
+            // Its call gets no value, so what a direct call could be given is no matter.
+            Some(_) => Takes::Nothing,
             None if one => Takes::One,
             None => Takes::NotSaid,
         },

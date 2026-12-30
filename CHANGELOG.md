@@ -998,10 +998,6 @@ and is not kept.
 - A graph takes a series from an OpenAPI call for certain only where no other success is
   possible: `default`, `responseRecords` and `failure` now count as the kinds say. With
   `each`, a known value shows a conflict before the first step.
-- A step whose binding has a map for its `input` that names no member takes any number of
-  objects in a graph, and no other value. A direct call refuses other values too, but a
-  graph dropped a text or `null` and made the call. Set `input` to the text `"{}"` to take
-  any one value.
 - With `ob invoke --timeout`, a step of a graph waits for an answer as long as a direct call
   does. Before, `ob` gave up on it after 30 seconds.
 - A step of a graph whose MCP server never got the call counts as one without effect, also

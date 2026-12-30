@@ -2044,51 +2044,36 @@ async fn whatever_comes_to_a_binding_that_uses_no_input_is_taken() {
     assert_eq!(lab.said(), ["none gets nothing"]);
 }
 
-/// A map that names nothing takes any number of objects, and nothing else.
+/// Whether they are objects or not (OG-029, OG-052), also where the caller's are known.
 #[tokio::test(start_paused = true)]
-async fn only_objects_come_to_a_binding_that_uses_nothing_of_them() {
+async fn a_binding_that_uses_no_input_takes_values_of_any_type() {
     let restart = Does {
-        takes: Takes::Objects,
+        takes: Takes::Nothing,
         ..does(&["1"])
     };
-    let feed = |values: &[&'static str]| Does {
+    let feed = Does {
         gives: Gives::Several,
-        ..does(values)
+        ..does(&["{}", "null", "[]", "2"])
     };
+    let lab = Lab::of(&[("restart", restart), ("feed", feed)]);
     let order = graph(&[
         ("$input", "feed"),
         ("feed", "restart"),
         ("restart", "$output"),
     ]);
-    for (values, ends_well) in [
-        (&["{}", "{\"a\":1}"][..], true),
-        (&["null"], false),
-        (&["{}", "[]"], false),
-    ] {
-        let lab = Lab::of(&[("restart", restart.clone()), ("feed", feed(values))]);
-        let ran = ran(order.clone(), &[], &lab).await;
-        assert_eq!(ran.end.is_ok(), ends_well, "{values:?}");
-        let said = lab.said();
-        let called = said.iter().any(|said| said == "restart gets nothing");
-        assert_eq!(called, ends_well, "{values:?} {said:?}");
-    }
+    ran(order, &[], &lab).await.end.unwrap();
+    assert_eq!(lab.said(), ["feed gets nothing", "restart gets nothing"]);
 
-    // What is known of the caller's values goes through graphs, and into each run.
-    let pass = graph(&[("$input", "$output"), ("$input", "act")]);
-    let lab = Lab::of(&[("restart", restart)]).with("pass", pass);
-    let edges = [("$input", "pass"), ("pass", "restart"), ("$input", "act")];
+    let lab = lab.with("pass", graph(&[("$input", "$output")]));
+    let edges = [("$input", "pass"), ("pass", "restart")];
+    let known = Known {
+        count: 1,
+        no_object: true,
+    };
     for order in [graph(&edges), each(&edges)] {
-        for (count, no_object, fits) in [(1, true, false), (1, false, true), (0, false, true)] {
-            let known = Known { count, no_object };
-            let looked = look_with_input("main", order.clone(), &lab, LIMITS, known).await;
-            assert_eq!(looked.is_ok(), fits, "{known:?}");
-            if let Err(report) = looked {
-                let said = r#"{"cause":"call","node":"restart","outcome":"refused"}"#;
-                assert_eq!(plain(&report), said);
-            }
-        }
+        let looked = look_with_input("main", order, &lab, LIMITS, known).await;
+        looked.unwrap();
     }
-    assert!(lab.said().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

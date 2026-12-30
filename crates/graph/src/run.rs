@@ -1113,16 +1113,6 @@ impl<'a, C: Calls> Once<'a, C> {
             edges.end();
             return Ok(());
         }
-        let unused = matches!(takes, Takes::Nothing | Takes::Objects);
-        let can_be_sent = |value: &JsonValue| match takes {
-            Takes::Objects if value.view().members().is_none() => {
-                Err(Fault(Some(at), Stop::no_object()))
-            }
-            _ => Ok(()),
-        };
-        if let Some((value, _)) = &first {
-            can_be_sent(value)?;
-        }
         let mut held: VecDeque<_> = first.into_iter().collect();
         let mut turn = None;
         if kept == 0 && matches!(supplier, Supplier::Binding(..)) {
@@ -1136,7 +1126,7 @@ impl<'a, C: Calls> Once<'a, C> {
                             return Err(Fault(Some(at), Stop::several()));
                         }
                         // Nobody uses it, so it waits for nothing.
-                        Some((value, _)) if unused => can_be_sent(&value)?,
+                        Some(_) if takes == Takes::Nothing => {}
                         Some(value) => held.push_back(value),
                         None => input.more = None,
                     },
@@ -1147,7 +1137,7 @@ impl<'a, C: Calls> Once<'a, C> {
                 turn = Some(whole.places.turn(whole.own).await);
             }
         }
-        if unused {
+        if takes == Takes::Nothing {
             held.clear();
             input.tells.waiting.store(0, SeqCst);
         }

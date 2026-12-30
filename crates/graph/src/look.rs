@@ -11,8 +11,6 @@ pub enum Takes {
     Several,
     /// It uses no input, so that whatever comes to it counts as taken.
     Nothing,
-    /// The same, but only objects: another value cannot be sent.
-    Objects,
     /// Its kind does not say.
     NotSaid,
 }
@@ -77,7 +75,7 @@ impl Supplier {
             // Whatever its nodes give (OG-019).
             Self::Graph(_) => Gives::Several,
             Self::Binding(takes, Gives::Each) => match takes {
-                Takes::One | Takes::Nothing | Takes::Objects => Gives::One,
+                Takes::One | Takes::Nothing => Gives::One,
                 Takes::Several => Gives::Several,
                 Takes::NotSaid => Gives::NotSaid,
             },
@@ -141,8 +139,7 @@ pub async fn look<S: Suppliers>(
 ///
 /// # Errors
 /// As for [look], including a step known to require multiple values
-/// in a single call when its selected supplier accepts at most one, or
-/// one that is no object when it accepts only objects.
+/// in a single call when its selected supplier accepts at most one.
 pub async fn look_with_input<S: Suppliers>(
     binding: &str,
     graph: Graph,
@@ -318,9 +315,6 @@ impl Nest {
                 Supplier::Binding(Takes::One, _) if together > 1 => {
                     return Err(Stop::several().at(Some(&node.name)));
                 }
-                Supplier::Binding(Takes::Objects, _) if no_object => {
-                    return Err(Stop::no_object().at(Some(&node.name)));
-                }
                 // Even a supplier giving at most one can be silent.
                 Supplier::Binding(..) => continue,
                 Supplier::Graph(inner) => {
@@ -387,7 +381,7 @@ impl Nest {
                 }
                 Supplier::Binding(takes, gives) => match gives {
                     Gives::Several => true,
-                    Gives::Each => several && !matches!(takes, Takes::Nothing | Takes::Objects),
+                    Gives::Each => several && *takes != Takes::Nothing,
                     Gives::One | Gives::NotSaid => false,
                 },
                 Supplier::Graph(inner) => {

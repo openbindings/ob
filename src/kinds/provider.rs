@@ -27,12 +27,13 @@ type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 /// The input members that a binding uses, or none where it uses all of them or
 /// the kind cannot tell.
 pub(super) type UsedInput = Rc<dyn Fn(&Binding) -> Option<BTreeSet<String>>>;
-/// What can come to a binding that uses nothing of its input.
+/// What a direct call can give a binding that uses nothing of its input. In a graph, whatever
+/// comes to it counts as taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unused {
     /// It has no input at all, so any value will do.
     Any,
-    /// It has a map for its input, which takes only an object, also if it names no member.
+    /// It has a map for its input, which takes only an object, also with constants alone.
     Objects,
 }
 pub(super) type UnusedInput = Rc<dyn Fn(&Binding) -> Option<Unused>>;
