@@ -252,9 +252,11 @@ impl Nest {
     /// How many values a successful call must pass through when it
     /// receives at least `input`. Only distinguish zero, one and many.
     fn returns(&self, input: u8) -> Result<u8, Box<Report>> {
-        if self.graph.each {
-            return Ok(0);
-        }
+        // With `each`, every value has a run of its own, and all of them must succeed.
+        let (input, runs) = match self.graph.each {
+            true => (input.min(1), input),
+            false => (input, 1),
+        };
         // Only a single producer can establish this conflict. Keep a
         // separate total for values this graph must itself return.
         // Neither measure changes the runner's plan or starts a call.
@@ -303,7 +305,7 @@ impl Nest {
                 due[to].together = due[to].together.max(returned);
             }
         }
-        Ok(answers)
+        Ok((answers * runs).min(2))
     }
 
     /// Tells `stop` of the first node that leads deeper than `levels`, of which this

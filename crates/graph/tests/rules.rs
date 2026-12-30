@@ -2842,6 +2842,81 @@ async fn guaranteed_returns_survive_visible_nesting() {
     }
 }
 
+/// With `each`, a run gets exactly one value, so that what is certain for one is known
+/// before the first run. Without a value there is no run.
+#[tokio::test(start_paused = true)]
+async fn a_known_input_counts_for_each_run() {
+    let pass = graph(&[("$input", "$output"), ("$input", "sink")]);
+    // One value comes back twice from one call.
+    let twice = graph(&[
+        ("$input", "$output"),
+        ("$input", "pass"),
+        ("pass", "$output"),
+    ]);
+    let edges = [("$input", "twice"), ("twice", "gate"), ("$input", "act")];
+    let lab = || {
+        Lab::of(&[("act", stream())])
+            .with("pass", pass.clone())
+            .with("twice", twice.clone())
+    };
+    let several = r#"{"cause":"several","node":"gate"}"#;
+    for (order, inner) in [
+        (each(&edges), twice.clone()),
+        // The same where the graph within is the one that has `each`.
+        (
+            graph(&edges),
+            each(&[
+                ("$input", "$output"),
+                ("$input", "pass"),
+                ("pass", "$output"),
+            ]),
+        ),
+    ] {
+        for minimum in [1, 2, u8::MAX] {
+            let lab = lab().with("twice", inner.clone());
+            let report = look_with_input("main", order.clone(), &lab, LIMITS, minimum)
+                .await
+                .unwrap_err();
+            assert_eq!(plain(&report), several, "{minimum}");
+            assert!(lab.said().is_empty());
+        }
+    }
+
+    // No value is no run, and then all of it ends well.
+    let lab_of_none = lab();
+    let nest = look_with_input("main", each(&edges), &lab_of_none, LIMITS, 0)
+        .await
+        .unwrap();
+    ran_in(&nest, &[], &lab_of_none, 5).await.end.unwrap();
+    assert!(lab_of_none.said().is_empty());
+
+    // The conflict comes before a context that is missing, which counts without a value.
+    let locked = each(&[&edges[..], &[("$input", "locked")]].concat());
+    let known = look_with_input("main", locked.clone(), &lab(), LIMITS, 1).await;
+    assert_eq!(plain(&known.unwrap_err()), several);
+    let unknown = look_with_input("main", locked, &lab(), LIMITS, 0).await;
+    assert!(unknown.unwrap_err().challenge().is_some());
+
+    // Two runs with one value each give two, which only the graph around them joins.
+    let around = graph(&[("$input", "pass"), ("pass", "gate")]);
+    let lab = Lab::default().with("pass", each(&[("$input", "$output"), ("$input", "sink")]));
+    look_with_input("main", around.clone(), &lab, LIMITS, 1)
+        .await
+        .unwrap();
+    let report = look_with_input("main", around, &lab, LIMITS, 2).await;
+    assert_eq!(plain(&report.unwrap_err()), several);
+
+    // What can end well is not refused: each run has one value for a step that takes one.
+    let lab = Lab::of(&[("gate", does(&["7"]))]).with("pass", pass);
+    let order = each(&[("$input", "pass"), ("pass", "gate"), ("gate", "$output")]);
+    let nest = look_with_input("main", order, &lab, LIMITS, 2)
+        .await
+        .unwrap();
+    let ran = ran_in(&nest, &["1", "2"], &lab, 5).await;
+    ran.end.unwrap();
+    assert_eq!(ran.out, ["7", "7"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failure_or_early_shutdown_cannot_make_a_double_return_fit() {
     let outer = graph(&[("$input", "inner"), ("inner", "gate"), ("gate", "$output")]);

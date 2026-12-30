@@ -254,7 +254,7 @@ impl Checks {
                 && let (Some(provider), Some(data)) = (provider, entry.get("data"))
             {
                 let mut notes = provider.binding_notes(binding, data);
-                if provider.makes_calls() {
+                if (registry.for_invoke(&kind)).is_some_and(|it| it.makes_calls()) {
                     let found = crate::service::meetings(binding, data, registry, &mut take_one);
                     notes.extend(found);
                     notes.extend(crate::service::unknowns(binding, data, registry));
@@ -1046,6 +1046,44 @@ mod tests {
         registry.pass_over(KIND, "d_0001", None);
         assert_eq!(checked(&registry), (failing(0, 2), Status::No, 0));
         assert_eq!((lenient.asked.get(), strict.asked.get()), (2, 2));
+    }
+
+    /// ob's own graphs are looked through although another provider comes first for a pull
+    /// of their kind, because ob still makes the call.
+    #[test]
+    fn a_graph_that_ob_runs_is_looked_through_whoever_pulls_its_kind() {
+        let kind = "local.operation-graph.r1";
+        let text = serde_json::json!({
+            "openbindings": "0.2.0",
+            "operations": {"order": {}, "a": {}, "b": {}},
+            "sources": {"graph": {"kind": kind}, "api": {"kind": "local.openapi-3.1.r3"}},
+            "bindings": {"order.graph": {"operation": "order", "source": "graph", "data": {
+                "nodes": {"a": "a", "b": "b"},
+                "edges": [["$input", "a"], ["$input", "b"], ["b", "a"]]
+            }}, "a.graph": {"operation": "a", "source": "graph", "data": {
+                "nodes": {"b": "b"}, "edges": [["$input", "b"], ["b", "$output"]]
+            }}, "b.api": {"operation": "b", "source": "api"}}
+        });
+        let (loaded, doc) = read(&text.to_string());
+        for job in ["", "pull"] {
+            let mut registry = crate::installed_kinds::shipped();
+            if !job.is_empty() {
+                crate::service_cases::elsewhere(&mut registry, kind, job);
+            }
+            let warned = Warnings::default();
+            let output = Output {
+                quiet: false,
+                report: Some(json::Documents::default()),
+                warnings: &warned,
+                gone: Default::default(),
+            };
+            let run = Checks::run("t.obi.json", &doc, &loaded, &output, &registry).unwrap();
+            let warnings = format!("{:?}", run.warnings);
+            assert!(
+                warnings.contains("2 edges lead to step"),
+                "{job}: {warnings}"
+            );
+        }
     }
 
     /// A kind's rule beyond its schema counts on both paths, and is asked for

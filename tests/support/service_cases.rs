@@ -4,7 +4,7 @@ use crate::{command_id, commands, loopback::programs, service, syntax, task_fixt
 mod context;
 #[path = "service_kind.rs"]
 mod kinds;
-pub(crate) use kinds::either_programs;
+pub(crate) use kinds::{either_programs, elsewhere};
 use std::{
     fs,
     io::Write,
@@ -5942,4 +5942,95 @@ fn a_step_can_take_several_values() {
         "{}",
         run.err
     );
+}
+
+/// Another provider can come first for a pull, or for a call. What ob says of the steps
+/// of a graph, and what it stores for calls, follows the one that makes the call.
+#[test]
+fn what_is_said_of_a_call_comes_from_the_provider_that_makes_it() {
+    use serde_json::json;
+    let d = Dir::new();
+    let json = json!({"200": {"description": "d", "content": {"application/json": {}}}});
+    let document = json!({
+        "openbindings": "0.2.0",
+        "operations": {"both": {}, "read": {}},
+        "sources": {
+            "api": {"kind": openbindings_openapi::KIND_32, "data": {"document": {
+                "openapi": "3.2.0", "info": {"title": "t", "version": "1"},
+                "servers": [{"url": "https://a.test"}],
+                "paths": {"/read": {"get": {"responses": json}}}}}},
+            "graph": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {
+            "read.api": {"operation": "read", "source": "api",
+                "data": {"path": "/read", "method": "get"}},
+            "both.graph": {"operation": "both", "source": "graph", "data": {
+                "nodes": {"left": "read", "right": "read", "join": "read"},
+                "edges": [["$input", "left"], ["$input", "right"], ["left", "join"], ["right", "join"]]
+            }}
+        }
+    });
+    fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+    let document = openbindings::validate_document(document.to_string().as_bytes());
+    let document = document.unwrap().conformant().unwrap();
+    let binding = document.binding("both.graph").unwrap();
+    // ob's own support says that one value goes in and one comes out. The other says nothing.
+    for (job, own) in [("", true), ("pull", true), ("invoke", false)] {
+        let mut registry = kinds::registry();
+        let run = |args: &[&str], input: &str| {
+            let mut command = d.command(args);
+            if !job.is_empty() {
+                command.env(kinds::ELSEWHERE, job);
+            }
+            let mut child = command.spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).unwrap();
+            drop(stdin);
+            Run::from_output(child.wait_with_output().unwrap())
+        };
+        if !job.is_empty() {
+            elsewhere(&mut registry, openbindings_openapi::KIND_32, job);
+        }
+        let data = binding.value().get("data").unwrap();
+        let unknown = service::unknowns(&binding, data, &registry);
+        assert_eq!(unknown.is_empty(), own, "{job}: {unknown:?}");
+        let met = service::meetings(&binding, data, &registry, &mut service::TakeOne::new());
+        assert_eq!(met.is_empty(), !own, "{job}: {met:?}");
+
+        let choice = r#"{"server":{"url":"https://a.test"}}"#;
+        let set = [
+            "context",
+            "set",
+            "graph.obi.json",
+            "api",
+            "--all-operations",
+            "--dry-run",
+            "-",
+        ];
+        let stored = run(&set, choice);
+        assert_eq!(
+            stored.code,
+            if own { 0 } else { 2 },
+            "{job}: {}",
+            stored.err
+        );
+        let none = "names no choice ob stores for an operation";
+        assert_eq!(stored.err.contains(none), !own, "{job}: {}", stored.err);
+
+        // What the call itself goes by.
+        let looked = run(
+            &[
+                "invoke",
+                "graph.obi.json",
+                "both",
+                "--input",
+                "1",
+                "--preflight",
+            ],
+            "",
+        );
+        assert_eq!(looked.code, 0, "{job}: {}", looked.err);
+        let named = "ob does not know how many values some steps take or give";
+        assert_eq!(looked.err.contains(named), !own, "{job}: {}", looked.err);
+    }
 }

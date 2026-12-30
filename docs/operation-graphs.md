@@ -152,8 +152,10 @@ branches cannot come together in one step that needs both of their values.
 
 For some bindings `ob` cannot tell before the call how many values they take or
 give. An OpenAPI 3.2 operation can declare JSON and a stream for the same answer, and
-a tool that you installed for another kind has no way to say it. `ob` does not refuse
-such a graph. It holds the values back:
+a tool that you installed for another kind has no way to say it. JSON errors under
+`default` count here too, because `default` also covers every success code that the
+description does not list. Set `responseMedia` in the binding's data to say which type
+the call reads. `ob` does not refuse such a graph. It holds the values back:
 
 - A step begins only once every step before it has ended well, and then gets all the
   values that came. What you give the graph yourself reaches a first step at once.

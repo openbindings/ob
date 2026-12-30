@@ -1585,6 +1585,177 @@ fn a_step_that_can_give_one_value_or_a_series_is_named_and_not_refused() {
     assert_eq!(looked.code, Some(3), "{looked:?}");
 }
 
+/// What a call gives through a graph is what it gives alone, and a step that takes one
+/// value is refused beforehand only where a series is certain. What each answer has to
+/// be read as comes from the kinds' texts: a code before its range before `default`
+/// (OA31-105), `failure` (OA31-046), and records only where asked for (OA31-137, OA32-034).
+#[test]
+fn a_graph_expects_a_series_only_where_no_other_answer_is_possible() {
+    enum Next {
+        Gets,
+        Refused,
+        TooMany,
+    }
+    use Next::{Gets, Refused, TooMany};
+    let records = r#"{"responseRecords":true}"#;
+    let (json, lines) = ("application/json", "application/x-ndjson");
+    for (version, declared, more, status, next) in [
+        // A 201 has the content of `default`, and that alone decides.
+        ("3.2", "200 json, default lines", "{}", 201, TooMany),
+        ("3.2", "200 lines, default json", "{}", 201, Gets),
+        ("3.2", "200 json, 201 lines", "{}", 201, TooMany),
+        // The range leaves `default` no success.
+        ("3.2", "200 json, 2XX json, default lines", "{}", 201, Gets),
+        (
+            "3.2",
+            "200 lines, 2XX lines, default json",
+            "{}",
+            201,
+            Refused,
+        ),
+        // The binding reads only one of the two.
+        (
+            "3.2",
+            "200 lines, default json",
+            r#"{"responseMedia":"application/x-ndjson"}"#,
+            200,
+            Refused,
+        ),
+        // An error that counts as an answer is one value.
+        (
+            "3.2",
+            "200 lines, 404 json",
+            r#"{"failure":["404"]}"#,
+            404,
+            Gets,
+        ),
+        (
+            "3.1",
+            "200 json",
+            r#"{"responseRecords":true,"responseMedia":"application/json"}"#,
+            200,
+            Gets,
+        ),
+        ("3.1", "200 json", records, 200, Gets),
+        ("3.0", "200 json", records, 200, Gets),
+        ("3.1", "200 lines", records, 200, Refused),
+        ("3.1", "200 json, default lines", records, 201, TooMany),
+        ("2.0", "200 json", records, 200, Gets),
+        ("2.0", "200 lines", records, 200, Refused),
+    ] {
+        let case = format!("{version} {declared} {more} {status}");
+        let declared: Vec<(&str, &str)> = (declared.split(", "))
+            .map(|answer| answer.split_once(' ').unwrap())
+            .map(|(code, media)| (code, if media == "json" { json } else { lines }))
+            .collect();
+        let (media, body, gives) = match next {
+            Gets => (json, "7", "7\n"),
+            Refused | TooMany => (lines, "1\n2\n", "1\n2\n"),
+        };
+        let status = match status {
+            200 => "200 OK",
+            201 => "201 Created",
+            _ => "404 Not Found",
+        };
+        let (url, requests) = counted_media(status, body.into(), media, None);
+        let origin = url.strip_suffix("/shop.obi.json").unwrap();
+        let mut responses = json!({});
+        for (code, media) in &declared {
+            responses[code] = match version {
+                "2.0" => json!({"description": "d", "schema": {}}),
+                _ => json!({"description": "d", "content": {*media: {}}}),
+            };
+        }
+        let mut description = json!({"info": {"title": "Log", "version": "1"},
+            "paths": {"/log": {"get": {"responses": responses}}}});
+        let kind = match version {
+            "2.0" => {
+                description["swagger"] = json!("2.0");
+                description["host"] = json!(origin.strip_prefix("http://").unwrap());
+                description["schemes"] = json!(["http"]);
+                description["produces"] = json!([declared[0].1]);
+                "local.openapi-2.0.r3".into()
+            }
+            _ => {
+                description["openapi"] = json!(format!("{version}.0"));
+                description["servers"] = json!([{"url": origin}]);
+                let revision = if version == "3.2" { "r4" } else { "r3" };
+                format!("local.openapi-{version}.{revision}")
+            }
+        };
+        let mut obi = obi(&[
+            ("all", graph(&[("$input", "log"), ("log", "$output")])),
+            ("order", graph(&[("$input", "log"), ("log", "check")])),
+        ]);
+        obi["operations"]["log"] = json!({});
+        obi["sources"]["api"] = json!({"kind": kind, "data": {"document": description}});
+        let mut data: Value = serde_json::from_str(more).unwrap();
+        data["path"] = json!("/log");
+        data["method"] = json!("get");
+        data["input"] = json!({});
+        obi["bindings"]["log.api"] = json!({"operation": "log", "source": "api", "data": data});
+        let desk = Shop::of(&obi);
+
+        for (operation, count) in [("log", 1), ("all", 2)] {
+            let end = desk.run(&["invoke", "shop.obi.json", operation]);
+            assert_eq!(
+                (end.code, &*end.out),
+                (Some(0), gives),
+                "{case}: {operation} {end:?}"
+            );
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                count,
+                "{case}: {operation}"
+            );
+        }
+        let end = desk.order(&[]);
+        let (code, count, log) = match next {
+            Gets => (0, 3, vec!["check 7"]),
+            Refused => (3, 2, vec![]),
+            TooMany => (1, 3, vec![]),
+        };
+        assert_eq!(end.code, Some(code), "{case}: {end:?}");
+        assert_eq!(requests.load(Ordering::SeqCst), count, "{case}");
+        assert_eq!(desk.log(), log, "{case}");
+    }
+}
+
+/// With `each`, one value is known for the first run. What cannot end well for it is
+/// refused before anything acts, and without a value nothing is wrong.
+#[test]
+fn with_each_a_known_value_shows_a_conflict_before_the_first_step() {
+    let (url, requests) = counted("200 OK", "7".into());
+    let mut obi = paid_at(&url, "$");
+    let twice = [
+        ("$input", "$output"),
+        ("$input", "pass"),
+        ("pass", "$output"),
+    ];
+    let mut order = graph(&[("$input", "twice"), ("twice", "check"), ("$input", "pay")]);
+    order["each"] = json!(true);
+    for (name, graph) in [
+        ("order", order),
+        ("twice", graph(&twice)),
+        ("pass", graph(&[("$input", "$output"), ("$input", "tell")])),
+    ] {
+        obi["operations"][name] = json!({});
+        obi["bindings"][format!("{name}.graph")] =
+            json!({"operation": name, "source": "graphs", "data": graph});
+    }
+    let desk = Shop::of(&obi);
+    let report = desk.fails(3);
+    assert_eq!(report["cause"], "several", "{report}");
+    assert_eq!(report["node"], "check", "{report}");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert!(desk.log().is_empty());
+
+    let end = desk.run(&["invoke", "shop.obi.json", "order"]);
+    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert!(desk.log().is_empty());
+}
+
 /// A command that somebody distributes as an OBI, and a macro that a person wrote.
 /// The programs are those of the system and this `ob`.
 #[test]

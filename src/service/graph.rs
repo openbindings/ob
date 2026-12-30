@@ -569,7 +569,8 @@ pub(crate) fn unknowns<'a>(
         };
         let (mut no_takes, mut no_gives) = (false, false);
         for binding in document.operation(operation)?.bindings() {
-            if let Some(provider) = registry.get(&binding.source().kind())
+            // The one that makes the call. Another one can come first for a pull.
+            if let Some(provider) = registry.for_invoke(&binding.source().kind())
                 && !provider.makes_calls()
             {
                 no_takes |= takes(provider, &binding) == Takes::NotSaid;
@@ -615,7 +616,7 @@ fn takes_one(
     let bindings = bindings.unwrap_or_default();
     let one = !bindings.is_empty()
         && bindings.iter().all(|binding| {
-            let Some(provider) = registry.get(&binding.source().kind()) else {
+            let Some(provider) = registry.for_invoke(&binding.source().kind()) else {
                 return false;
             };
             if !provider.makes_calls() {

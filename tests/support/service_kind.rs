@@ -161,7 +161,37 @@ pub(super) fn registry() -> Registry {
                 .with_carrier(Rc::new(move |error| carrier.carried(error))),
         );
     }
+    if let Ok(job) = std::env::var(ELSEWHERE) {
+        elsewhere(&mut registry, openbindings_openapi::KIND_32, &job);
+    }
     registry
+}
+/// The job that somebody else's provider comes first for.
+pub(super) const ELSEWHERE: &str = "OB_SERVICE_FIXTURE_ELSEWHERE";
+/// Lets a delegate come before ob's own support of `kind` for this one job.
+pub(crate) fn elsewhere(registry: &mut Registry, kind: &'static str, job: &str) {
+    let provider = Provider::new(kind, "d_else", Rc::new(Description(kind)));
+    let fixture = Rc::new(Fixture(kind, Default::default()));
+    registry.register(match job {
+        "pull" => provider.with_puller(fixture, 9),
+        _ => provider.with_invoker(fixture, 9),
+    });
+}
+impl openbindings_source_pull::SourcePuller for Fixture {
+    type Error = std::io::Error;
+    type Pull<'a> = Ready<
+        Result<
+            openbindings_source_pull::PullOutcome,
+            openbindings_source_pull::PullFailure<std::io::Error>,
+        >,
+    >;
+    fn handle_pull_source(
+        &self,
+        _: openbindings_source_pull::PullRequest,
+        _: CancellationToken,
+    ) -> Self::Pull<'_> {
+        panic!("no test of a call pulls")
+    }
 }
 /// What [EITHER_KIND] tells of its programs and of its other calls.
 pub(crate) fn either_programs() -> RunsPrograms {

@@ -574,7 +574,8 @@ pub(super) fn run(
             })?;
             let data = entry.get("data");
             let key = Key::new(doc, source, &kind, data)?;
-            let provider = registry.get(&kind);
+            // A call uses what is stored here.
+            let provider = (registry.for_invoke(&kind)).or_else(|| registry.get(&kind));
             let scope = match operation_arg() {
                 Some(name) => Some(Scope::Operation(operation(doc, &loaded, name, source)?)),
                 None if m.get_flag("all-operations") => Some(Scope::All),
