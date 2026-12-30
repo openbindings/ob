@@ -67,6 +67,15 @@ fn main() {
                 write(&mut io::stdout(), chunk);
                 write(&mut io::stderr(), chunk);
             }),
+            // Each line of the input with a mark behind it, until that ends.
+            "answer" => {
+                for line in io::stdin().lines() {
+                    write(
+                        &mut io::stdout(),
+                        format!("{}!\n", line.unwrap()).as_bytes(),
+                    );
+                }
+            }
             // Read slowly, and leave a file once the input has ended.
             "sip" => {
                 each_chunk(|_| thread::sleep(Duration::from_millis(5)));

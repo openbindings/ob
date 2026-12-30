@@ -123,11 +123,29 @@ impl Session {
         reply
     }
     fn run(&self, args: &[&str], input: &str) -> Reply {
+        let mut child = self.command(args).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let raw = String::from_utf8(output.stdout).unwrap();
+        let stdout = raw.strip_prefix("\nrunning 1 test\n").unwrap_or(&raw);
+        Reply {
+            stdout: stdout.into(),
+            stderr: String::from_utf8(output.stderr).unwrap(),
+            code: output.status.code().unwrap_or(-1),
+        }
+    }
+    fn command(&self, args: &[&str]) -> Command {
         let argv: Vec<_> = ["ob", "source"]
             .into_iter()
             .chain(args.iter().copied())
             .collect();
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--exact",
                 "source_cases::fixture_cli",
@@ -144,23 +162,8 @@ impl Session {
             .current_dir(self.dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        let raw = String::from_utf8(output.stdout).unwrap();
-        let stdout = raw.strip_prefix("\nrunning 1 test\n").unwrap_or(&raw);
-        Reply {
-            stdout: stdout.into(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
-            code: output.status.code().unwrap_or(-1),
-        }
+            .stderr(Stdio::piped());
+        command
     }
     fn put_result(&self, report: Value, additions: Value) {
         let doc = json!({"openbindings":"0.2.0","operations":{"op":{}},"sources":{"s":{"kind":"test@1","data":{"result":{"report":report,"additions":additions}}}},"bindings":{"b":{"source":"s","operation":"op"}}});
@@ -767,8 +770,7 @@ fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
             if format.is_empty() {
                 assert_eq!(r.stderr, format!("{}{refusal}", says("pull")));
             } else {
-                assert!(r.stderr.starts_with(&says("pull")));
-                let report: Value = serde_json::from_str(r.stderr.lines().last().unwrap()).unwrap();
+                let report = refused_in_json(&r.stderr, &says("pull"));
                 assert_eq!(report["code"], "ERR_REFUSED");
                 assert_eq!(
                     report["message"],
@@ -2192,6 +2194,238 @@ fn a_quiet_check_still_asks_what_it_must() {
             .to_string(),
     );
     terminal(&s, "quiet");
+}
+/// A document with the source x of a kind that can start programs, the program that its
+/// pull starts, and what else its data has. The pull adds an operation.
+fn with_program(program: &[&str], more: Value) -> (Session, Value) {
+    let s = Session::with_kind(kinds::STARTS_KIND);
+    let write = "import sys\nopen('ran', 'a').write(sys.argv[1] + '\\n')\n";
+    s.put("run.py", write);
+    let added = json!({"additions":{"operations":{"new":{}},"bindings":{"new.x":{"operation":"new","source":"x"}}},
+        "report":{"added":[{"binding":"new.x","operation":"new"}],"existing":[],"exhaustive":true}});
+    let mut data = json!({"program": program, "result": added});
+    if program.is_empty() {
+        data.as_object_mut().unwrap().remove("program");
+    }
+    for (name, value) in more.as_object().unwrap() {
+        data[name] = value.clone();
+    }
+    let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"x":{"kind":kinds::STARTS_KIND,"data":data}}});
+    s.put("doc", &doc.to_string());
+    (s, doc)
+}
+/// What a person sees before the pull of x starts Python with these words.
+fn program_shown(s: &Session, words: &str) -> String {
+    format!(
+        "the pull of source x runs a program on this computer:\n  {} {words}\n  in {}\n  with all of ob's environment variables\n  with no input\n",
+        programs::python().display(),
+        programs::real(s.dir.path()).display()
+    )
+}
+/// The report of a pull that nobody confirmed, on the last line of what ob said. Before it
+/// comes only what was shown and the hint, which ob also gives in words unless -q is there.
+fn refused_in_json(said: &str, shown: &str) -> Value {
+    let report = said.lines().last().unwrap();
+    let hint = "hint: give --yes to confirm the disclosed execution";
+    assert_eq!(said, format!("{shown}{hint}\n{report}\n"));
+    serde_json::from_str(report).unwrap()
+}
+/// The programs that ob allowed, and those that ran.
+fn started(s: &Session) -> [Vec<String>; 2] {
+    ["starts", "ran"].map(|file| {
+        let all = fs::read_to_string(s.path(file)).unwrap_or_default();
+        all.lines().map(Into::into).collect()
+    })
+}
+/// ob asks about the exact program and not about the kind, also for a file of the
+/// person's own, and starts none without a yes. A call of the same file asks nothing.
+#[test]
+fn a_pull_shows_the_program_that_it_starts_and_needs_a_yes() {
+    let refusal = "error: execution was not confirmed; nothing was written\nhint: give --yes to confirm the disclosed execution\n";
+    let report = json!({"formatVersion":1,"code":"ERR_REFUSED","message":"execution was not confirmed; nothing was written","mayHaveTakenEffect":false,"source":"x","hints":["give --yes to confirm the disclosed execution"]});
+    let (s, _) = with_program(&["run.py", "one"], json!({"insists":true}));
+    let shown = program_shown(&s, "run.py one");
+    let before = s.text("doc");
+    let r = s.cmd(&["pull", "doc", "x"]).code(3);
+    assert_eq!(r.stderr, format!("{shown}{refusal}"));
+    // A check starts it as well, and -q leaves only the refusal.
+    let r = s.cmd(&["pull", "doc", "x", "--check", "-q"]).code(3);
+    assert_eq!(r.stderr, refusal.split_inclusive('\n').next().unwrap());
+    let r = s.cmd(&["pull", "doc", "x", "-F", "json"]).code(3);
+    assert!(r.stdout.is_empty());
+    assert_eq!(refused_in_json(&r.stderr, &shown), report);
+    let r = s
+        .cmd(&["pull", "doc", "x", "--check", "-q", "-F", "json"])
+        .code(3);
+    assert_eq!(serde_json::from_str::<Value>(&r.stderr).unwrap(), report);
+    assert_eq!(started(&s), [vec![], Vec::<String>::new()]);
+    assert_eq!(s.text("doc"), before);
+
+    let r = s.cmd(&["pull", "doc", "x", "--yes"]).code(0);
+    let rest = r.stderr.strip_prefix(&shown).unwrap();
+    assert!(rest.starts_with("x   exec@3   read in full\n"), "{rest}");
+    // What was shown is what ran, once.
+    let file = programs::python().display().to_string();
+    let ran = [vec![format!("{file} run.py one")], vec!["one".to_owned()]];
+    assert_eq!(started(&s), ran);
+    assert!(s.doc()["operations"].get("new").is_some());
+}
+#[test]
+fn a_pull_of_a_source_that_starts_no_program_asks_nothing() {
+    let (s, _) = with_program(&[], json!({}));
+    let r = s.cmd(&["pull", "doc", "x"]).code(0);
+    assert!(
+        r.stderr.starts_with("x   exec@3   read in full\n"),
+        "{}",
+        r.stderr
+    );
+    assert!(s.doc()["operations"].get("new").is_some());
+}
+#[test]
+fn a_pull_of_every_source_skips_the_one_whose_program_may_not_run() {
+    let (s, mut doc) = with_program(&["run.py", "one"], json!({}));
+    doc["sources"]["t"] = json!({"kind":"test@1","data":{"result":{"additions":{"operations":{"other":{}},"bindings":{"other.t":{"operation":"other","source":"t"}}},"report":{"added":[{"binding":"other.t","operation":"other"}],"existing":[],"exhaustive":true}}}});
+    s.put("doc", &doc.to_string());
+    let r = s.cmd(&["pull", "doc", "-F", "json"]).code(4);
+    let sources = r.json()["sources"].clone();
+    let skipped = sources
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == "x");
+    assert_eq!(
+        skipped.unwrap()["message"],
+        "execution was not confirmed; source x was not run"
+    );
+    let operations = &s.doc()["operations"];
+    assert!(operations.get("other").is_some() && operations.get("new").is_none());
+    assert_eq!(started(&s)[0], Vec::<String>::new());
+}
+/// A document whose source x ob pulls once more in the same command, after it applied the
+/// proposal. That time the kind starts the program with the words `after`.
+fn with_program_again(program: &[&str], after: &[&str]) -> Session {
+    let report = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current","references":["schemas/Free"]},
+        {"schema":"Free","status":"stale","change":"non-breaking","proposal":{"schema":{"type":"string"}}}],
+        "omitted":[{"status":"conflict","item":"operations/p","existing":"schemas/Free","offered":{"type":"string"},"reasonCode":"c","message":"another shape"}]});
+    let settled = json!({"added":[],"exhaustive":true,"existing":[
+        {"binding":"b","status":"current","references":["schemas/Free"]},
+        {"schema":"Free","status":"current"}]});
+    let more = json!({"result":{"additions":{},"report":report},
+        "settled":{"additions":{},"report":settled},
+        "after":after});
+    let (s, mut doc) = with_program(program, more);
+    doc["operations"] = json!({"op":{}});
+    doc["schemas"] = json!({"Free":{"type":"integer"}});
+    doc["bindings"] = json!({"b":{"source":"x","operation":"op"}});
+    s.put("doc", &doc.to_string());
+    s
+}
+const PULLS_TWICE: [&str; 5] = ["pull", "doc", "x", "--apply=schemas/Free", "--yes"];
+/// It starts the same program without a word, and shows another one.
+#[test]
+fn a_pull_made_again_shows_a_program_only_if_it_is_another_one() {
+    for (after, other) in [("one", false), ("two", true)] {
+        let s = with_program_again(&["run.py", "one"], &["run.py", after]);
+        let r = s.cmd(&PULLS_TWICE).code(0);
+        assert_eq!(s.doc()["schemas"]["Free"]["type"], "string");
+        assert_eq!(started(&s)[1], ["one", after]);
+        let mut shown = program_shown(&s, "run.py one");
+        if other {
+            shown += &program_shown(&s, "run.py two");
+        }
+        let rest = r.stderr.strip_prefix(&shown);
+        let rest = rest.unwrap_or_else(|| panic!("{}", r.stderr));
+        assert!(!rest.contains("runs a program"), "{rest}");
+    }
+    // Another value of a variable is another program too, though nobody sees the value.
+    for (second, shown) in [("NOTE=note-1", 1), ("NOTE=note-2", 2)] {
+        let [first, after] = ["NOTE=note-1", second].map(|note| [note, "run.py", "one"]);
+        let s = with_program_again(&first, &after);
+        let r = s.cmd(&PULLS_TWICE).code(0);
+        let names = r.stderr.matches("environment variables: NOTE").count();
+        assert_eq!(names, shown, "{}", r.stderr);
+        assert!(!r.stderr.contains("note-"), "{}", r.stderr);
+        assert_eq!(started(&s)[1], ["one", "one"]);
+    }
+}
+/// What such a pull leaves open is closed before ob goes on.
+#[test]
+fn a_pull_waits_for_what_it_closes() {
+    let (s, _) = with_program(&[], json!({"closes":true}));
+    s.cmd(&["pull", "doc", "x"]).code(0);
+    assert!(s.path("closes").exists());
+    assert!(s.doc()["operations"].get("new").is_some());
+}
+/// Sends ob a signal once its program waits. ob ends by it and takes the program along.
+#[cfg(unix)]
+fn end_by_signal(s: &Session, args: &[&str], signal: &str, number: i32) {
+    use std::{
+        os::unix::process::ExitStatusExt,
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+    let wait = "import os, time\nopen('new', 'w').write(str(os.getpid()))\nos.rename('new', 'pid')\ntime.sleep(60)\n";
+    s.put("wait.py", wait);
+    let ob = s.command(args).spawn().unwrap();
+    let begun = Instant::now();
+    while !s.path("pid").exists() {
+        assert!(begun.elapsed().as_secs() < 120);
+        sleep(Duration::from_millis(5));
+    }
+    assert!(programs::send(signal, &ob.id().to_string()));
+    let sent = Instant::now();
+    let ended = ob.wait_with_output().unwrap();
+    // The program would end by itself after a minute.
+    assert!(sent.elapsed().as_secs() < 30);
+    assert_eq!(ended.status.signal(), Some(number), "{ended:?}");
+    let pid = s.text("pid");
+    assert!(!programs::runs(s.dir.path(), &pid), "{pid} still runs");
+}
+/// A signal ends ob in a pull as it did before, and the program that the pull started
+/// with it, also in a later pull of the same command. Unix only: Windows ends the
+/// program with ob.
+#[cfg(unix)]
+#[test]
+fn a_signal_in_a_pull_ends_its_program_too() {
+    let waits = ["wait.py"];
+    for (first, signal, number) in [
+        (&waits[..], "INT", 2),
+        (&waits[..], "TERM", 15),
+        (&["run.py", "one"][..], "INT", 2),
+    ] {
+        let s = with_program_again(first, &waits);
+        end_by_signal(&s, &PULLS_TWICE, signal, number);
+    }
+    // What the pull left open is closed then as well.
+    let (s, _) = with_program(&waits, json!({"closes":true}));
+    end_by_signal(&s, &["pull", "doc", "x", "--yes"], "INT", 2);
+    assert!(s.path("closes").exists());
+}
+#[test]
+fn a_person_is_asked_once_about_the_program_of_a_pull() {
+    let (s, _) = with_program(&["run.py", "one"], json!({"insists":true}));
+    let before = s.text("doc");
+    terminal(&s, "no-program");
+    assert_eq!(started(&s)[0], Vec::<String>::new());
+    assert_eq!(s.text("doc"), before);
+    terminal(&s, "program");
+    assert_eq!(started(&s)[1], ["one"]);
+    assert_ne!(s.text("doc"), before);
+}
+/// A kind may start two programs at once. After a no to one there is no question for the
+/// other.
+#[test]
+fn a_no_is_one_for_every_program_that_a_pull_starts() {
+    let both = ["run.py", "one", "&", "run.py", "two"];
+    let (s, _) = with_program(&both, json!({}));
+    terminal(&s, "no-program");
+    assert_eq!(started(&s)[0], Vec::<String>::new());
+    // Each has a question of its own.
+    terminal(&s, "programs");
+    let mut ran = started(&s)[1].clone();
+    ran.sort();
+    assert_eq!(ran, ["one", "two"]);
 }
 /// Context pasted for --context - at a terminal is not echoed, and one line
 /// says what is read (R10; choice 77, item 22).

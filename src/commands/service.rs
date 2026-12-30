@@ -45,7 +45,7 @@ not check values against operation schemas. Use ob validate --operation
 with --input or --output to check values explicitly.
 
 The first word can also be the document: ob tasks.obi.json list-tasks --status
-open is the same call, with an option for each member of the input. An address
+open is the same call, with options for members of the input. An address
 works too ('ob help commands').
 
 If several bindings can carry the call, choose one with --binding.
@@ -77,8 +77,9 @@ Options:
       --context <@FILE|->     Context for this call, a JSON object, in
                               place of the stored context
       --yes                   Approve running what the source or binding
-                              names, without asking. From an address
-                              nothing runs, also with this
+                              names, without asking. It answers no other
+                              question. From an address nothing runs,
+                              also with this
       --no-input              Ask nothing, even at a terminal
   -F, --format <format>       Failure or note report: text (default) or json
       --frames                Print every frame of the call
@@ -104,8 +105,8 @@ Examples:
 
 Exit status:
   0    completed, or preflight found no known unmet requirement
-  1    call failed and may have taken effect, or no document is
-       published at the origin given
+  1    call failed, and the error says if it may have taken effect,
+       or no document is published at the origin given
   2    the call was not sent, or the program not run: bad arguments,
        an unreadable document or input, no usable binding,
        a service the binding could not reach, or a call that ended
@@ -187,7 +188,7 @@ independent answer.
 Without a terminal, ob invoke stops for missing context (exit 3). It
 gives the ob context set command, or --context for one call, and the
 ob invoke --preflight command that prints the schema if that would give
-the same challenge. A preflight does not know what the input holds.
+the same challenge. A preflight challenge does not consider the input.
 
 ob stores context per absolute path or URL and exact source entry (key,
 kind and data, with absent data distinct from null). A document read from
@@ -262,9 +263,9 @@ counts OpenAPI credentials by origin and scheme. --dry-run stores nothing.
 
 ob gives the source object to the kind when it checks or pulls the source.
 On rejection, ob asks again at a terminal if it can ask for those
-credentials alone, or returns the challenge. A choice that an operation does
-not offer is replaced by no other: ob asks, or returns the challenge. The
-same goes for a choice in --context, which ob uses whole.
+credentials alone, or returns the challenge. An unoffered choice made for
+a call or operation is replaced by no other: ob asks, or returns the challenge.
+One for the whole source can give way, with a warning, if no login is needed.
 
 The last challenge's schema names the members to supply. ob invoke --preflight
 prints it, ob source add and ob source pull print it when they stop for want of
@@ -512,7 +513,8 @@ Names match exactly, including case. A kind may support checking,
 pulling or calling independently.
 
 The built-in previews call HTTP APIs described in OpenAPI {editions},
-and command-line tools described in Usage 7.7.
+command-line tools described in Usage 7.7, and MCP servers. One more
+makes an operation out of others of the same document, for ob invoke alone.
 Other kinds come through delegates.
 
 See 'ob help kind-support' for providers, kind descriptions and reports.

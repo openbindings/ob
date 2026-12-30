@@ -1,15 +1,21 @@
 //! How ob runs the local tools that a call names: as programs on this computer,
 //! or [inside itself](crate::inside) where the program is this ob.
 use crate::{
-    inside,
+    closings, inside,
     json::quoted,
     kinds,
     output::{self, Tense, Warning},
     service, text,
 };
-use ob_tool::{Code, Deliver, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream};
+use ob_tool::{
+    Code, Deliver, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream,
+    talk::{Over, Talk},
+};
 use ob_usage::Part;
-use openbindings::{JsonRef, JsonValue};
+use openbindings::{
+    Document, JsonRef, JsonValue,
+    native_references::{self, Assessment, Entry, NativeResource},
+};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -18,6 +24,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 pub(crate) struct Local;
@@ -48,18 +55,28 @@ fn process<A>(allow: A) -> Process<A> {
     }
 }
 
+/// Whether a program file that the run names itself can be started, as far as it shows.
+pub(crate) fn is_there(run: &Run) -> Result<(), NotStarted> {
+    process(()).is_there(run)
+}
+/// Whether ob does not start this because Windows would run it through its shell.
+pub(crate) fn is_shell_script(run: &Run) -> bool {
+    process(()).is_shell_script(run)
+}
+
 /// What takes back that a program was about to start.
 type Starting = Rc<Cell<Option<Box<dyn FnOnce()>>>>;
 
 /// Delivers one run: finds its program, asks about it, and only then decides
-/// whether ob is that program, once and for good.
+/// whether ob is that program, once and for good. `begins` counts the start.
 fn delivery(
     starting: &Starting,
+    begins: impl Fn() -> Box<dyn FnOnce()>,
 ) -> Memory<impl AsyncFn(&Start<'_>) -> Result<(), String>, impl Fn(&Start<'_>) -> Option<Code>> {
     let starting = starting.clone();
     let allow = async move |start: &Start<'_>| {
         service::allow_program(start).await?;
-        starting.set(Some(Box::new(kinds::program_starting())));
+        starting.set(Some(begins()));
         // Nothing else is asked about such a run.
         if let Some(why) = start.needs_a_process() {
             service::delivered(Err(why.into()));
@@ -78,11 +95,59 @@ fn delivery(
     }
 }
 
-fn ended(ended: Result<Outcome, NotStarted>, starting: &Starting) -> Result<Outcome, NotStarted> {
+/// The run of a program is the call itself.
+fn is_the_call() -> Box<dyn FnOnce()> {
+    Box::new(kinds::program_starting())
+}
+
+fn ended<T>(ended: Result<T, NotStarted>, starting: &Starting) -> Result<T, NotStarted> {
     if let (Err(_), Some(take_back)) = (&ended, starting.take()) {
         take_back();
     }
     ended
+}
+
+impl Local {
+    /// Starts the program of `run` to talk to it while it runs, with the variables
+    /// `added` beside its own. It is asked about as any other program is, once for each
+    /// start. What can be said before that is in [`service::bars_programs`] and
+    /// [`is_there`].
+    /// Whoever talks to it sets `called` once a part of the call may have reached it.
+    ///
+    /// The ending blocks, so it is for a thread of its own. The call or the pull waits
+    /// for it at its end.
+    pub(crate) async fn talk(
+        &self,
+        run: Run,
+        added: &[(String, String)],
+        called: Arc<AtomicBool>,
+        limits: &Limits,
+    ) -> Result<Talk<Box<dyn FnOnce() -> Over + Send>>, NotStarted> {
+        let starting = Starting::default();
+        let name = run.tool.name.clone();
+        let begins =
+            move || -> Box<dyn FnOnce()> { Box::new(kinds::server_starting(called.clone())) };
+        let delivery = delivery(&starting, begins);
+        let talk = delivery.program.talk(settle(run), added, limits).await;
+        let talk = ended(talk, &starting)?;
+        let (tell, gone) = tokio::sync::oneshot::channel();
+        let hurry = talk.ending.hurry();
+        // An ending that nobody asked for has stopped the program as it was dropped, and
+        // said so itself if something is left.
+        let gone = async move { gone.await.unwrap_or(true) };
+        closings::wait_for_program(&name, gone, move || hurry.up());
+        let ending = move || {
+            let over = talk.ending.end();
+            let _ = tell.send(over.gone);
+            over
+        };
+        Ok(Talk {
+            input: talk.input,
+            output: talk.output,
+            messages: talk.messages,
+            ending: Box::new(ending),
+        })
+    }
 }
 
 impl kinds::Programs for Local {
@@ -97,7 +162,9 @@ impl kinds::Programs for Local {
 impl Deliver for Local {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
         let starting = Starting::default();
-        let run = delivery(&starting).deliver(settle(run), limits).await;
+        let run = delivery(&starting, is_the_call)
+            .deliver(settle(run), limits)
+            .await;
         ended(run, &starting)
     }
 }
@@ -110,38 +177,116 @@ impl Stream for Local {
         take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<Outcome, NotStarted> {
         let starting = Starting::default();
-        let run = delivery(&starting).stream(settle(run), limits, take).await;
+        let run = delivery(&starting, is_the_call)
+            .stream(settle(run), limits, take)
+            .await;
         ended(run, &starting)
     }
 }
 
-/// A binding that runs a program on this computer.
-struct Running {
+/// A document whose bindings and sources are found as a call finds them: the SDK
+/// follows their references, and nothing is fetched for that.
+struct Read<'a> {
+    document: JsonRef<'a>,
+    /// Only where a binding or a source is a reference. A document without one is
+    /// looked at as it stands, whatever else is wrong with it.
+    followed: Option<Assessment>,
+}
+enum End<'a> {
+    Found(JsonRef<'a>),
+    /// It leads to another document, in a circle or to nothing, or a limit is in the way.
+    Lost,
+}
+impl<'a> Read<'a> {
+    fn new(document: JsonRef<'a>) -> Self {
+        let refers = |map: &&str| {
+            let entries = document.get(map);
+            let mut keys = crate::names::keys(document, map).into_iter();
+            keys.any(|key| {
+                let entry = entries.and_then(|entries| entries.get(key));
+                entry.is_some_and(|entry| entry.get("$ref").is_some())
+            })
+        };
+        let followed = ["bindings", "sources"].iter().any(refers).then(|| {
+            let document = Document::from_json(document.to_owned());
+            document.assess(
+                Vec::<NativeResource>::new(),
+                native_references::Limits::default(),
+            )
+        });
+        Self {
+            document,
+            followed: followed.and_then(Result::ok),
+        }
+    }
+    /// The binding or the source that has this key.
+    fn end(&self, map: &str, key: &str) -> Option<End<'_>> {
+        let entry = self.document.get(map)?.get(key)?;
+        if entry.get("$ref").is_none() {
+            return Some(End::Found(entry));
+        }
+        let entry = match map {
+            "bindings" => Entry::Binding(key),
+            _ => Entry::Source(key),
+        };
+        let followed = self.followed.as_ref();
+        let chain = followed.and_then(|followed| followed.chain(entry));
+        let Some(chain) = chain.filter(|chain| chain.stop().is_none()) else {
+            return Some(End::Lost);
+        };
+        Some(End::Found(chain.sites().last()?.1.view()))
+    }
+}
+
+/// A binding that runs a program on this computer, or can.
+enum Running {
+    Program(Program),
+    /// ob could not follow its references, or those of its source.
+    Unknown,
+}
+struct Program {
     source: String,
+    kind: String,
     /// The operation, the binding's data and the source's data.
     parts: [Option<JsonValue>; 3],
 }
 impl Running {
     /// The binding `key` of a document, if it is one.
-    fn of(document: JsonRef<'_>, key: &str) -> Option<Self> {
-        let binding = document.get("bindings")?.get(key)?;
+    fn of(kinds: &kinds::Registry, document: &Read<'_>, key: &str) -> Option<Self> {
+        let binding = match document.end("bindings", key)? {
+            End::Found(binding) => binding,
+            End::Lost => return Some(Self::Unknown),
+        };
+        let own = [binding.get("operation"), binding.get("data")];
         let name = binding.get("source")?.as_str()?;
-        let source = document.get("sources")?.get(&name)?;
-        let parts = [
-            binding.get("operation"),
-            binding.get("data"),
-            source.get("data"),
-        ];
-        (source.get("kind")?.as_str()? == ob_usage::KIND).then(|| Self {
-            source: name.into_owned(),
-            parts: parts.map(|part| part.map(JsonRef::to_owned)),
+        let source = match document.end("sources", &name)? {
+            End::Found(source) => source,
+            End::Lost => return Some(Self::Unknown),
+        };
+        let kind = source.get("kind")?.as_str()?;
+        let data = source.get("data");
+        let provider = kinds.for_invoke(&kind)?;
+        provider.runs_program(data).then(|| {
+            let parts = [own[0], own[1], data];
+            Self::Program(Program {
+                source: name.into_owned(),
+                kind: kind.into_owned(),
+                parts: parts.map(|part| part.map(JsonRef::to_owned)),
+            })
         })
     }
+    /// `Unknown` is always new. ob changes no document that has references, and one that it
+    /// fetches was not there before.
     fn same(&self, other: &Self) -> bool {
-        (self.parts.iter().zip(&other.parts)).all(|pair| match pair {
-            (Some(a), Some(b)) => a.semantic_eq(b) == Some(true),
-            (a, b) => a.is_none() && b.is_none(),
-        })
+        let (Self::Program(a), Self::Program(b)) = (self, other) else {
+            return false;
+        };
+        let mut parts = a.parts.iter().zip(&b.parts);
+        a.kind == b.kind
+            && parts.all(|pair| match pair {
+                (Some(a), Some(b)) => a.semantic_eq(b) == Some(true),
+                (a, b) => a.is_none() && b.is_none(),
+            })
     }
 }
 
@@ -155,25 +300,50 @@ pub(crate) fn brought(
     after: JsonRef<'_>,
     tense: Tense,
 ) -> Option<Warning> {
-    let new: Vec<_> = (crate::names::keys(after, "bindings").into_iter())
-        .filter_map(|key| Some((key, Running::of(after, key)?)))
-        .filter(|(key, new)| !Running::of(before, key).is_some_and(|old| old.same(new)))
-        .map(|(_, new)| new)
-        .collect();
-    let count = new.len();
+    let kinds = crate::installed_kinds::builtins();
+    brought_of(&kinds, argument, about, (before, after), tense)
+}
+
+/// [`brought`], as these `kinds` tell of the programs. `change` is the document
+/// before and after.
+pub(crate) fn brought_of(
+    kinds: &kinds::Registry,
+    argument: &str,
+    about: &str,
+    change: (JsonRef<'_>, JsonRef<'_>),
+    tense: Tense,
+) -> Option<Warning> {
+    let (before, after) = (Read::new(change.0), Read::new(change.1));
+    let (mut new, mut unknown) = (Vec::new(), Vec::new());
+    for key in crate::names::keys(change.1, "bindings") {
+        let Some(it) = Running::of(kinds, &after, key) else {
+            continue;
+        };
+        if Running::of(kinds, &before, key).is_some_and(|old| old.same(&it)) {
+            continue;
+        }
+        match it {
+            Running::Program(program) => new.push(program),
+            Running::Unknown => unknown.push(key.to_owned()),
+        }
+    }
+    // Counts those of which ob knows it, or else those of which it does not.
+    let known = !new.is_empty();
+    let count = if known { new.len() } else { unknown.len() };
     if count == 0 {
         return None;
     }
-    let sources: BTreeMap<_, _> = new.iter().map(|new| (&new.source, &new.parts[2])).collect();
-    let mut allowance = ob_usage::Allowance::default();
-    let (mut programs, mut unread) = (Vec::new(), Vec::new());
-    for (name, data) in sources {
-        let file = ob_usage::document(data.as_ref().map(JsonValue::view)).ok();
-        match file.and_then(|file| allowance.read(file.as_bytes())) {
-            Some(Ok(cli)) => programs.push(cli.bin.clone()),
-            // It can still name a program, for a call that reads it alone or
-            // for another ob, and nobody is asked then either.
-            _ => unread.push(name.clone()),
+    let sources: BTreeMap<_, _> = new.iter().map(|new| (&new.source, new)).collect();
+    // The sources of which something was not read, by what that is.
+    let (mut programs, mut unread) = (Vec::new(), BTreeMap::<_, Vec<_>>::new());
+    for (name, new) in sources {
+        let provider = kinds.for_invoke(&new.kind);
+        let data = new.parts[2].as_ref().map(JsonValue::view);
+        match provider.and_then(|provider| provider.program_name(data)) {
+            Some(Ok(program)) => programs.push(program),
+            // It can still run a program, and nobody is asked then either.
+            Some(Err(what)) => unread.entry(what).or_default().push(name.clone()),
+            None => unreachable!("the kind said that it runs one"),
         }
     }
     programs.sort();
@@ -186,9 +356,11 @@ pub(crate) fn brought(
         Tense::Done => "now has",
         Tense::Would => "would have",
     };
-    let (bindings, run) = match count {
-        1 => ("binding", "that runs a program"),
-        _ => ("bindings", "that run programs"),
+    let (bindings, run) = match (count, known) {
+        (1, true) => ("binding", "that runs a program"),
+        (_, true) => ("bindings", "that run programs"),
+        (1, false) => ("binding", "that may run a program"),
+        (_, false) => ("bindings", "that may run programs"),
     };
     let list = match programs.as_slice() {
         [] => String::new(),
@@ -197,14 +369,14 @@ pub(crate) fn brought(
     let mut warning = Warning::new(format!(
         "{document} {has} {count} {bindings} of {about} {run} on this computer{list}"
     ));
-    let (of, they) = match unread.len() {
-        1 => ("file of source", "it"),
-        _ => ("files of sources", "they"),
-    };
-    let not_read = |short| {
+    let not_read = |what: &str, sources: &[String], short| {
+        let (of, they) = match sources.len() {
+            1 => (" of source", "it"),
+            _ => ("s of sources", "they"),
+        };
         format!(
-            "ob could not read the Usage {of} {}; {they} can also run programs without another question",
-            named(&unread, short)
+            "ob could not read the {what}{of} {}; {they} can also run programs without another question",
+            named(sources, short)
         )
     };
     let not_asked = format!(
@@ -218,10 +390,28 @@ pub(crate) fn brought(
         cut = true;
         warning.detail(format!("the programs are {}", named(&programs, false)));
     }
-    if !unread.is_empty() {
-        cut |= not_read(true) != not_read(false);
-        shown.push(not_read(true));
-        warning.detail(not_read(false));
+    for (what, sources) in &unread {
+        let all = not_read(what, sources, false);
+        let short = not_read(what, sources, true);
+        cut |= short != all;
+        shown.push(short);
+        warning.detail(all);
+    }
+    if !unknown.is_empty() {
+        let not_followed = |short| {
+            let (of, their, they) = match unknown.len() {
+                1 => ("binding", "its source", "it"),
+                _ => ("bindings", "their sources", "they"),
+            };
+            format!(
+                "ob could not follow the references from {of} {} to {their}, so {they} may run programs without another question",
+                named(&unknown, short)
+            )
+        };
+        let (all, short) = (not_followed(false), not_followed(true));
+        cut |= short != all;
+        shown.push(short);
+        warning.detail(all);
     }
     if cut {
         shown.push(match tense {
@@ -265,8 +455,8 @@ const INPUT_MARK: &str = "  | ";
 /// What a person sees before the OBI that `about` names starts a program: which one,
 /// with which words, where, and with which input. Each of them can decide what
 /// happens, so this says where something is left out. Unless ob `asks`, the
-/// input stays out of what may be a log.
-pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
+/// input stays out of what may be a log. `whole` says what shows all of it.
+pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool, whole: &str) -> String {
     let fixed: Vec<_> = start.words.iter().cloned().map(Part::Fixed).collect();
     let (line, words_cut) = words(start.file, &fixed);
     let mut shown = format!(
@@ -277,7 +467,14 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
         .environment
         .map(|all| all.iter().map(|(name, _)| &**name));
     shown.push_str(&format!("\n  {}", variables(environment)));
-    let (input, input_cut) = input(start.input, asks);
+    let (input, input_cut) = match start.talks {
+        None => input(start.input, asks),
+        Some(added) => {
+            // Their values are the caller's, and can be secrets.
+            shown.push_str(&from_context(added.iter().map(|(name, _)| &**name)));
+            (TALKS.into(), false)
+        }
+    };
     shown.push_str(&format!("\n  {input}"));
     if let Some(width) = output::error_columns() {
         shown = fitted(&shown, width);
@@ -288,9 +485,7 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool) -> String {
         (false, true) => "The input is",
         (true, true) => "The words and the input are",
     };
-    shown.push_str(&format!(
-        "\n{cut} not shown in full. --preflight shows everything and runs nothing."
-    ));
+    shown.push_str(&format!("\n{cut} not shown in full. {whole}"));
     shown
 }
 
@@ -306,6 +501,14 @@ fn variables<'a>(names: Option<impl Iterator<Item = &'a str>>) -> String {
         ),
     }
 }
+/// The variables that a program which ob talks to gets beside the others.
+fn from_context<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    match names.collect::<Vec<_>>().join(", ") {
+        names if names.is_empty() => names,
+        names => format!(", and values from context for {}", text::visible(&names)),
+    }
+}
+const TALKS: &str = "and ob talks to it while it runs";
 /// What is said of the standard input, and whether some of it is left out.
 fn input(input: Option<&[u8]>, asks: bool) -> (String, bool) {
     let Some(input) = input else {
@@ -338,14 +541,20 @@ impl Runs {
         };
         match self {
             Self::Says(says) => json!({"operation": operation, "says": says}),
-            Self::Program(it) => json!({
-                "operation": operation,
-                "file": it.file.to_string_lossy(),
-                "words": it.fixed.words.iter().map(part).collect::<Vec<_>>(),
-                "folder": it.folder.to_string_lossy(),
-                "environment": it.environment,
-                "stdin": it.fixed.stdin.as_ref().map(part),
-            }),
+            Self::Program(it) => {
+                let mut run = json!({
+                    "operation": operation,
+                    "file": it.file.to_string_lossy(),
+                    "words": it.fixed.words.iter().map(part).collect::<Vec<_>>(),
+                    "folder": it.folder.to_string_lossy(),
+                    "environment": it.environment,
+                    "stdin": it.fixed.stdin.as_ref().map(part),
+                });
+                if let Some(added) = &it.talks {
+                    run["addedVariables"] = json!(added);
+                }
+                run
+            }
         }
     }
 }
@@ -369,8 +578,12 @@ pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: boo
         let (line, words_cut) = words(&it.file, &it.fixed.words);
         let folder = it.folder.display().to_string();
         let names = it.environment.as_ref();
-        let variables = variables(names.map(|names| names.iter().map(String::as_str)));
+        let mut variables = variables(names.map(|names| names.iter().map(String::as_str)));
         let (input, input_cut) = match &it.fixed.stdin {
+            None if let Some(added) = &it.talks => {
+                variables.push_str(&from_context(added.iter().map(String::as_str)));
+                (TALKS.into(), false)
+            }
             None => input(None, asks),
             Some(Part::Fixed(text)) => input(Some(text.as_bytes()), asks),
             Some(part) if it.fixed.words.last() == Some(part) => {

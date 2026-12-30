@@ -625,6 +625,64 @@ fn a_long_list_starts_with_the_programs_and_a_graph_has_a_line() {
     assert!(said.contains(line), "{said}");
 }
 
+/// The programs of a document are told whether it has them in place or by reference.
+/// ob does not have what another document holds, and says so. The document has an address
+/// of its own, because HTTP discovery passes on no conformant one with references.
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn references_do_not_hide_the_programs_of_a_document() {
+    let desk = Desk::new();
+    let to = |place: &str| json!({"$ref": place});
+    let source = json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\"\ncmd \"list\"\n"}});
+    let api = called_at(json!({"url": "https://a.test"}), None, &["/a"])["sources"]["api"].clone();
+    let binding = json!({"operation": "a", "source": "cli", "data": {"command": "list"}});
+    let document = |bound: &Value, cli: &Value, target: &Value| {
+        json!({
+            "openbindings": "0.2.0", "operations": {"a": {}},
+            "bindings": {"a.cli": bound}, "sources": {"cli": cli},
+            "x-b": binding, "x-b2": to("#/x-b"), "x-s": target, "x-s2": to("#/x-s"),
+            "x-round": to("#/x-round")
+        })
+    };
+    let get = |text: &str| {
+        let site = Site::new([("/x.json", answer("200 OK", MEDIA, text))]);
+        let told = desk.done(&[&site.at("/x.json"), "x.json", "--force"]);
+        (site, told)
+    };
+    let runs = "x.json now has 1 binding of ";
+    let sure = " that runs a program on this computer: \"notes\"\n";
+    let maybe = " that may run a program on this computer\n";
+    let lost = "  ob could not follow the references from binding \"a.cli\" to its source, so it may run programs without another question\n";
+    let (sure, lost) = (&[sure][..], &[maybe, lost][..]);
+    let elsewhere = to("https://a.test/other.json#/x");
+    for (bound, cli, said) in [
+        (binding.clone(), source.clone(), sure),
+        (to("#/x-b"), source.clone(), sure),
+        (binding.clone(), to("#/x-s"), sure),
+        (to("#/x-b"), to("#/x-s"), sure),
+        (to("#/x-b2"), to("#/x-s2"), sure),
+        (elsewhere.clone(), source.clone(), lost),
+        (binding.clone(), elsewhere.clone(), lost),
+        (to("#/x-round"), source.clone(), lost),
+        (binding.clone(), to("#/x-round"), lost),
+        (binding.clone(), to("#/x-gone"), lost),
+    ] {
+        let text = document(&bound, &cli, &source).to_string();
+        let (site, told) = get(&text);
+        for part in [runs].iter().chain(said) {
+            assert!(told.contains(part), "{part}: {text}\n{told}");
+        }
+        // Nothing is fetched to find that out.
+        assert_eq!(site.asked(), ["/x.json"]);
+        // The same way to a service brings no program.
+        if said == sure && cli != source {
+            let text = document(&bound, &cli, &api).to_string();
+            let (_, told) = get(&text);
+            assert!(!told.contains("on this computer"), "{text}\n{told}");
+        }
+    }
+}
+
 /// The report satisfies its published schema, for each conclusion.
 #[test]
 #[ignore = "requires permission to bind a loopback listener"]

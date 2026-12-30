@@ -1,0 +1,2 @@
+# Copies are not formatted here, and rustfmt would look for a module that is not copied.
+disable_all_formatting = true

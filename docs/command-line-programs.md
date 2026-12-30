@@ -98,7 +98,9 @@ the file, and choose names that would still make sense without this program.
 
 ## Write a binding
 
-An operation from `notes.obi.json`, shortened, and its binding:
+An operation from `notes.obi.json`, shortened, and its binding. Put the
+operation into `operations` of `mine.obi.json`. The file has no `bindings` yet,
+so add `"bindings": { ... }` beside `sources` and put the binding there.
 
 ```json
 "addNote": {
@@ -152,8 +154,8 @@ member of the operation's input.
   argument or option, `ob` refuses the call and starts nothing.
 - A call ignores a member that the map does not name, and a warning says which.
   `ob validate notes.obi.json --kinds` lists those that the operation declares,
-  and `ob validate notes.obi.json --operation addNote --input @note.json` checks
-  an input against the operation before a call.
+  and `ob validate notes.obi.json --operation addNote --input '{"title":"Fix"}'`
+  checks an input against the operation before a call.
 - The value of an argument or option must be text. For a number, and for
   anything else a map cannot say, make `input` a JSONata expression that gives
   an object with `args`, `flags` and `stdin`:
@@ -246,31 +248,34 @@ $ echo $?
 0
 ```
 
-Status 3 is not in the list, so a damaged notebook is still a failure:
+Status 3 is not in the list, so a damaged notebook is still a failure. Here is
+one in a folder of its own:
 
 ```console
-$ echo broken > notes.json
-$ ob invoke notes.obi.json findNotes --input '{"word":"gate"}'
+$ mkdir -p damaged && echo broken > damaged/notes.json
+$ (cd damaged && ob invoke ../notes.obi.json findNotes --input '{"word":"gate"}')
 using binding findNotes.cli
 error: findNotes.cli did not complete; the call may have taken effect: notes find ended with exit status 3: the notebook is damaged (openbindings.usage.status)
   notes said:
     notes.json is not a notebook
-$ rm notes.json
 ```
 
-`output` does not apply to a status in that list. Where such a status needs an
-output of its own, make `failure` a JSONata expression. It gives the output, or
-nothing if the call failed, and `$status` holds the status. JSON Lines take only
-the list.
+`output` does not apply to a status in that list, except with JSON Lines, whose
+lines come before the status. Where such a status needs an output of its own,
+make `failure` a JSONata expression. It gives the output, or nothing if the call
+failed, and `$status` holds the status. JSON Lines take only the list.
 
 ## Check it
 
+These commands check what you wrote:
+
 ```sh
-ob validate notes.obi.json --kinds
-ob invoke notes.obi.json addNote --input '{"title":"Fix the gate"}' --preflight
+ob validate mine.obi.json --kinds
+ob invoke mine.obi.json addNote --input '{"title":"Fix the gate"}' --preflight
 ```
 
 The first finds a command, argument or option that the Usage file does not have.
+If it says `0 bindings`, it has checked none: your binding is not in the file.
 The second shows the exact words. `ob kind local.usage-7.7.r1` lists everything a
 binding can hold, and `ob kind local.usage-7.7.r1 -F json` has it as a schema.
 
@@ -304,6 +309,6 @@ list](https://github.com/openbindings/spec/blob/f0f6a59adbb9a02d9fa7a83327078039
   `{"program": "/opt/notes/bin/notes"}` in the file.
 
 `ob help programs` has the rest: folders, environment, time limits, calls inside
-calls and what differs on Windows. [Give a document its own
-commands](getting-started.md#give-a-document-its-own-commands) turns
-`ob invoke notes.obi.json addNote` into `ob notes add-note`.
+calls and what differs on Windows. You can also write
+`ob notes.obi.json add-note` for `ob invoke notes.obi.json addNote`. See [Give a
+document its own commands](getting-started.md#give-a-document-its-own-commands).

@@ -90,10 +90,10 @@ where a kind does not tell what it sent. A sign-in or a read of the document can
 have sent requests before. On Windows, closing the console or Ctrl-Break ends ob
 at once, without a word on the call, even while it stores a login.
 
-Without --timeout, a graph has 24 hours, and another call has no limit: its
-response may go on, or a service may begin to answer and then hang, or answer in
-full with no length given and never read all of the upload. Reading a document
-by URL has a 30-second limit. For the kinds' limits see 'ob help openapi'.
+Without --timeout, a graph has 24 hours. Another call has no limit as a whole:
+its response may go on, or a service may begin to answer and then hang, or
+answer in full with no length and never read all of the upload. A document at a
+URL has 30 seconds. See 'ob help openapi' and 'ob help kind-support'.
 
 Errors: an error's message goes to standard error and, when the failure has
 a code, ends with it. The interfaces define codes such as ERR_BINDING_NOT_FOUND
@@ -127,14 +127,15 @@ kind's note report also ends standard error with JSON. See 'ob help output'.
 
 --preflight leaves the operation uncalled. It prints one line of JSON with
 binding and source, the keys the answer is about, and challenge, what the
-binding knows it will ask for (message and schema) exactly as it returned
-it, or null when it knows of nothing. Preflight gets the context the call
-would get, so once the stored context or --context holds what the binding
-needs, it answers null. At a terminal it also acquires what is missing and
-offers to store it; otherwise, when something is missing, it prints the
-error: line ob invoke would print, and how to supply it (exit 3). It is
-advice. Exit 0 means preflight found no known unmet requirement. The
-service can still ask for something when the operation actually runs.
+binding knows it will ask for (message and schema) exactly as it returned it, or
+null when it knows of nothing. Preflight gets the context the call would get, so
+once the stored context or --context holds what the binding needs, it answers
+null. At a terminal it also acquires what is missing and offers to store it;
+otherwise, when something is missing, it prints the error: line ob invoke would
+print, and how to supply it (exit 3). For a graph, programs lists what its steps
+would start, [] where they start nothing, and is left out while something is
+missing. Preflight is advice. Exit 0 means it found no known unmet requirement.
+The service can still ask for something when the operation actually runs.
 
 Read the challenge's JSON schema to see what to supply. To see just its
 message and the two keys:

@@ -15,15 +15,22 @@ use std::{
 };
 
 use crate::kinds::{
-    CallEnd, Carried, Content, Diagnosed, Exchange, Explanation, Hop, Provider, Registry, Shown,
+    CallEnd, Carried, Content, Diagnosed, Exchange, Explanation, Hop, LeadsTo, LeftTask, Planned,
+    Provider, Registry, RunsFor, RunsPrograms, Shown,
 };
 use crate::task_fixture::{self, KIND, RECORDED_KIND};
+use crate::{network::address::HandedOut, service::handed_out};
 /// A test kind, and what its transport recorded of the requests of the
 /// last call it carried.
 struct Fixture(&'static str, std::cell::RefCell<Exchange>);
 pub(super) const REJECTION_KIND: &str = "fixture.rejection";
 /// fixture.echo, but ob is told that it reports what it sends.
 pub(super) const REPORTING_KIND: &str = "fixture.reporting";
+/// Its source's data has the `url` of a service, or the `command` of a program. For
+/// the whole kind the descriptor can only say that a call may run something.
+pub(super) const EITHER_KIND: &str = "fixture.either";
+/// fixture.echo, but ob is not told where its calls go.
+pub(super) const UNTOLD_KIND: &str = "fixture.untold";
 /// The Tasks HTTP source has a built-in invoker. Its MCP source has none.
 /// fixture.delegate is invoked through delegate d_91c2, a registration an
 /// earlier ob wrote and this ob's delegate add refuses (choice 74). It
@@ -33,7 +40,7 @@ pub(super) const REPORTING_KIND: &str = "fixture.reporting";
 /// and server, and say when an answer ob gives from what it holds replaces
 /// the security set the context elected.
 pub(super) fn registry() -> Registry {
-    let mut registry = crate::installed_kinds::builtins();
+    let mut registry = crate::installed_kinds::shipped();
     for kind in [
         task_fixture::installed_kind(),
         "fixture.echo",
@@ -43,6 +50,8 @@ pub(super) fn registry() -> Registry {
         "fixture.located",
         REJECTION_KIND,
         REPORTING_KIND,
+        EITHER_KIND,
+        UNTOLD_KIND,
     ] {
         let origin = if kind == "fixture.delegate" {
             "d_91c2"
@@ -56,7 +65,12 @@ pub(super) fn registry() -> Registry {
             provider = provider
                 .with_explanation(std::rc::Rc::new(move |end, hints| {
                     let CallEnd::Invocation { error, control, .. } = end else {
-                        return Explanation::default();
+                        // As a Usage source says it, but of each source of this kind.
+                        let unknown = "no program file is known for it".to_owned();
+                        return Explanation {
+                            words: (kind == EITHER_KIND).then_some(unknown),
+                            ..Default::default()
+                        };
                     };
                     let unmatched = error.is_some_and(|e| e.code() == "fixture.status");
                     let mut explanation = role.1.borrow().explanation(error, unmatched, hints);
@@ -68,19 +82,30 @@ pub(super) fn registry() -> Registry {
                     }
                     explanation
                 }))
+                .with_handed_over(|control| {
+                    let said = control.diagnostic()?;
+                    said.downcast_ref::<Handed>().map(|_| left_task())
+                })
                 .with_choices(&["security", "server"])
                 .with_login_choice("security")
                 .with_choice_display(|_| Box::new(|_, value| Some(value.to_owned())));
         }
-        if kind == REPORTING_KIND {
+        if kind != UNTOLD_KIND && kind != EITHER_KIND {
+            // The connector finds out where a call goes.
+            provider = provider.with_leads_to(|_, _| vec![]);
+        }
+        if matches!(kind, REPORTING_KIND | EITHER_KIND) {
             provider = provider.marked_reporting();
+        }
+        if kind == EITHER_KIND {
+            provider = provider.with_programs(either_programs());
         }
         if kind == "fixture.located" {
             provider = provider.with_destination("its host as the context member host", "/host");
         }
         if kind == REJECTION_KIND {
             provider = provider.with_protected_choice(|challenge, choice, rejected| {
-                crate::installed_kinds::builtins()
+                crate::installed_kinds::shipped()
                     .for_invoke(openbindings_openapi::KIND_31)
                     .unwrap()
                     .protected_choice(challenge, choice, rejected)
@@ -138,6 +163,86 @@ pub(super) fn registry() -> Registry {
     }
     registry
 }
+/// What [EITHER_KIND] tells of its programs and of its other calls.
+pub(crate) fn either_programs() -> RunsPrograms {
+    RunsPrograms {
+        sources: RunsFor::These {
+            which: |data| data.is_none_or(|data| data.get("url").is_none()),
+            leads_to: |binding, _| {
+                let source = binding.source();
+                let data = source.value().get("data");
+                let url = data.and_then(|data| data.get("url")?.as_str());
+                let url = url.and_then(|url| reqwest::Url::parse(&url).ok());
+                let to = url.map(|url| LeadsTo {
+                    url: Some(url),
+                    chosen: false,
+                });
+                to.into_iter().collect()
+            },
+        },
+        named: Rc::new(|data| {
+            let command = data.and_then(|data| data.get("command")?.as_str());
+            command.map(Cow::into_owned).ok_or("connector")
+        }),
+        outline: Rc::new(|_| None),
+        plan: Rc::new(|_, _| {
+            Ok(Planned {
+                file: "tool".into(),
+                words: vec![],
+                folder: "folder".into(),
+                environment: None,
+                input: None,
+                talks: None,
+                in_memory: Err("it is another program".into()),
+            })
+        }),
+        plan_reads_input: false,
+    }
+}
+/// A kind with nothing but a name.
+pub(super) fn bare() -> Provider {
+    Provider::new(
+        "fixture.bare",
+        "built-in",
+        Rc::new(Description("fixture.bare")),
+    )
+}
+/// What the carrier of a delegate's requests knows of the interface that it is asked
+/// for, and whether a task that it leaves behind knows of none.
+pub(super) type Known = Rc<std::cell::RefCell<Vec<(Result<Option<HandedOut>, String>, bool)>>>;
+pub(super) const NOTING_KIND: &str = "fixture.noting";
+/// A kind that notes that, and answers with an empty list.
+pub(super) fn noting(known: Known) -> Registry {
+    let mut registry = Registry::default();
+    let description = Rc::new(Description(NOTING_KIND));
+    registry.register(
+        Provider::new(NOTING_KIND, "built-in", description).with_invoker(Rc::new(Noting(known)), 0),
+    );
+    registry
+}
+struct Noting(Known);
+impl BindingInvoker for Noting {
+    type Invoke<'a> = Pin<Box<dyn Future<Output = Result<(), InvocationError>> + 'a>>;
+    type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
+
+    fn handle_invoke(
+        &self,
+        _: BindingRequest,
+        mut io: ProviderIo,
+        _: CancellationToken,
+    ) -> Self::Invoke<'_> {
+        Box::pin(async move {
+            let apart = tokio::spawn(async { handed_out().is_err() });
+            let apart = apart.await.unwrap();
+            let here = handed_out().map_err(|lost| lost.to_string());
+            self.0.borrow_mut().push((here, apart));
+            io.send(output("[]")).await
+        })
+    }
+    fn handle_preflight(&self, _: BindingRequest, _: CancellationToken) -> Self::Preflight<'_> {
+        ready(Ok(None))
+    }
+}
 /// A queue has a lease and an inbox. Its provider needs no transport record.
 struct Queue;
 impl BindingInvoker for Queue {
@@ -187,7 +292,7 @@ impl KindDescriptor for Description {
         _: CancellationToken,
     ) -> Self::Describe<'_> {
         let executes = match self.0 {
-            "fixture.exec" => true,
+            "fixture.exec" | EITHER_KIND => true,
             // It says so only once another call has gathered values.
             "fixture.late" => std::path::Path::new("gathered").exists(),
             _ => false,
@@ -269,6 +374,85 @@ fn needs(req: &BindingRequest) -> bool {
         c.value().value().get("apiKey").is_some() || c.value().value().get("accessToken").is_some()
     })
 }
+/// That a call was giving [`left_task`] to the caller.
+#[derive(Debug)]
+struct Handed;
+impl std::fmt::Display for Handed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a task is being handed over")
+    }
+}
+impl std::error::Error for Handed {}
+fn left_task() -> LeftTask {
+    LeftTask {
+        server: "https://notes.test/mcp".into(),
+        // A server can write anything.
+        task: "7f \u{1b}[2J".into(),
+    }
+}
+/// Talks to the program of a test as a kind with a server of its own does: it looks
+/// before the start, as often as it likes, and the start is what asks. The program's
+/// answer to one line. With `apart` the program still runs, and what is given ends it.
+async fn talk(apart: bool) -> Option<(JsonValue, Option<Apart>)> {
+    use ob_tool::{Limits, Run, Status, Tool};
+    use std::io::{BufRead, BufReader, Read, Write};
+    if crate::service::bars_programs() || crate::service::bars_programs() {
+        return None;
+    }
+    let run = Run {
+        tool: Tool {
+            name: "server".into(),
+            program: Some(crate::loopback::programs::python()),
+        },
+        words: vec!["server.py".into()],
+        input: None,
+        folder: None,
+        environment: None,
+    };
+    let added = [("NOTES_TOKEN".to_owned(), "secret-1".to_owned())];
+    let limits = Limits::default();
+    // What it writes first is the call.
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let started = crate::programs::Local.talk(run, &added, called, &limits);
+    let mut talk = started.await.ok()?;
+    talk.input.write_all(b"one\n").unwrap();
+    let mut answer = String::new();
+    let mut output = BufReader::new(talk.output);
+    output.read_line(&mut answer).unwrap();
+    let apart = if apart {
+        Some(Apart(Some((talk.input, talk.ending))))
+    } else {
+        drop(talk.input);
+        // It ends by itself, and a slow computer may need a while for that. ob would stop
+        // it after a second.
+        let (send, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(output.read_to_end(&mut Vec::new()).is_ok()));
+        let read = end.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(read, Ok(true), "its output has no end");
+        let over = (talk.ending)();
+        assert!(over.gone);
+        assert_eq!(over.status, Status::Exit(0));
+        None
+    };
+    Some((output_of(answer.trim_end()), apart))
+}
+/// Once dropped, another thread ends the program, and nobody here waits for it.
+struct Apart(
+    Option<(
+        std::io::PipeWriter,
+        Box<dyn FnOnce() -> ob_tool::talk::Over + Send>,
+    )>,
+);
+impl Drop for Apart {
+    fn drop(&mut self) {
+        let (input, ending) = self.0.take().unwrap();
+        drop(input);
+        std::thread::spawn(ending);
+    }
+}
+fn output_of(text: &str) -> JsonValue {
+    output(&serde_json::json!(text).to_string())
+}
 impl BindingInvoker for Fixture {
     type Invoke<'a> = Pin<Box<dyn Future<Output = Result<(), InvocationError>> + 'a>>;
     type Preflight<'a> = Ready<Result<Option<ContextChallenge>, InvocationError>>;
@@ -320,6 +504,10 @@ impl BindingInvoker for Fixture {
             "preflight-error" => Err(InvocationError::execution_failed()),
             "preflight-cancelled" => Err(InvocationError::cancelled()),
             "preflight-refused" => Err(InvocationError::refused()),
+            "talk" => match crate::service::bars_programs() {
+                true => Err(InvocationError::refused()),
+                false => Ok(None),
+            },
             _ if matches!(self.0, KIND | RECORDED_KIND)
                 || matches!(mode.as_str(), "challenge" | "advisory-challenge") =>
             {
@@ -492,6 +680,85 @@ impl BindingInvoker for Fixture {
                     }
                 }
                 "wait-before-dispatch" => std::future::pending::<()>().await,
+                "talk" | "talk-apart" | "talk-apart-and-waits" => {
+                    let talked = talk(mode != "talk").await;
+                    let (answer, _apart) = talked.ok_or_else(InvocationError::refused)?;
+                    io.send(answer).await?;
+                    if mode == "talk-apart-and-waits" {
+                        std::fs::write("begun", "").unwrap();
+                        std::future::pending::<()>().await;
+                    }
+                }
+                // Something is open, and closes soon or never. After an output the call
+                // ends, or waits for whoever ends it.
+                "closes" | "closes-and-waits" | "stays" | "stays-and-waits" => {
+                    let stays = mode.starts_with("stays");
+                    crate::closings::wait_for("notes", async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        if stays {
+                            // Whoever waits for this listens for the next signal by then.
+                            tokio::task::yield_now().await;
+                        }
+                        std::fs::write("closing", "").unwrap();
+                        if stays {
+                            std::future::pending::<()>().await;
+                        }
+                        true
+                    });
+                    io.send(output("1")).await?;
+                    std::fs::write("begun", "").unwrap();
+                    if mode.ends_with("-and-waits") {
+                        std::future::pending::<()>().await;
+                    }
+                }
+                // The call ends while its connection is being set up, and what ob closes then
+                // still sends it, or does not.
+                "sent-while-closing" | "sent-while-closing-interrupt" | "unsent-while-closing" => {
+                    let sent = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let (evidence, sends) = (sent.clone(), mode.starts_with("sent"));
+                    let _settle = dispatch_with(false, move || evidence.get());
+                    crate::closings::wait_for("notes", async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        sent.set(sends);
+                        true
+                    });
+                    #[cfg(unix)]
+                    if mode.ends_with("-interrupt") {
+                        // SAFETY: only the isolated fixture process receives this signal.
+                        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+                        std::future::pending::<()>().await;
+                    }
+                    crate::service::expire_invocation();
+                    std::future::pending::<()>().await;
+                }
+                // Nobody said that these are to be waited for.
+                "leaves-work" => {
+                    let long = std::time::Duration::from_secs(120);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(long).await;
+                        std::fs::write("late", "").unwrap();
+                    });
+                    tokio::task::spawn_blocking(move || {
+                        std::thread::sleep(long);
+                        std::fs::write("late", "").unwrap();
+                    });
+                    io.send(output("1")).await?;
+                }
+                // The kind gives a task to the caller, who leaves or does not.
+                "hands-over" | "hands-over-and-waits" => {
+                    io.report_diagnostic(std::sync::Arc::new(Handed));
+                    io.send(output("1")).await?;
+                    if mode == "hands-over-and-waits" {
+                        std::future::pending::<()>().await;
+                    }
+                }
+                // Its connector stops with a task.
+                "leaves-a-task" => {
+                    for _ in 0..2 {
+                        crate::service::leaves_task(&left_task());
+                    }
+                    return Err(InvocationError::execution_failed());
+                }
                 // It wants one value and no more, and has work to do.
                 "close-and-finish" => {
                     io.next().await;
@@ -882,12 +1149,15 @@ fn dispatch_open() -> impl FnOnce(bool) {
     dispatch_of(false)
 }
 fn dispatch_of(safe: bool) -> impl FnOnce(bool) {
+    dispatch_with(safe, || true)
+}
+fn dispatch_with(safe: bool, sent: impl FnOnce() -> bool + 'static) -> impl FnOnce(bool) {
     let request = crate::kinds::MaskedRequest {
         full: "POST /".into(),
         preview: None,
         without_query: None,
     };
-    crate::kinds::dispatch_started("https://service.test", &request, safe, None, || true)
+    crate::kinds::dispatch_started("https://service.test", &request, safe, None, sent)
 }
 
 /// A binding whose data is `secured:<alternatives>[@<origin>]` or

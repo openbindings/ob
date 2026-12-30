@@ -1,4 +1,8 @@
 use super::*;
+use crate::service::{
+    dropped_by_signals,
+    pulls::{NotAllowed, Starts},
+};
 use edit::{Finish, Plan};
 use openbindings::{ConformantDocument, JsonStringRef};
 use openbindings_context::Context;
@@ -10,6 +14,7 @@ use openbindings_source_pull::{
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashSet},
+    rc::Rc,
 };
 mod additions;
 mod data;
@@ -454,6 +459,8 @@ fn pulling<'a>(pull: Pull<'a>, mut plan: Plan, result: &mut Finish) -> Result<Pu
         registry,
         m,
         rt: &rt,
+        starts: &Starts::new(flag(m, "yes"), flag(m, "quiet")),
+        warnings,
     };
     let check = flag(m, "check");
     for key in keys {
@@ -1257,7 +1264,8 @@ fn conformant(doc: &Document) -> Result<ConformantDocument> {
 
 /// How a pull gets its context: the first pull of a source in a command
 /// takes --context or the stored context, and asks first when it executes;
-/// a pull run again takes the context the first ran with, and asks nothing.
+/// a pull run again takes the context the first ran with, and asks nothing that
+/// was answered.
 #[derive(Clone, Copy)]
 enum Run<'a> {
     First(Option<&'a Context>),
@@ -1270,6 +1278,8 @@ struct Command<'a> {
     registry: &'a Registry,
     m: &'a ArgMatches,
     rt: &'a tokio::runtime::Runtime,
+    starts: &'a Rc<Starts>,
+    warnings: &'a Warnings,
 }
 impl Command<'_> {
     fn observe(
@@ -1284,6 +1294,8 @@ impl Command<'_> {
             registry,
             m,
             rt,
+            starts,
+            warnings,
         } = self;
         let (explicit, again) = match run {
             Run::First(context) => (context, false),
@@ -1294,8 +1306,11 @@ impl Command<'_> {
         let puller = provider.puller().ok_or_else(no)?;
         let kind_description = describe(provider, rt).map_err(unreadable)?;
         let description = kind_description.pull().ok_or_else(no)?;
+        // Some sources of a kind can run a program and others not. Where the kind tells
+        // ob of its programs, ob asks about each one, just before its start.
+        let asked_at_its_start = provider.runs_programs();
         // A pull run again in the same command was already consented to.
-        if !again && description.executes() {
+        if !again && description.executes() && !asked_at_its_start {
             let sentence = description.description().as_str();
             let execution = prompt::Execution {
                 provider,
@@ -1365,10 +1380,26 @@ impl Command<'_> {
                 request = request.with_context(value);
             }
             let limits = pull_limits(&request);
-            match rt.block_on(crate::install::answer::run(
+            let pull = crate::install::answer::run(
                 answer,
                 puller.pull_source_with_limits(request, CancellationToken::new(), limits),
-            )) {
+            );
+            let pulled = rt.block_on(async {
+                if asked_at_its_start {
+                    dropped_by_signals(starts.during(key, pull), |line| warnings.warn(line)).await
+                } else {
+                    Ok(Ok(pull.await))
+                }
+            });
+            for line in starts.noticed() {
+                warnings.warn(line);
+            }
+            let pulled = pulled.map_err(|error| unreadable(error.into()))?;
+            let pulled = pulled.map_err(|why| match why {
+                NotAllowed::Refused => unconfirmed(key),
+                NotAllowed::Unasked(error) => unreadable(Error::from(error).coded("")),
+            })?;
+            match pulled {
                 Ok(PullOutcome::Pulled((result, full))) => {
                     let result = proposal::settle(result, &full)
                         .map_err(|why| unusable(kind, key, provider, &why))?;

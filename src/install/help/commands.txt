@@ -69,9 +69,11 @@ The words after the file are the document's own. ob my.obi.json validate calls
 an operation named validate. To check that file, use ob validate my.obi.json.
 
 Options
-Each member of an operation's input is an option after the command. --input
-gives the whole input as JSON, @FILE or - in their place. At a terminal ob asks
-for each required option that you leave out, unless --no-input is given.
+The members of an operation's input are options after the command, but for one
+named help or input, or with a dot, a space or = in its name. ob tasks.obi.json
+list-tasks --help shows them. --input gives the whole input as JSON, @FILE or -
+in their place. At a terminal ob asks for each required option that you leave
+out, unless --no-input is given.
 
 ob's own options go before the file, so that they never take the name of an
 option of the operation. 'ob invoke --help' describes them:
@@ -82,7 +84,8 @@ What a call uses
 ob reads the file once for each command line, and never writes to it. So an edit
 counts at the next call, and a call that runs ends with what it began with. A
 stored sign-in belongs to the file's full path, as with ob invoke: a copy at
-another path has none, and ob context set tasks.obi.json works for both.
+another path has none. What you store for tasks.obi.json with ob context set
+counts for both ways to call it.
 
 ob starts the programs that a file names without a question, also those of a
 file that somebody gave you. Look at one before you call it, or put --preflight

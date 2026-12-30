@@ -7,7 +7,9 @@
 //! the OpenAPI provider interprets it in [super::Provider::explain].
 
 use super::diagnosed::{self, CONTENT_SHOWN, Content, Diagnosed, FIELD_SHOWN, Form, Shown};
+use crate::text;
 use openbindings::{Binding, JsonRef, JsonValue, Pointer};
+use openbindings_invocation::InvocationError;
 use serde_json::{Map, Value};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -140,6 +142,9 @@ struct DispatchState {
     notice: RefCell<Option<String>>,
     /// Tells another thread that something was sent, or may have been.
     acts: OnceCell<Arc<AtomicBool>>,
+    /// The program that serves the call started, and whether any of the call may have
+    /// reached it by now. Kept only while that is not so.
+    server: RefCell<Option<Arc<AtomicBool>>>,
 }
 
 struct PendingDispatch {
@@ -156,6 +161,15 @@ impl DispatchState {
         self.count.set(self.count.get() + 1);
         self.effects.set(self.effects.get() + 1);
         self.last_may_have_taken_effect.set(true);
+    }
+
+    /// Counts the call from when it may have reached the program that serves it.
+    fn look_at_server(&self) {
+        let called = (self.server.borrow_mut()).take_if(|called| called.load(Ordering::SeqCst));
+        if called.is_some() {
+            self.effects.set(self.effects.get() + 1);
+            self.last_may_have_taken_effect.set(true);
+        }
     }
 
     fn acts(&self) {
@@ -207,10 +221,18 @@ impl Dispatches {
     }
 
     pub fn may_have_taken_effect(&self) -> bool {
+        self.0.look_at_server();
         self.0.effects.get() != 0
     }
 
+    /// Whether a program started to serve the call, and nothing of the call reached it.
+    pub fn server_waits(&self) -> bool {
+        self.0.look_at_server();
+        self.0.server.borrow().is_some()
+    }
+
     pub fn rejected_last(&self) {
+        self.0.look_at_server();
         if self.0.last_may_have_taken_effect.replace(false) {
             self.0.effects.set(self.0.effects.get() - 1);
         }
@@ -353,6 +375,26 @@ pub fn program_starting() -> impl FnOnce() {
     }
 }
 
+/// Record that a program is about to start that serves the call. The call may have an
+/// effect once `called` says that it may have reached the program, and that is looked up
+/// as late as somebody asks. The returned function takes all of it back when the program
+/// did not start.
+pub fn server_starting(called: Arc<AtomicBool>) -> impl FnOnce() {
+    let state = DISPATCHES.try_with(Rc::clone).ok();
+    if let Some(state) = &state {
+        state.acts();
+        state.count.set(state.count.get() + 1);
+        state.last_may_have_taken_effect.set(false);
+        state.server.replace(Some(called));
+    }
+    move || {
+        if let Some(state) = state {
+            state.server.take();
+            state.unsent();
+        }
+    }
+}
+
 /// Register the native client's cancellation step for the active dispatch.
 pub fn finish_dispatch_on_deadline(finish: impl FnOnce() + 'static) {
     let _ = DISPATCHES.try_with(|state| {
@@ -482,6 +524,212 @@ impl Record {
             .flat_map(|value| diagnosed::forms(value))
             .collect()
     }
+}
+
+/// The escape that a text begins with, as a URL, a string or a JSON Pointer has it: its length,
+/// and whether it certainly stands for a letter or a digit.
+fn escape(text: &str) -> Option<(usize, bool)> {
+    let hex = |digits: Option<&str>| {
+        let digits = digits.filter(|it| it.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        digits.and_then(|digits| u32::from_str_radix(digits, 16).ok())
+    };
+    match text.as_bytes() {
+        [b'%', ..] => {
+            // Up to four of them are one character.
+            let byte = |at: usize| hex(text.get(at..at + 3)?.strip_prefix('%'));
+            let bytes = (0..4).map_while(|nth| byte(3 * nth)?.try_into().ok());
+            let bytes: Vec<u8> = bytes.collect();
+            let one = (1..=bytes.len()).find_map(|count| {
+                let one = std::str::from_utf8(&bytes[..count]).ok()?;
+                Some((count, one.chars().all(char::is_alphanumeric)))
+            });
+            let (count, letter) = one.unwrap_or((bytes.len(), false));
+            (count > 0).then_some((3 * count, letter))
+        }
+        [b'\\', second, ..] => {
+            let end = match second {
+                b'u' => 6,
+                b'x' => 4,
+                _ => 2,
+            };
+            let code = hex(text.get(2..end));
+            code.map(|code| {
+                let letter = char::from_u32(code).is_some_and(char::is_alphanumeric);
+                (end, letter)
+            })
+            .or_else(|| Some((1 + text[1..].chars().next()?.len_utf8(), false)))
+        }
+        [b'~', b'0' | b'1', ..] => Some((2, false)),
+        _ => None,
+    }
+}
+
+fn begins_with_a_letter(text: &str) -> bool {
+    text.starts_with(char::is_alphanumeric) || escape(text).is_some_and(|(_, letter)| letter)
+}
+
+/// Whether the text certainly ends in a letter or a digit, which can be the last one of an
+/// escape. A percent sign can be escaped itself.
+fn ends_in_a_letter(text: &str) -> bool {
+    if !text.ends_with(char::is_alphanumeric) {
+        return false;
+    }
+    // Longer than any escape. A character that is cut in two begins none.
+    let from = (text.len().saturating_sub(24)..).find(|at| text.is_char_boundary(*at));
+    let mut end = text[from.unwrap_or(0)..].to_owned();
+    while end.contains("%25") {
+        end = end.replace("%25", "%");
+    }
+    let last = end.char_indices().find_map(|(at, _)| {
+        let (length, letter) = escape(&end[at..])?;
+        (at + length == end.len()).then_some(letter)
+    });
+    last.unwrap_or_else(|| end.ends_with(char::is_alphanumeric))
+}
+
+/// What hides the call's credentials in words that somebody else chose.
+pub struct CredentialMask(Vec<Form>);
+impl CredentialMask {
+    /// For what a call was given, where no record holds it.
+    pub fn of(context: JsonRef<'_>) -> Self {
+        let mut values = Vec::new();
+        strings(Some(context), &mut values);
+        Self(values.iter().flat_map(|v| diagnosed::forms(v)).collect())
+    }
+
+    /// These words, quoted, or their beginning and how long they are. The cut goes
+    /// through no credential and no mask.
+    pub fn excerpt(&self, words: &str) -> String {
+        const SHOWN: usize = 120;
+        let shown = Shown::of(words.as_bytes(), &self.0, SHOWN).expect("UTF-8");
+        let quoted = text::quoted(&shown.text);
+        if !shown.cut() {
+            return quoted;
+        }
+        let length = text::grouped(words.chars().count());
+        format!("{quoted}... ({length} characters)")
+    }
+
+    /// The error without the credentials in its data, which a server can have repeated
+    /// there. A challenge says what a call needs, and stays as it is.
+    #[must_use]
+    pub fn error(&self, error: InvocationError) -> InvocationError {
+        let data = (error.data()).filter(|_| error.code() != "CONTEXT_REQUIRED");
+        let Some(masked) = data.and_then(|data| self.json(&data.text())) else {
+            return error;
+        };
+        let data = JsonValue::parse(masked).or_else(|_| JsonValue::string(diagnosed::MASK));
+        InvocationError::new(error.code(), data.ok()).expect("the code of an error")
+    }
+
+    /// What ob says of a call that did not reach a delegate, or of an answer that is none.
+    /// What the kind of that call tells can hold all that the delegate said.
+    #[must_use]
+    pub fn carrier(&self, mut carrier: super::Carrier) -> super::Carrier {
+        let own = carrier.why.iter_mut().chain(&mut carrier.unasked);
+        for said in own.chain(&mut carrier.details) {
+            *said = self.whole_words(said);
+        }
+        if let Some(it) = &mut carrier.explanation {
+            let told = it.words.iter_mut().chain(&mut it.details);
+            for said in told.chain(&mut it.json_details) {
+                *said = (Shown::of(said.as_bytes(), &self.0, said.len()).expect("UTF-8")).text;
+            }
+        }
+        carrier
+    }
+
+    /// A sentence of ob's with a name, a number or a JSON Pointer of somebody else's in it, or
+    /// such a name alone. A credential can be as short as a part of `status`. So it is masked
+    /// only as a whole word: no letter or digit of it goes on in one beside it. An escape there
+    /// counts as what it stands for, and where that is not certain the credential is masked.
+    fn whole_words(&self, said: &str) -> String {
+        let in_a_pointer = self.0.iter().filter_map(|form| match form {
+            Form::Literal(value) if value.contains(['~', '/']) => {
+                Some(Form::Literal(value.replace('~', "~0").replace('/', "~1")))
+            }
+            _ => None,
+        });
+        let in_a_pointer: Vec<_> = in_a_pointer.collect();
+        let whole = |at: usize| {
+            let (before, rest) = said.split_at(at);
+            (self.0.iter().chain(&in_a_pointer))
+                .map(|form| diagnosed::match_length(std::slice::from_ref(form), rest))
+                .filter(|end| {
+                    let (value, after) = rest.split_at(*end);
+                    let goes_on =
+                        value.starts_with(char::is_alphanumeric) && ends_in_a_letter(before);
+                    *end > 0
+                        && !goes_on
+                        && !(begins_with_a_letter(after) && ends_in_a_letter(value))
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        Shown::masked(said, said.len(), whole).text
+    }
+
+    /// A JSON text with each string and number masked by itself, so that it stays JSON. None
+    /// where it holds nothing to mask. It can be nested too deep for a recursion.
+    ///
+    /// A credential can be as short as a part of `status` or of 401. So one is masked in a
+    /// member's name only as a whole word, and a number only where it is the whole of it.
+    fn json(&self, text: &str) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let quoted = |words: &str| Value::from(words).to_string();
+        let masked = |words: &str| {
+            let shown = Shown::of(words.as_bytes(), &self.0, words.len()).expect("UTF-8");
+            Some(shown.text).filter(|shown| shown != words)
+        };
+        let is_one = |words: &str| {
+            !words.is_empty() && diagnosed::match_length(&self.0, words) == words.len()
+        };
+        let (mut out, mut rest, mut holds) = (String::with_capacity(text.len()), text, false);
+        while let Some(first) = rest.chars().next() {
+            let is_number = |c: char| matches!(c, '0'..='9' | '-' | '+' | '.' | 'e' | 'E');
+            let (token, instead) = match first {
+                '"' => {
+                    let token = &rest[..string_length(rest)];
+                    let is_name = rest[token.len()..].trim_start().starts_with(':');
+                    let instead = match serde_json::from_str::<String>(token) {
+                        Ok(name) if is_name => Some(self.whole_words(&name))
+                            .filter(|shown| *shown != name)
+                            .map(|shown| quoted(&shown)),
+                        Err(_) if is_name => None,
+                        Ok(words) => masked(&words).map(|shown| quoted(&shown)),
+                        // Half a character, so nobody can tell what else it says.
+                        Err(_) => Some(quoted(diagnosed::MASK)),
+                    };
+                    (token, instead)
+                }
+                '0'..='9' | '-' => {
+                    let end = rest.find(|c| !is_number(c)).unwrap_or(rest.len());
+                    let token = &rest[..end];
+                    (token, is_one(token).then(|| quoted(diagnosed::MASK)))
+                }
+                _ => (&rest[..first.len_utf8()], None),
+            };
+            holds |= instead.is_some();
+            out.push_str(instead.as_deref().unwrap_or(token));
+            rest = &rest[token.len()..];
+        }
+        holds.then_some(out)
+    }
+}
+/// How long the JSON string is that this text begins with, with both quotes.
+fn string_length(text: &str) -> usize {
+    let mut escaped = false;
+    for (at, byte) in text.bytes().enumerate().skip(1) {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return at + 1,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 /// What hides the call's credentials and sent values in what ob says. Each
@@ -856,6 +1104,56 @@ pub struct Exchange {
     /// gave them: for the OpenAPI kinds, a status the binding does not map
     /// or a response that cannot become a value (OA31-134).
     pub diagnosed: Option<Box<Diagnosed>>,
+    /// The redirect in place of the last answer, where ob did not follow it.
+    pub refused_redirect: Option<RefusedRedirect>,
+    /// The question that a server of a pull did not answer in ob's time.
+    pub unanswered: Option<Unanswered>,
+    /// What went wrong with a program that ob talks to.
+    pub program_trouble: Option<ProgramTrouble>,
+}
+
+/// A question that was open for too long, whatever came before its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    /// Who was asked, for a person.
+    pub server: String,
+    pub question: String,
+    pub limit: Duration,
+}
+impl Unanswered {
+    pub(super) fn words(&self) -> String {
+        format!(
+            "{} did not answer {} within {}, ob's limit on each answer in a pull",
+            text::excerpt(&self.server),
+            text::excerpt(&self.question),
+            span(self.limit)
+        )
+    }
+}
+
+/// Why a program that ob talks to gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgramTrouble {
+    NotStarted(NoStart),
+    /// It ended, or wrote something that is no message. This is the end of what it wrote
+    /// to standard error.
+    Silent(ob_tool::Tail),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoStart {
+    pub why: ob_tool::NotStarted,
+    /// Windows would run it through its shell.
+    pub shell_script: bool,
+}
+
+/// A redirect that ob did not follow to another origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedRedirect {
+    pub from: String,
+    pub to: String,
+    /// Where the address rule says no, after "because". Otherwise nobody has allowed it.
+    pub barred: Option<&'static str>,
+    pub hint: String,
 }
 
 /// The fields ob masks before displaying the kind's response diagnostic.
@@ -1001,6 +1299,11 @@ impl Exchange {
             .text
     }
 
+    /// What the call holds back by now, for a task that is not the call's own.
+    pub fn credential_mask() -> CredentialMask {
+        CredentialMask(credential_forms())
+    }
+
     /// Note values a request of the call carried as credentials beyond what
     /// its context held, so what ob keeps of a response never shows them.
     pub fn withhold(values: impl IntoIterator<Item = String>) {
@@ -1079,7 +1382,7 @@ impl Exchange {
     /// Interpret the host's observations before leaving this kind.
     pub fn explanation(
         &self,
-        error: Option<&openbindings_invocation::InvocationError>,
+        error: Option<&InvocationError>,
         unmapped: bool,
         hints: Option<&dyn super::CallHints>,
     ) -> super::Explanation {
@@ -1222,6 +1525,57 @@ impl Exchange {
 
     pub fn record(hop: Hop) {
         CURRENT.with(|record| record.exchange.borrow_mut().hops.push(hop));
+    }
+
+    /// The same for a call that can have any number of requests to one server: one that
+    /// ended as the last one did is not kept beside it. Nothing outside a record.
+    pub fn record_change(hop: Hop) {
+        let _ = CURRENT.try_with(|record| {
+            let hops = &mut record.exchange.borrow_mut().hops;
+            if hops.last() != Some(&hop) {
+                hops.push(hop);
+            }
+        });
+    }
+
+    /// None where another exchange begins, which can end for another reason.
+    pub fn refuse_redirect(refused: Option<RefusedRedirect>) {
+        let _ = CURRENT.try_with(|record| {
+            record.exchange.borrow_mut().refused_redirect = refused;
+        });
+    }
+
+    /// Nothing outside a record.
+    pub fn gave_up_on(unanswered: Unanswered) {
+        let _ = CURRENT.try_with(|record| {
+            record.exchange.borrow_mut().unanswered = Some(unanswered);
+        });
+    }
+
+    pub fn program_failed(trouble: ProgramTrouble) {
+        let _ = CURRENT.try_with(|record| {
+            record.exchange.borrow_mut().program_trouble = Some(trouble);
+        });
+    }
+
+    /// How a call ended whose last answer was such a redirect.
+    pub(super) fn refused_redirect_ending(&self) -> Option<super::Ending> {
+        let refused = self.refused_redirect.as_ref()?;
+        let mask = MessageMask::for_call(None);
+        let (from, to) = (
+            mask.origin(&refused.from, false),
+            mask.origin(&refused.to, true),
+        );
+        let since = match refused.barred {
+            Some(why) => format!("because {why}"),
+            None => "since nobody has allowed that address".into(),
+        };
+        Some(super::Ending {
+            how: format!(
+                "{from} redirects the call to {to}, and ob does not follow it there, {since}"
+            ),
+            why: ". This request was not sent".into(),
+        })
     }
 
     pub(super) fn response_facts() -> super::openapi_r3::ResponseFacts {
@@ -1602,6 +1956,27 @@ mod tests {
         assert_eq!(known(), (true, true, false));
 
         let dispatches = Dispatches::default();
+        let called = Arc::<AtomicBool>::default();
+        let known = || {
+            let (any, effect) = (dispatches.any(), dispatches.may_have_taken_effect());
+            (any, effect, dispatches.server_waits())
+        };
+        let starts = async { server_starting(called.clone()) };
+        let take_back = dispatches.observe(starts).await;
+        assert_eq!(known(), (true, false, true));
+        take_back();
+        assert_eq!(known(), (false, false, false));
+        let starts = async { server_starting(called.clone()) };
+        drop(dispatches.observe(starts).await);
+        // A program that only started was not asked for anything that it could reject.
+        dispatches.rejected_last();
+        assert_eq!(known(), (true, false, true));
+        called.store(true, Ordering::SeqCst);
+        assert_eq!(known(), (true, true, false));
+        dispatches.rejected_last();
+        assert_eq!(known(), (true, false, false));
+
+        let dispatches = Dispatches::default();
         dispatches.output_arrived();
         assert!(dispatches.any() && dispatches.may_have_taken_effect());
         // One value or several, it is one call.
@@ -1793,7 +2168,7 @@ mod tests {
                 );
                 assert!(!said.contains("the call was not sent"), "{said}");
                 let explained = retried.explanation(
-                    Some(&openbindings_invocation::InvocationError::execution_failed()),
+                    Some(&InvocationError::execution_failed()),
                     false,
                     None,
                 );
@@ -1866,11 +2241,7 @@ mod tests {
             assert_eq!(exchange.said().as_deref(), Some(said));
         }
         assert_eq!(waited.bound(), Some(Bound::Answer(s(30))));
-        let explained = waited.explanation(
-            Some(&openbindings_invocation::InvocationError::execution_failed()),
-            false,
-            None,
-        );
+        let explained = waited.explanation(Some(&InvocationError::execution_failed()), false, None);
         assert!(explained.words.unwrap().contains("within 30 seconds"));
         assert!(
             explained
@@ -1947,6 +2318,134 @@ mod tests {
             Exchange::current().unwrap()
         })
         .await
+    }
+
+    /// A server can repeat what it got anywhere in the data, which stays JSON.
+    #[test]
+    fn an_error_s_data_loses_a_credential_in_any_form() {
+        let forms = ["t0k/2", "77", "us"].map(diagnosed::forms);
+        let mask = CredentialMask(forms.into_iter().flatten().collect());
+        let error = |code: &str, data: &str| {
+            let data = JsonValue::parse(data).unwrap();
+            mask.error(InvocationError::new(code, Some(data)).unwrap())
+        };
+        let deep = |word: &str| format!("{}{word}{}", "[".repeat(9_999), "]".repeat(9_999));
+        for (data, shown) in [
+            (
+                r#"{"t0k/2":["a t0k\/2 b",77,7,true]}"#,
+                r#"{"<masked>":["a <masked> b","<masked>",7,true]}"#,
+            ),
+            // A name and a number that only hold a short one stay, and text does not.
+            (
+                r#"{"status":1775,"more" : "status 1775","77":-77}"#,
+                r#"{"status":1775,"more" : "stat<masked> 1<masked>5","<masked>":-77}"#,
+            ),
+            // A name with one or two in it as whole words.
+            (
+                r#"{"Bearer t0k/2":1,"https://a.example/?k=t0k%2F2&u=us":2,"us-1":3}"#,
+                r#"{"Bearer <masked>":1,"https://a.example/?k=<masked>&u=<masked>":2,"<masked>-1":3}"#,
+            ),
+            // A name in another form, and one with half a character.
+            (
+                r#"{"t0k%2f2":1,"dDBrLzI=":2,"\ud800us":3,"":4}"#,
+                r#"{"<masked>":1,"<masked>":2,"\ud800us":3,"":4}"#,
+            ),
+            (
+                r#"["t0k%2F2","dDBrLzI=","t0\u006b/2"]"#,
+                r#"["<masked>","<masked>","<masked>"]"#,
+            ),
+            // Half a character, which hides what stands beside it.
+            (r#"["\ud800 t0k/2","ok"]"#, r#"["<masked>","ok"]"#),
+            (&deep(r#""t0k/2""#), &deep(r#""<masked>""#)),
+            (r#"{"scope":"notes.write"}"#, r#"{"scope":"notes.write"}"#),
+        ] {
+            assert_eq!(error("odd", data).data().unwrap().text(), shown);
+        }
+        // What a call needs is said in names that a short value can be a part of.
+        let asks = r#"{"message":"give 77","schema":{"required":["77"]}}"#;
+        assert_eq!(error("CONTEXT_REQUIRED", asks).data().unwrap().text(), asks);
+    }
+
+    /// Beside a credential an escape is the sign or the letter that it stands for, in a name of
+    /// somebody else's as well as in a sentence of ob's.
+    #[test]
+    fn an_escape_beside_a_credential_counts_as_what_it_stands_for() {
+        let forms = ["t0k-9a7", "t0k9==", "us"].map(diagnosed::forms);
+        let mask = CredentialMask(forms.into_iter().flatten().collect());
+        for (said, shown) in [
+            // Before it, and at both ends.
+            ("bearer%20t0k-9a7", "bearer%20<masked>"),
+            ("a%3dt0k-9a7%26b", "a%3d<masked>%26b"),
+            (r"a\nt0k-9a7\tb", r"a\n<masked>\tb"),
+            (r"a\u003Dus\u0026b", r"a\u003D<masked>\u0026b"),
+            ("a~1us~1b~0us", "a~1<masked>~1b~0<masked>"),
+            // At its own end, and at the end of all.
+            ("t0k9%3D%3Dabc", "<masked>abc"),
+            ("us%20t0k9%3d%3d", "<masked>%20<masked>"),
+            // Escaped twice.
+            ("a%2520us%2520b", "a%2520<masked>%2520b"),
+            (r"a\\nus", r"a\\n<masked>"),
+            ("5%25us", "5%25<masked>"),
+            // No character, or not certainly one.
+            ("%A9us", "%A9<masked>"),
+            (r"\ud83d\ude00us", r"\ud83d\ude00<masked>"),
+            (r"\x20us", r"\x20<masked>"),
+            ("us%2541", "<masked>%2541"),
+            // A letter goes on in the word before it, and after it.
+            ("%41us %c3%a9us %2541us", "%41us %c3%a9us %2541us"),
+            (r"\u0041us \u00E9us", r"\u0041us \u00E9us"),
+            ("us%41 us%C3%A9", "us%41 us%C3%A9"),
+            (r"us\u0041 us\u00e9", r"us\u0041 us\u00e9"),
+            // An escape that is none.
+            ("a%2us a%+4us \u{e9}%us", "a%2us a%+4us \u{e9}%<masked>"),
+        ] {
+            assert_eq!(mask.whole_words(said), shown, "{said}");
+            let named = |name: &str| Value::from_iter([(name, 1)]).to_string();
+            let data = JsonValue::parse(named(said)).unwrap();
+            let error = mask.error(InvocationError::new("odd", Some(data)).unwrap());
+            assert_eq!(error.data().unwrap().text(), named(shown), "{said}");
+        }
+    }
+
+    /// A short credential hides no part of ob's own words, and a whole name wherever it is.
+    #[test]
+    fn a_sentence_of_ob_loses_a_credential_that_is_a_whole_word() {
+        let forms = ["t0k/2~", "us", "5"].map(diagnosed::forms);
+        let mask = CredentialMask(forms.into_iter().flatten().collect());
+        for (said, shown) in [
+            (
+                "at /us/status: 5 is not us",
+                "at /<masked>/status: <masked> is not <masked>",
+            ),
+            (
+                "at /t0k~12~0/a: type: 15 must",
+                "at /<masked>/a: type: 15 must",
+            ),
+            (r#"member "t0k/2~" is"#, r#"member "<masked>" is"#),
+            ("us-t0k%2F2~", "<masked>-<masked>"),
+            // A letter and a digit of any script, and a credential that ends in neither.
+            ("ñus us² t0k/2~a", "ñus us² <masked>a"),
+            ("", ""),
+        ] {
+            assert_eq!(mask.whole_words(said), shown);
+        }
+        let words = || Some("bonus".to_owned());
+        let carrier = mask.carrier(crate::kinds::Carrier {
+            subject: "us".into(),
+            kind: "us".into(),
+            why: words(),
+            details: vec!["/us".into()],
+            unasked: Some("us".into()),
+            explanation: Some(crate::kinds::Explanation {
+                words: words(),
+                ..Default::default()
+            }),
+        });
+        assert_eq!((&*carrier.subject, &*carrier.kind), ("us", "us"));
+        assert_eq!(carrier.why, words());
+        assert_eq!(carrier.details, ["/<masked>"]);
+        assert_eq!(carrier.unasked.unwrap(), "<masked>");
+        assert_eq!(carrier.explanation.unwrap().words.unwrap(), "bon<masked>");
     }
 
     /// The status a server answered with is followed by its Retry-After as

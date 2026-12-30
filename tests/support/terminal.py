@@ -53,6 +53,13 @@ elif mode == "whole":
 elif mode == "quiet":
     args = ["pull", "doc", "--check", "-q"]
     answers = [("Run it? [y/N]", "y"), ("token (not echoed):", "test-secret")]
+elif mode in ("program", "no-program"):
+    # The kind tries again after a no, and is not asked about again.
+    args = ["pull", "doc", "x"]
+    answers = [("Run it? [y/N]", "y" if mode == "program" else "n")]
+elif mode == "programs":
+    args = ["pull", "doc", "x"]
+    answers = [("Run it? [y/N]", "y")] * 2
 elif mode == "paste":
     # Pasted context: nothing of it is echoed.
     args = ["add", "doc", "p", "--kind", "private@1", "--data", "null", "--context", "-"]
@@ -76,7 +83,7 @@ env = dict(
 cli = [binary, "--exact", "source_cases::fixture_cli", "--nocapture", "--quiet"]
 ran = subprocess.run([sys.executable, driver, *cli], env=env, capture_output=True)
 seen = ran.stderr + ran.stdout
-if ran.returncode != (3 if mode == "race" else 0):
+if ran.returncode != (3 if mode in ("race", "no-program") else 0):
     raise AssertionError(f"source command did not complete the expected terminal dialogue: {seen!r}")
 if mode == "choose":
     menu = seen.split(b"Choose a form:")[0]

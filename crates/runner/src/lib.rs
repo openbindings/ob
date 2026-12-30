@@ -39,7 +39,10 @@ mod line;
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod system;
+mod talk;
 pub use find::{NotFound, find, is_executable};
+pub use system::Output;
+pub use talk::{Ending, Hurry, Messages, Over, Talk};
 
 /// One program to run. The system starts the file itself, and no shell reads it
 /// or the words. A script needs a first line that names its interpreter, and on
@@ -108,7 +111,7 @@ pub struct Ended {
 }
 
 /// The end of what a program wrote to standard error.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Tail {
     pub bytes: Vec<u8>,
     /// How many bytes came before these.
@@ -174,4 +177,18 @@ pub async fn stream(
     take: impl AsyncFnMut(&[u8]) -> ControlFlow<()>,
 ) -> Result<Ended, Failure> {
     exchange::stream(program, limits, take).await
+}
+
+/// Start `program` to talk to it while it runs. It gets a pipe as its standard input,
+/// whatever [`Program::stdin`] says, and beside its variables those of `added`, which
+/// take the place of others of their names. Of the limits, [`Limits::stderr`],
+/// [`Limits::stop`] and [`Limits::outlived`] hold.
+///
+/// Needs a tokio runtime with its I/O driver for the start alone.
+pub fn talk(
+    program: &Program<'_>,
+    added: &[(String, String)],
+    limits: &Limits,
+) -> Result<Talk, NotStarted> {
+    talk::talk(program, added, limits)
 }

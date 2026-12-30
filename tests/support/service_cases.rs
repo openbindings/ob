@@ -4,6 +4,7 @@ use crate::{command_id, commands, loopback::programs, service, syntax, task_fixt
 mod context;
 #[path = "service_kind.rs"]
 mod kinds;
+pub(crate) use kinds::either_programs;
 use std::{
     fs,
     io::Write,
@@ -15,6 +16,10 @@ const LIST: &str = "[{\"id\":\"t_1\",\"title\":\"Plan the release\",\"done\":fal
 /// The kinds of a call that a test makes, in the process that makes it.
 pub(crate) fn kinds() -> Option<fn() -> crate::kinds::Registry> {
     std::env::var_os("OB_SERVICE_FIXTURE_ARGS").map(|_| kinds::registry as fn() -> _)
+}
+/// What ob takes for its own kinds, in the process of a test that asks for these.
+pub(crate) fn builtins() -> Option<crate::kinds::Registry> {
+    std::env::var_os("OB_SERVICE_FIXTURE_BUILTINS").map(|_| kinds::registry())
 }
 #[test]
 fn service_driver() {
@@ -191,6 +196,684 @@ fn exec_says() -> String {
     format!(
         "using binding b\ninterface:bought from {ECHO_URL} runs something that ob cannot show:\n  fixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n"
     )
+}
+
+/// A source of [kinds::EITHER_KIND] with this data, and what its two bindings do.
+fn either(source: &serde_json::Value, mode: &str) -> serde_json::Value {
+    let binding =
+        |operation: &str| serde_json::json!({"operation": operation, "source": "s", "data": mode});
+    serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {"echo": {}, "again": {}},
+        "sources": {"s": {"kind": kinds::EITHER_KIND, "data": source}},
+        "bindings": {"b": binding("echo"), "c": binding("again")}
+    })
+}
+
+/// A kind can have both sorts of source, and ob asks about the one that the binding
+/// has, not about the kind.
+#[test]
+fn whether_a_call_runs_a_program_is_told_for_its_source() {
+    let d = Dir::new();
+    let runs = serde_json::json!({"command": "tool"});
+    let calls = serde_json::json!({"url": "https://api.test"});
+    for (source, program) in [(&runs, true), (&calls, false)] {
+        fs::write(d.path("echo"), either(source, "echo").to_string()).unwrap();
+        // From the address no program starts, and the service is called.
+        let end = d.run(&["invoke", ECHO_URL, "echo", "--input", "1"], "");
+        if program {
+            assert_eq!((end.code, &*end.out), (3, ""), "{}", end.err);
+            let what = "\"b\" runs a program on this computer. Somebody else can change";
+            assert!(end.err.contains(what), "{}", end.err);
+        } else {
+            assert_eq!((end.code, &*end.out), (0, "1\n"), "{}", end.err);
+        }
+        // What would run is shown where something would.
+        let end = d.run(&["invoke", "echo", "echo", "--preflight"], "");
+        assert_eq!(end.code, 0, "{}", end.err);
+        let shown: serde_json::Value = serde_json::from_str(&end.out).unwrap();
+        assert_eq!(shown.get("run").is_some(), program, "{shown}");
+        // And the words for what did not happen are those of the source.
+        let late = either(source, "expire-before-dispatch").to_string();
+        fs::write(d.path("echo"), late).unwrap();
+        let end = d.run(&["invoke", "echo", "echo", "--timeout", "10s"], "");
+        assert_eq!(end.code, 2, "{}", end.err);
+        let words = ["the call was not sent", "the program was not run"];
+        let said = words.map(|words| end.err.contains(words));
+        assert_eq!(said, [!program, program], "{}", end.err);
+    }
+}
+
+/// The kind looks twice before it starts its program, and ob asks once, at the start. A
+/// preflight looks too, asks nobody and starts nothing.
+#[test]
+fn a_program_that_ob_talks_to_is_asked_about_at_its_start_alone() {
+    let d = Dir::new();
+    let server = "import os, sys\nopen('served', 'a').write('.')\nfor line in sys.stdin:\n    print(line.strip() + ' ' + os.environ['NOTES_TOKEN'], flush=True)\n";
+    fs::write(d.path("server.py"), server).unwrap();
+    let document = either(&serde_json::json!({"command": "tool"}), "talk");
+    fs::write(d.path("echo"), document.to_string()).unwrap();
+    let bought = d.registered("bought");
+    let served = || fs::read_to_string(d.path("served")).unwrap_or_default();
+    // The value of the variable is not shown.
+    let shown = format!(
+        "using binding b\ninterface:bought from {ECHO_URL} runs a program on this computer:\n  {} server.py\n  in {}\n  with all of ob's environment variables, and values from context for NOTES_TOKEN\n  and ob talks to it while it runs\n",
+        programs::python().display(),
+        programs::real(d.dir.path()).display()
+    );
+    let call = ["invoke", &bought, "echo"];
+    let refused = d.run(&call, "");
+    assert_eq!((refused.code, &*refused.out), (3, ""), "{}", refused.err);
+    assert!(refused.err.starts_with(&shown), "{}", refused.err);
+    let once = |end: &Run| end.err.matches("runs a program").count() == 1;
+    assert!(once(&refused), "{}", refused.err);
+    let preflight = d.run(&[&call[..], &["--preflight"]].concat(), "");
+    assert_eq!(preflight.code, 0, "{}", preflight.err);
+    assert!(
+        !preflight.err.contains("runs a program"),
+        "{}",
+        preflight.err
+    );
+    assert_eq!(served(), "");
+
+    let end = d.run(&[&call[..], &["--yes"]].concat(), "");
+    end.exact(0, "\"one secret-1\"\n", &shown);
+    assert_eq!(served(), ".");
+    // From a file of the person's own ob asks nothing.
+    let end = d.run(&["invoke", "echo", "echo"], "");
+    end.exact(0, "\"one secret-1\"\n", "using binding b\n");
+    // From the address itself nothing starts, and a preflight says so too.
+    for more in ["--yes", "--preflight"] {
+        let end = d.run(&["invoke", ECHO_URL, "echo", more], "");
+        assert_eq!((end.code, &*end.out), (3, ""), "{}", end.err);
+    }
+    assert_eq!(served(), "..");
+}
+
+#[cfg(unix)]
+use crate::closings::TEST_SECONDS;
+const OUTLIVED: &str = "\"notes\": ob gave up before everything that it tried to stop had ended, so some of it may still run";
+#[cfg(unix)]
+fn wait_until(what: impl Fn() -> bool) {
+    let begun = std::time::Instant::now();
+    while !what() {
+        assert!(begun.elapsed().as_secs() < 120);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// However a call ends, ob waits for what it has to close, and for nothing else.
+#[test]
+fn a_call_waits_for_what_it_closes() {
+    let d = Dir::new();
+    let call = |mode: &str, more: &[&str]| {
+        d.echo(mode, "fixture.echo", "");
+        let _ = fs::remove_file(d.path("closing"));
+        let end = d.run(&[&["invoke", "echo", "echo"], more].concat(), "");
+        (end, d.path("closing").exists())
+    };
+    let (end, closed) = call("closes", &[]);
+    end.exact(0, "1\n", "using binding b\n");
+    assert!(closed);
+    let (end, closed) = call("closes-and-waits", &["--timeout", "10s"]);
+    assert_eq!(
+        (end.code, &*end.out, closed),
+        (1, "1\n", true),
+        "{}",
+        end.err
+    );
+    assert!(!end.err.contains("gave up"), "{}", end.err);
+    let (end, _) = call("leaves-work", &[]);
+    end.exact(0, "1\n", "using binding b\n");
+    assert!(!d.path("late").exists());
+}
+
+/// What ob closes can still send the call, so ob says what became of it only after that.
+#[test]
+fn a_call_that_is_sent_while_ob_closes_may_have_taken_effect() {
+    let d = Dir::new();
+    for (mode, status, sent) in [
+        ("unsent-while-closing", 2, false),
+        ("sent-while-closing", 1, true),
+        #[cfg(unix)]
+        ("sent-while-closing-interrupt", 130, true),
+    ] {
+        d.echo(mode, kinds::REPORTING_KIND, "");
+        let end = d.run(&["invoke", "echo", "echo", "--timeout", "60s"], "");
+        assert_eq!((end.code, &*end.out), (status, ""), "{mode}: {}", end.err);
+        let says = |words: &str| end.err.contains(words);
+        assert_eq!(says("may have taken effect"), sent, "{mode}: {}", end.err);
+        for unsent in ["the call was not sent", "to set up the connection"] {
+            assert_eq!(says(unsent), !sent, "{mode}: {}", end.err);
+        }
+        assert!(!says("run the command again"), "{mode}: {}", end.err);
+    }
+}
+
+/// The wait has an end. After a success the result stands, and a warning says it.
+#[test]
+fn a_call_gives_up_on_what_does_not_close() {
+    let d = Dir::new();
+    let call = |mode: &str, more: &[&str]| {
+        d.echo(mode, "fixture.echo", "");
+        let begun = std::time::Instant::now();
+        let end = d.run(&[&["invoke", "echo", "echo"], more].concat(), "");
+        assert!(begun.elapsed().as_secs() >= 3);
+        end
+    };
+    let warning = format!("using binding b\nwarning: {OUTLIVED}\n");
+    call("stays", &[]).exact(0, "1\n", &warning);
+    let end = call("stays-and-waits", &["--timeout", "10s"]);
+    assert_eq!((end.code, &*end.out), (1, "1\n"), "{}", end.err);
+    assert_eq!(end.err.matches(OUTLIVED).count(), 1, "{}", end.err);
+    assert!(!end.err.contains("warning"), "{}", end.err);
+}
+
+/// Unix only: the helper for Windows presses Ctrl-C once.
+#[cfg(unix)]
+#[test]
+fn a_second_ctrl_c_ends_the_wait() {
+    let d = Dir::new();
+    d.echo("stays-and-waits", "fixture.echo", "");
+    // Without the second one ob would wait for two minutes.
+    let mut child = d
+        .command_with_ctrl_c(&["invoke", "echo", "echo"])
+        .env(TEST_SECONDS, "120")
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    wait_until(|| d.path("begun").exists());
+    programs::press_ctrl_c(d.dir.path(), child.id());
+    wait_until(|| d.path("closing").exists());
+    let begun = std::time::Instant::now();
+    programs::press_ctrl_c(d.dir.path(), child.id());
+    let end = Run::from_output(child.wait_with_output().unwrap());
+    assert!(begun.elapsed().as_secs() < 60);
+    assert_eq!(end.code, 130, "{}", end.err);
+    assert!(end.err.contains(OUTLIVED), "{}", end.err);
+}
+
+/// A program that goes on after every wish to end is gone once ob is, although the kind
+/// left its end to another thread, and whatever ended the call. Unix only, since Windows
+/// has no such wish.
+#[cfg(unix)]
+#[test]
+fn a_program_that_ob_talked_to_is_gone_with_the_call() {
+    let d = Dir::new();
+    // Half a second after that wish it writes a file, and a program has one second then.
+    let server = "import os, signal, sys, time\ndef goes_on(*_):\n    time.sleep(0.5)\n    open('went-on', 'w').close()\nsignal.signal(signal.SIGTERM, goes_on)\nopen('pid', 'w').write(str(os.getpid()))\nprint(sys.stdin.readline().strip(), flush=True)\ntime.sleep(60)\n";
+    fs::write(d.path("server.py"), server).unwrap();
+    let writes = |mode: &str| {
+        let document = either(&serde_json::json!({"command": "tool"}), mode);
+        fs::write(d.path("echo"), document.to_string()).unwrap();
+    };
+    let is_gone = || {
+        let pid = fs::read_to_string(d.path("pid")).unwrap();
+        assert!(!programs::runs(d.dir.path(), &pid), "{pid} still runs");
+    };
+    // ob has more time here than a slow computer needs, and less than the minute after
+    // which the program ends by itself. That three seconds are enough is in the tests of
+    // `closings` and `ob_tool::talk`.
+    let call = |more: &[&str]| {
+        let mut ob = d.command_with_ctrl_c(&[&["invoke", "echo", "echo"], more].concat());
+        let mut child = ob.env(TEST_SECONDS, "30").spawn().unwrap();
+        drop(child.stdin.take());
+        child
+    };
+    let ends = |child: std::process::Child| Run::from_output(child.wait_with_output().unwrap());
+    writes("talk-apart");
+    let end = ends(call(&[]));
+    end.exact(0, "\"one\"\n", "using binding b\n");
+    is_gone();
+
+    writes("talk-apart-and-waits");
+    let end = ends(call(&["--timeout", "10s"]));
+    assert_eq!((end.code, &*end.out), (1, "\"one\"\n"), "{}", end.err);
+    assert!(!end.err.contains("gave up"), "{}", end.err);
+    is_gone();
+
+    // The second one ends the wait, and still leaves no program behind: it is killed at
+    // once, before it writes.
+    for presses in 1..=2 {
+        fs::remove_file(d.path("begun")).unwrap();
+        let _ = fs::remove_file(d.path("went-on"));
+        let child = call(&[]);
+        wait_until(|| d.path("begun").exists());
+        for _ in 0..presses {
+            programs::press_ctrl_c(d.dir.path(), child.id());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        let end = ends(child);
+        assert_eq!((end.code, &*end.out), (130, "\"one\"\n"), "{}", end.err);
+        assert!(!end.err.contains("gave up"), "{}", end.err);
+        is_gone();
+        assert!(presses == 1 || !d.path("went-on").exists());
+    }
+}
+
+/// An ob that is a program of another run waits less, and still says what is left and ends
+/// with its own status. How much less is in `closings`. Unix only, since on Windows a
+/// program is not asked to end.
+#[cfg(unix)]
+#[test]
+fn an_ob_inside_a_run_says_what_is_left() {
+    let d = Dir::new();
+    d.echo("stays-and-waits", "fixture.echo", "");
+    let child = d
+        .command(&["invoke", "echo", "echo"])
+        .env(ob_tool::DEPTH, "1")
+        .spawn()
+        .unwrap();
+    wait_until(|| d.path("begun").exists());
+    assert!(programs::send("TERM", &child.id().to_string()));
+    let end = Run::from_output(child.wait_with_output().unwrap());
+    assert_eq!((end.code, &*end.out), (143, "1\n"), "{}", end.err);
+    assert!(end.err.contains(OUTLIVED), "{}", end.err);
+}
+
+/// A server can go on with a task after the caller left. ob names it where nobody knows
+/// that the caller has its id, and only there.
+#[test]
+fn a_call_that_leaves_a_task_at_a_server_says_which() {
+    let d = Dir::new();
+    let task = r#"a task may go on at "https://notes.test/mcp": "7f \u001b[2J""#;
+    let call = |mode: &str, more: &[&str]| {
+        d.echo(mode, "fixture.echo", "");
+        d.run(&[&["invoke", "echo", "echo"], more].concat(), "")
+    };
+    call("hands-over", &[]).exact(0, "1\n", "using binding b\n");
+    let timeout = ["--timeout", "10s"];
+    for (mode, more, said) in [
+        ("hands-over-and-waits", &timeout[..], 1),
+        // Before the task was there.
+        ("wait-after-output", &timeout[..], 0),
+        ("leaves-a-task", &[], 1),
+    ] {
+        let end = call(mode, more);
+        assert_eq!(end.code, 1, "{}", end.err);
+        assert_eq!(end.err.matches(task).count(), said, "{mode}: {}", end.err);
+    }
+
+    // A step says it through its graph, which names the step.
+    let (source, binding) = graph(&["echo"]);
+    let document = serde_json::json!({
+        "openbindings": "0.2.0",
+        "operations": {"echo": {}, "all": {}},
+        "sources": {"s": {"kind": "fixture.echo"}, "graph": source},
+        "bindings": {
+            "b": {"operation": "echo", "source": "s", "data": "hands-over-and-waits"},
+            "all.graph": binding
+        }
+    });
+    fs::write(d.path("echo"), document.to_string()).unwrap();
+    let mut call = vec!["invoke", "echo", "all", "--input", "1"];
+    call.extend(timeout);
+    let end = d.run(&call, "");
+    assert_ne!(end.code, 0, "{}", end.err);
+    let step = format!("\"echo\": {task}");
+    assert_eq!(end.err.matches(&step).count(), 1, "{}", end.err);
+}
+
+/// An operation that calls each of these in turn, and its source.
+fn graph(steps: &[&str]) -> (serde_json::Value, serde_json::Value) {
+    let nodes = (steps.iter()).map(|step| ((*step).to_owned(), serde_json::json!(step)));
+    let nodes: serde_json::Map<_, _> = nodes.collect();
+    let places: Vec<_> = (std::iter::once("$input").chain(steps.iter().copied()))
+        .chain(["$output"])
+        .collect();
+    let edges: Vec<_> = places.windows(2).collect();
+    (
+        serde_json::json!({"kind": "local.operation-graph.r1"}),
+        serde_json::json!({"operation": "all", "source": "graph", "data": {"nodes": nodes, "edges": edges}}),
+    )
+}
+
+/// The connector of these kinds asks no rule about addresses. So ob has to judge where
+/// a call goes before it begins, and a kind that does not tell gets none.
+#[test]
+fn a_call_from_an_address_is_judged_before_a_connector_that_does_not_ask() {
+    let d = Dir::new();
+    let call = |address: &str| {
+        let end = d.run(&["invoke", address, "echo", "--input", "1"], "");
+        // This is what the connector does when it is reached.
+        (end, fs::remove_file(d.path("finished")).is_ok())
+    };
+    let to = |url: &str| either(&serde_json::json!({"url": url}), "close-and-finish");
+    let mut untold = to("https://api.test");
+    untold["sources"]["s"]["kind"] = kinds::UNTOLD_KIND.into();
+    let inside = "the call goes to http://127.0.0.1:9000, an address";
+    let blind = "\"b\" is of kind fixture.untold, which does not tell ob where its calls go";
+    for (document, refused) in [
+        (to("http://127.0.0.1:9000"), Some(inside)),
+        (untold, Some(blind)),
+        (to("https://api.test"), None),
+        // The kind tells of its calls, and of this one it cannot. The call decides.
+        (to("somewhere"), None),
+    ] {
+        fs::write(d.path("echo"), document.to_string()).unwrap();
+        let (end, reached) = call(ECHO_URL);
+        assert_eq!(reached, refused.is_none(), "{document}: {}", end.err);
+        let status = if refused.is_some() { 3 } else { 0 };
+        assert_eq!((end.code, &*end.out), (status, ""), "{}", end.err);
+        if let Some(refused) = refused {
+            for part in [refused, "This request was not sent", "ob get "] {
+                assert!(end.err.contains(part), "{part}: {}", end.err);
+            }
+        }
+        // In a file of the person's own it is their matter.
+        let (end, reached) = call("echo");
+        assert_eq!((end.code, reached), (0, true), "{}", end.err);
+    }
+}
+
+#[test]
+#[should_panic(expected = "fixture.bare tells twice where its calls go")]
+fn a_kind_cannot_replace_where_its_other_calls_go() {
+    let told = kinds::bare().with_programs(kinds::either_programs());
+    let _ = told.with_leads_to(|_, _| vec![]);
+}
+#[test]
+#[should_panic(expected = "fixture.bare tells twice where its calls go")]
+fn nor_can_it_do_so_with_its_programs() {
+    let told = kinds::bare().with_leads_to(|_, _| vec![]);
+    let _ = told.with_programs(kinds::either_programs());
+}
+
+/// Of the steps of a graph, each is judged by its own source, before the first one.
+#[test]
+fn the_steps_of_a_graph_are_judged_for_their_sources() {
+    let d = Dir::new();
+    let write = |source: serde_json::Value| {
+        let mut document = either(&source, "echo");
+        let (kind, binding) = graph(&["first", "echo"]);
+        document["operations"]["first"] = serde_json::json!({});
+        document["operations"]["all"] = serde_json::json!({});
+        document["sources"]["graph"] = kind;
+        document["sources"]["outside"] =
+            serde_json::json!({"kind": kinds::EITHER_KIND, "data": {"url": "https://api.test"}});
+        document["bindings"]["first.it"] =
+            serde_json::json!({"operation": "first", "source": "outside", "data": "gather"});
+        document["bindings"]["all.graph"] = binding;
+        fs::write(d.path("echo"), document.to_string()).unwrap();
+    };
+    let call = |address: &str| {
+        let end = d.run(&["invoke", address, "all", "--input", "1"], "");
+        // What the first step does.
+        (end, fs::remove_file(d.path("gathered")).is_ok())
+    };
+    for (source, refused) in [
+        (
+            serde_json::json!({"command": "tool"}),
+            "\"b\" runs a program on this computer",
+        ),
+        (
+            serde_json::json!({"url": "http://127.0.0.1:9000"}),
+            "the call goes to http://127.0.0.1:9000, an address",
+        ),
+    ] {
+        write(source);
+        let (end, began) = call(ECHO_URL);
+        assert_eq!((end.code, &*end.out, began), (3, "", false), "{}", end.err);
+        assert!(end.err.contains(refused), "{}", end.err);
+    }
+    write(serde_json::json!({"url": "https://api.test"}));
+    let (end, began) = call(ECHO_URL);
+    assert_eq!((end.code, began), (0, true), "{}", end.err);
+    assert_eq!(end.out, "[1]\n");
+    // ob asks before the programs of an interface that somebody else wrote. Nobody is
+    // here to answer, and these steps start none.
+    let bought = d.registered("bought");
+    let (end, began) = call(&bought);
+    assert_eq!((end.code, began), (0, true), "{}", end.err);
+    assert!(!end.err.contains("on this computer"), "{}", end.err);
+    assert!(!end.err.contains("runs something"), "{}", end.err);
+}
+
+/// A listing leaves out what cannot be called because its program is not there. That
+/// is no reason for the source that starts none.
+#[test]
+fn a_listing_asks_for_a_program_only_where_a_source_has_one() {
+    let d = Dir::new();
+    let mut document = either(&serde_json::json!({"url": "https://api.test"}), "echo");
+    document["sources"]["t"] =
+        serde_json::json!({"kind": kinds::EITHER_KIND, "data": {"command": "tool"}});
+    document["bindings"]["c"]["source"] = "t".into();
+    fs::write(d.path("echo"), document.to_string()).unwrap();
+    let mut command = d.command(&["describe", "echo"]);
+    command.env("OB_SERVICE_FIXTURE_BUILTINS", "1");
+    let end = Run::from_output(command.output().unwrap());
+    assert_eq!(end.code, 0, "{}", end.err);
+    let told: serde_json::Value = serde_json::from_str(&end.out).unwrap();
+    let told: Vec<_> = told["operations"].as_object().unwrap().keys().collect();
+    assert_eq!(told, ["echo"], "{}", end.err);
+    let left = "left out again: cannot be called: no program file is known for it";
+    assert!(end.err.contains(left), "{}", end.err);
+}
+
+/// A delegate with this source, of which every operation has this binding.
+fn delegate(
+    kinds: crate::kinds::Registry,
+    source: serde_json::Value,
+    data: serde_json::Value,
+) -> crate::install::bridge::Delegate {
+    let document = crate::install_fake::bridge_document("Bridge", "1", "test.kind", &[]);
+    let mut document: serde_json::Value = serde_json::from_slice(&document.as_bytes()).unwrap();
+    document["sources"]["local"] = source;
+    for binding in document["bindings"].as_object_mut().unwrap().values_mut() {
+        binding["data"] = data.clone();
+    }
+    let document = openbindings::validate_document(document.to_string().as_bytes());
+    let document = document.unwrap().conformant().unwrap();
+    crate::install::bridge::Delegate::new("d_test".into(), document, std::rc::Rc::new(kinds))
+}
+fn from_an_address() -> crate::network::address::HandedOut {
+    let url = reqwest::Url::parse("https://api.example.com/obi.json").unwrap();
+    crate::network::address::HandedOut::by(&url, None).unwrap()
+}
+
+/// Asked on its own, a delegate is asked for nobody's interface. In a call it stays that
+/// call, and a task that the request leaves behind has neither.
+#[tokio::test]
+async fn a_delegate_is_asked_for_the_call_that_there_is() {
+    let known = kinds::Known::default();
+    let source = serde_json::json!({"kind": kinds::NOTING_KIND});
+    let delegate = delegate(kinds::noting(known.clone()), source, "any".into());
+    let ask = async || assert!(delegate.ask().await.is_ok());
+    ask().await;
+    service::in_a_call(ask()).await;
+    let from = from_an_address();
+    service::in_a_call_from(from.clone(), ask()).await;
+    assert_eq!(
+        *known.borrow(),
+        [(Ok(None), true), (Ok(None), true), (Ok(Some(from)), true)]
+    );
+    assert!(service::handed_out().is_err());
+}
+
+/// The same with ob's own transport: the person registered the delegate, which can be
+/// on this computer, and an interface from an address does not lead there.
+#[tokio::test]
+#[ignore = "requires a loopback listener"]
+async fn a_delegate_on_this_computer_is_asked_but_not_for_an_address() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let source = serde_json::json!({"kind": openbindings_openapi::KIND_31, "data": {"document": {
+        "openapi": "3.1.0", "info": {"title": "Bridge", "version": "1"},
+        "servers": [{"url": origin}],
+        "paths": {"/kinds": {"get": {"responses": {"200": {
+            "description": "Done", "content": {"application/json": {"schema": {}}}
+        }}}}}
+    }}});
+    let data = serde_json::json!({"path": "/kinds", "method": "get"});
+    let delegate = delegate(crate::installed_kinds::shipped(), source, data);
+    let answer = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = vec![];
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        let done = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+        stream.write_all(done.as_bytes()).await.unwrap();
+    };
+    let both = async { tokio::join!(delegate.ask(), answer) };
+    let limit = std::time::Duration::from_secs(10);
+    let (asked, ()) = tokio::time::timeout(limit, both)
+        .await
+        .expect("it is asked");
+    assert!(asked.is_ok());
+    let refused = service::in_a_call_from(from_an_address(), delegate.ask()).await;
+    assert!(refused.is_err());
+    let wait = std::time::Duration::from_millis(50);
+    let nobody = tokio::time::timeout(wait, listener.accept()).await;
+    assert!(nobody.is_err(), "a request came");
+}
+
+/// ob will not ask before the programs of the person's own document, so a change that
+/// brings some says so, of every kind that runs programs and of no other source.
+#[test]
+fn a_change_that_brings_programs_is_told_for_each_source() {
+    use crate::{output::Tense, programs::brought_of};
+    let kinds = kinds::registry();
+    let view = |document: &serde_json::Value| openbindings::JsonValue::parse(document.to_string());
+    let brought = |before: &serde_json::Value, after: &serde_json::Value| {
+        let (before, after) = (view(before).unwrap(), view(after).unwrap());
+        let change = (before.view(), after.view());
+        brought_of(&kinds, "mine.json", "theirs.json", change, Tense::Done)
+    };
+    let none = serde_json::json!({"openbindings": "0.2.0", "operations": {}});
+    let runs = either(&serde_json::json!({"command": "tool"}), "echo");
+    let calls = either(&serde_json::json!({"url": "https://api.test"}), "echo");
+    for (before, after) in [(&none, &calls), (&runs, &calls), (&runs, &runs)] {
+        assert_eq!(brought(before, after), None);
+    }
+    let message =
+        "mine.json now has 2 bindings of theirs.json that run programs on this computer: \"tool\"";
+    // The same data can mean another program to another kind.
+    let mut other = runs.clone();
+    other["sources"]["s"]["kind"] = ob_usage::KIND.into();
+    for before in [&none, &calls, &other] {
+        let warning = brought(before, &runs).unwrap();
+        assert_eq!(warning.message(), message);
+    }
+
+    // What could not be read is named as its kind names it.
+    let mut unread = runs;
+    unread["sources"] = serde_json::json!({
+        "s": {"kind": kinds::EITHER_KIND, "data": {"command": 7}},
+        "t": {"kind": ob_usage::KIND, "data": {}}
+    });
+    unread["bindings"]["c"]["source"] = "t".into();
+    let warning = format!("{:?}", brought(&none, &unread).unwrap());
+    for line in [
+        "mine.json now has 2 bindings of theirs.json that run programs on this computer",
+        "ob could not read the connector of source \"s\"; it can also run programs without another question",
+        "ob could not read the Usage file of source \"t\"; it can also run programs without another question",
+    ] {
+        assert!(warning.contains(&format!("{line:?}")), "{line}: {warning}");
+    }
+}
+
+/// A reference is followed as a call follows it, and what it leads to counts. Where it
+/// leads to nothing that ob has, ob says that too.
+#[test]
+fn programs_behind_a_reference_are_told_as_well() {
+    use crate::{output::Tense, programs::brought_of};
+    let kinds = kinds::registry();
+    let view = |document: &serde_json::Value| openbindings::JsonValue::parse(document.to_string());
+    let brought = |before: &serde_json::Value, after: &serde_json::Value| {
+        let (before, after) = (view(before).unwrap(), view(after).unwrap());
+        let change = (before.view(), after.view());
+        let warning = brought_of(&kinds, "mine.json", "theirs.json", change, Tense::Done);
+        warning.map(|warning| (warning.message().to_owned(), format!("{warning:?}")))
+    };
+    let to = |place: &str| serde_json::json!({"$ref": place});
+    let none = serde_json::json!({"openbindings": "0.2.0", "operations": {}});
+    let runs = |program: &str| either(&serde_json::json!({"command": program}), "echo");
+    let behind = |program: &str| {
+        let mut document = runs(program);
+        document["x-b"] = document["bindings"]["b"].take();
+        document["x-s"] = document["sources"]["s"].take();
+        document["bindings"]["b"] = to("#/x-b");
+        document["sources"]["s"] = to("#/x-s");
+        document
+    };
+    let two = "mine.json now has 2 bindings of theirs.json that run programs on this computer: ";
+    let known = |program: &str| format!("{two}{program:?}");
+
+    // By reference or not, it is the same program.
+    let (message, _) = brought(&none, &behind("tool")).unwrap();
+    assert_eq!(message, known("tool"));
+    assert_eq!(brought(&runs("tool"), &behind("tool")), None);
+    assert_eq!(brought(&behind("tool"), &behind("tool")), None);
+    // The references are as before, and lead to another program now.
+    let (message, _) = brought(&behind("tool"), &behind("other")).unwrap();
+    assert_eq!(message, known("other"));
+    // A source that calls a service runs none, behind a reference either.
+    let mut calls = behind("tool");
+    calls["x-s"]["data"] = serde_json::json!({"url": "https://api.test"});
+    assert_eq!(brought(&none, &calls), None);
+    let (message, _) = brought(&calls, &behind("tool")).unwrap();
+    assert_eq!(message, known("tool"));
+
+    // Another document, a circle, and a place that is not there.
+    let mut circle = to("#/x-c");
+    circle["x-note"] = 1.into();
+    for place in ["https://a.test/obi.json#/bindings/b", "#/x-c", "#/x-gone"] {
+        let mut lost = runs("tool");
+        lost["x-c"] = circle.clone();
+        lost["bindings"]["b"] = to(place);
+        let mut one = lost.clone();
+        one["bindings"].as_object_mut().unwrap().remove("c");
+        let (message, all) = brought(&none, &one).unwrap();
+        assert_eq!(
+            message,
+            "mine.json now has 1 binding of theirs.json that may run a program on this computer"
+        );
+        let why = "ob could not follow the references from binding \"b\" to its source, so it may run programs without another question";
+        assert!(all.contains(&format!("{why:?}")), "{place}: {all}");
+        // Beside one of which ob knows it, it is not counted, but it is told.
+        let (message, all) = brought(&none, &lost).unwrap();
+        assert!(
+            message.contains(" 1 binding of theirs.json that runs a program"),
+            "{message}"
+        );
+        assert!(all.contains(&format!("{why:?}")), "{place}: {all}");
+        // The source is the one that ob cannot follow, and both bindings use it.
+        let mut source = runs("tool");
+        source["x-c"] = circle.clone();
+        source["sources"]["s"] = to(place);
+        let (message, _) = brought(&none, &source).unwrap();
+        assert!(
+            message.contains(" 2 bindings of theirs.json that may run programs"),
+            "{message}"
+        );
+    }
+}
+
+/// A kind whose calls run something has to tell ob what, or ob cannot ask about it,
+/// warn of it or refuse it by itself. The steps of a graph are asked about each.
+#[tokio::test]
+async fn every_built_in_kind_that_runs_something_tells_what() {
+    use openbindings_invocation::CancellationToken;
+    use openbindings_kind_description::{DescribeKindRequest, KindDescriptorExt};
+    let silent = async |registry: crate::kinds::Registry| {
+        let mut silent = Vec::new();
+        for provider in registry.iter() {
+            let ask = DescribeKindRequest::new(provider.kind()).unwrap();
+            let told = provider.descriptor();
+            let told = told.describe_kind(ask, CancellationToken::new()).await;
+            let executes = told.unwrap().invoke().is_some_and(|call| call.executes());
+            if executes && !provider.runs_programs() && !provider.makes_calls() {
+                silent.push(provider.kind().to_owned());
+            }
+        }
+        silent
+    };
+    let builtins = crate::installed_kinds::builtins();
+    assert_eq!(silent(builtins).await, [""; 0]);
+    // It is found where a kind does keep it to itself.
+    assert_eq!(silent(kinds::registry()).await, ["fixture.exec"]);
 }
 
 #[test]
@@ -882,6 +1565,15 @@ fn terminal_answering_after(d: &Dir, pause: f64, args: &[&str], steps: &[(&str, 
 }
 /// With steps that do more than answer. The scripts in tests/support know them.
 fn terminal_with(d: &Dir, pause: f64, args: &[&str], steps: &serde_json::Value) -> Run {
+    terminal_in(d, pause, args, steps, &[])
+}
+fn terminal_in(
+    d: &Dir,
+    pause: f64,
+    args: &[&str],
+    steps: &serde_json::Value,
+    more: &[(&str, &str)],
+) -> Run {
     let out = programs::at_a_terminal()
         .arg(std::env::current_exe().unwrap())
         .current_dir(d.dir.path())
@@ -896,6 +1588,7 @@ fn terminal_with(d: &Dir, pause: f64, args: &[&str], steps: &serde_json::Value) 
         .env(task_fixture::KIND_ENV, d.kind)
         .env("OB_SERVICE_TTY_PAUSE", pause.to_string())
         .env("OB_SERVICE_FIXTURE_HTTP", "1")
+        .envs(more.iter().copied())
         .output()
         .unwrap();
     let mut run = Run::from_output(out);
@@ -2492,6 +3185,51 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     let stored = d.stored("echo", "s").unwrap();
     assert!(stored.contains("stored-fixture"));
     assert!(!stored.contains("delegate-fixture"));
+}
+
+/// A delegate gets the answer that a person gave, and can say it again in what is no answer
+/// of its. ob does not show it there, in a preflight or in a call.
+#[test]
+fn an_answer_that_a_delegate_repeats_is_not_shown_in_what_ob_says() {
+    let d = Dir::new();
+    d.echo("echo", "test.remote@1", "");
+    let member = r#"at /<masked>: additionalProperties: member "<masked>" is not allowed"#;
+    let [looks, calls] = [["--preflight", "-Ftext"], ["--input", "1"]];
+    for (way, more, said) in [
+        (
+            "repeats",
+            looks,
+            "could not answer preflight: nobody has bearer%20<masked>",
+        ),
+        // The two names are the same one then, and nothing is lost.
+        ("repeats-in-names", looks, r#"{"<masked>":1,"<masked>":2}"#),
+        (
+            "repeats-in-names",
+            ["--preflight", "-Fjson"],
+            r#"{\"<masked>\":1,\"<masked>\":2}"#,
+        ),
+        ("unfit", looks, member),
+        (
+            "call-ends",
+            calls,
+            "call failed: nobody has bearer%20<masked>",
+        ),
+        ("call-unfit", calls, member),
+    ] {
+        let run = terminal_in(
+            &d,
+            0.0,
+            &[&["invoke", "echo", "echo"], &more[..]].concat(),
+            &serde_json::json!([["not echoed):", "made-up-answer"]]),
+            &[("OB_SERVICE_FIXTURE_CARRIER", way)],
+        );
+        assert_ne!(run.code, 0, "{way}: {}", run.err);
+        assert!(run.err.contains(said), "{way}: {}", run.err);
+        for form in ["made-up-answer", "made%2Dup%2Danswer"] {
+            assert!(!run.err.contains(form), "{way}: {}", run.err);
+            assert!(!run.out.contains(form), "{way}: {}", run.out);
+        }
+    }
 }
 
 /// --no-input asks nothing, even at a terminal: what a question would have

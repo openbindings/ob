@@ -3,7 +3,7 @@
 //! saw, the second says what to do.
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     thread,
     time::Duration,
@@ -64,6 +64,19 @@ pub fn witness(given: Given<'_>) -> i32 {
                 append(&record.join("written"), b".");
             }
             0
+        }
+        // Each line of the input with a mark behind it, until that ends.
+        "answer" => {
+            let mut lines = BufReader::new(given.input.unwrap());
+            let mut line = String::new();
+            while lines.read_line(&mut line).unwrap() > 0 {
+                let answer = format!("{}!\n", line.trim_end());
+                given.output.write_all(answer.as_bytes()).unwrap();
+                given.output.flush().unwrap();
+                line.clear();
+            }
+            given.messages.write_all(b"ended\n").unwrap();
+            rest[1].parse().unwrap()
         }
         // Say that it is there, and end once another run is there too.
         "meet" => {

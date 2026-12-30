@@ -80,10 +80,11 @@ and is not kept.
   graph with a dependency as a step is refused in this version.
 - `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
   copy of an OBI under a name, and `interface:<name>` stands for it wherever a
-  command reads one. It has no command until `ob runtime expose` puts its
-  operations below a path, or one operation at the path itself, with an option
-  for each member of its input. Without options such a command calls with no
-  input, as `ob invoke` does, and `--input '{}'` gives an empty object. At a
+  command reads one, except in `ob describe`. It has no command until
+  `ob runtime expose` puts its operations below a path, or one operation at the
+  path itself, with options for members of its input. Without options such a
+  command calls with no input, as `ob invoke` does, and `--input '{}'` gives an
+  empty object. At a
   terminal `ob` asks for each required option that is left out, before it calls
   anything, unless `--no-input` is given. What is stored for an interface
   belongs to that registration and goes with it.
@@ -162,6 +163,20 @@ and is not kept.
   no second process (`ob help programs`). [Calling a command-line program with
   ob](docs/command-line-programs.md) shows how to write a document for one.
   `ob source add --from` takes the Usage file as it is.
+- `ob invoke` and `ob source pull` can use an MCP server through the preview
+  kind `local.mcp.r1`. A source holds its address, or the command and the
+  arguments of a program. `ob source pull` offers the server's tools as
+  operations, and reads no resources or prompts. `ob` speaks the revisions
+  2025-11-25 and 2026-07-28, over Streamable HTTP and with a program over its
+  standard input and output. It passes no question of a server on to a person or
+  a model and does not sign in yet. Where a server wants that, `ob` says what to
+  give it from context, such as a token that you have. It masks the values that
+  context gave in what it says of an error, also where a server repeats them in
+  the error's data. A redirect to another origin is not followed, and `ob` names
+  that origin. A program starts for each call and each pull and ends with it.
+  Before a pull starts one, `ob` asks. From an address it starts none.
+  `--preflight` names in `addedVariables` what the program gets from context. A
+  pull waits at most 30 seconds for the whole answer to each of its questions.
 - A failed call that was answered with a status, such as 500, says that it may
   have taken effect where the JSON report says so.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
@@ -420,14 +435,14 @@ and is not kept.
 - CI replays OpenAPI journeys against local recording services on Linux,
   macOS and Windows. The suite checks the CLI reports, requests and stored
   credential isolation. Set `OB_JOURNEYS_BIN` to replay a pinned binary.
-- `ob source pull <key> --prefix` and `ob source add --pull --prefix` store a
-  per-source key prefix for later pulls and checks. A pull that sets one
-  names exactly one source. A conflict between two sources with the same
-  prefix names both sources.
-- Eighteen commands, on the rule that ob does what needs OpenBindings and you
-  edit the file:
+- `--prefix <prefix>` on `ob source pull <obi> <key>` and on
+  `ob source add --pull` stores a per-source key prefix for later pulls and
+  checks. A pull that sets one names exactly one source. A conflict between two
+  sources with the same prefix names both sources.
+- Commands on the rule that ob does what needs OpenBindings and you edit the
+  file. Later ones have entries of their own above:
   - documents: `ob init`; `ob show <obi> [<part>]`, a document or one part of
-    it; `ob validate`, conformance to OBI-01 to OBI-14 with located findings,
+    it; `ob validate`, conformance to OBI-01 to OBI-16 with located findings,
     and with `--kinds` and `--examples` the kind data and examples, or with
     `--operation` values against an operation's schemas, and with `--at` an
     OBI at a JSON Pointer inside a file, located in the file; `ob compat`, under
@@ -448,12 +463,11 @@ and is not kept.
   under private names; `ob source add --from` reads a description from a
   file, standard input or a URL and adds it under the kind its edition
   selects.
-- Every command that reads a document takes a path, standard input or a URL,
-  an origin read at its well-known path.
-- Help: every page, the root help and five topics (`ob help obi`, `documents`,
-  `exit-codes`, `output`, `interfaces`); `-h` prints a summary cut from the
-  page. `ob --version` names the OpenBindings release and revision the build
-  applies.
+- Commands that read a document take a path, standard input or a URL, an origin
+  read at its well-known path. `ob describe` takes only a local file.
+- Help: every page, the root help and topics such as `ob help documents`, which
+  `ob help` lists; `-h` prints a summary cut from the page. `ob --version` names
+  the OpenBindings release and revision the build applies.
 - `-F json` reports for scripts and agents, with report schemas under
   `schemas/reports/`.
 - A fixed hint for each command an earlier draft had, naming its replacement.
@@ -826,7 +840,7 @@ and is not kept.
 - Clarify that a kept binding fails its check when the source proposes
   something different, including after an upgrade changes the proposal.
 - Explain the plain HTTP rules for OAuth 2.0, OpenID Connect, API keys,
-  and Basic credentials in the credentials help topic.
+  and Basic credentials in `ob help openapi`.
 - Keep command help under 100 lines and link to topics for detailed
   rules, limits and reports. Update the OpenAPI call and context examples
   for the built-in kinds.
@@ -1580,11 +1594,6 @@ and is not kept.
   Conflicting sources get a prefix hint.
   The hint to keep a binding names the hand edit it is meant for.
 - Source ingestion names duplicate keys and both locations.
-
-- A kept binding still passes `ob source pull --check` when another binding
-  brings a schema it needs into the document, or that copy is removed.
-  When the pull cannot identify a reached schema, the kept check gives no
-  verdict and says why.
 
 - `ob validate --kinds` names the missing method when a binding's path exists
   in an embedded OpenAPI YAML description.

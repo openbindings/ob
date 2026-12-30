@@ -1,0 +1,20 @@
+# The sources are copies, with their digests in crates/mcp-copies.sha256. This file is ob's.
+[package]
+name = "mcp-streamable-http"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Streamable HTTP for MCP without a socket, for the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+# The original also has a host of its own, and `rounds` for a program that serves clients. ob
+# has another host and serves nobody, so these features and their packages are left out.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("native", "rounds", "tls"))'] }
+
+[dependencies]
+base64 = "0.22"
+serde = "1"
+serde_json = { version = "1.0.157", features = ["raw_value"] }

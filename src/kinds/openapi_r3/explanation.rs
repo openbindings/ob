@@ -495,7 +495,7 @@ fn election_hint<'n>(
     let alternatives = alternatives.collect::<Vec<_>>().join(" or ");
     (!alternatives.is_empty()).then(|| {
         format!(
-            "elect a credentialed alternative this context supplies: set security to {alternatives}{}",
+            "choose a login that this context has credentials for: set security to {alternatives}{}",
             exact_names(names)
         )
     })

@@ -41,7 +41,7 @@ The jobs, and the command for each:
   adopt operations       ob merge, which copies them with every schema
   from another OBI       they reach
   make it self-contained ob bundle
-  tidy and sign          ob fmt; ob fmt --canonical
+  tidy it                ob fmt; ob fmt --canonical prints what to sign
   publish one            serve it at /.well-known/openbindings on the
                          service's origin, with the media type
                          application/vnd.openbindings+json; commands that
@@ -50,7 +50,7 @@ The jobs, and the command for each:
                          beyond its input
   this installation      ob kind; ob delegate
 
-Writing by hand. ob has no command that adds, renames or removes a part:
+Writing by hand. For any other change, such as an operation of your own,
 you write the document in your editor, or a script writes it with jq,
 and ob validate checks the result, naming each reference left behind
 with its line and column; ob fmt then makes the layout consistent and

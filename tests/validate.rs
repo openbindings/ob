@@ -4235,7 +4235,7 @@ fn a_refused_0_1_document_names_the_steps_to_a_new_one() {
     );
     let hints = [
         "ob does not convert 0.1 documents; make a new one from an OpenAPI description with ob init <new-obi>, then ob source add <new-obi> <key> --from <description> --pull",
-        "ob kind lists the source kinds this ob supports; a 0.1 source of another kind has no built-in replacement",
+        "ob kind lists the source kinds this ob supports; a 0.1 source that fits none of them has no built-in replacement",
     ];
     let error = "old.json declares OpenBindings 0.1.0, outside the 0.2 line this ob reads, so it is not checked";
     let text = format!(

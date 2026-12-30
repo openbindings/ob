@@ -11,11 +11,52 @@ this installation can do with a kind; it
 never judges a document, which may use any kind.
 
 The built-in kinds call HTTP APIs described in OpenAPI {editions},
-and command-line tools described in Usage 7.7.
-They are previews under private names: how
+command-line tools described in Usage 7.7, and MCP servers. One more,
+local.operation-graph.r1, makes an operation out of others of the same
+document, for ob invoke alone. They are previews under private names: how
 their operations take input, report error responses and use credentials
-may change, and a changed kind takes a new name. Other kinds come
-through delegates (ob delegate --help).
+may change, and a changed kind takes a new name. Other kinds come through
+delegates (ob delegate --help).
+
+MCP servers. A source of the kind local.mcp.r1 names a server by its
+address (url), or as a program by its command and args. Each call starts
+the program, talks to it on its standard input and output, and ends it.
+So does a pull, which asks first, also for a file of yours. The command
+is a name that ob looks for in PATH, or the full path of a file. The
+program gets ob's variables and those that the source takes from context
+(env), which --preflight names in addedVariables. The program, folder
+and environment that context can give for a tool have no effect on a
+server. The program must write only MCP messages to standard output, each
+on one line. ob stops reading at a line that is not JSON. On Windows, npx
+and others are scripts of the shell, which ob does not start. It then
+says what to write instead. ob reads no message over 16 MiB from any
+server.
+
+In a call, each request to an address has 10 seconds to connect and 30
+until its response begins. --timeout replaces the 30, for the whole call.
+A call to a program has no limit but --timeout. ob takes a program that
+does not answer its first question in 5 seconds for one of the older
+revision 2025-11-25, if the source permits that.
+
+A pull waits 30 seconds for each answer. It offers a server's tools, and
+is "read in part" if the server also has resources or prompts, which ob
+does not read, or a list too long to read whole. ob cannot yet compare
+two schemas of an MCP pull that differ. So it leaves out a new tool if
+your document has an operation of that name with other schemas. If a tool
+and the operation bound to it have different schemas, the binding is
+unassessed. Compare those yourself.
+
+ob kind describes all that the kind allows. This ob passes no question of
+a server on to a person or a model, shares no session between calls and
+cannot call an MCP client.
+
+ob does not sign in to MCP servers yet. If you have an access token
+for a server at an address, let the source take it from context, with "headers":
+{"Authorization":"authorization"} in its data. The context then holds
+the whole value, {"authorization":"Bearer <token>"} (ob context --help).
+
+  ob source add notes.obi.json notes --kind local.mcp.r1 \
+    --data '{"server":{"command":"notes-mcp","args":["--read-only"]}}'
 
 Listing. Each kind is shown with the operations it is supported for and
 whether that support is built in or comes from a delegate, given by its

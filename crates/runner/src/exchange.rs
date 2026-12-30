@@ -1,7 +1,7 @@
 //! What is the same on every system: the program's input and both of its outputs
 //! pass at once, and it is stopped unless it ended by itself.
 use crate::{
-    Cause, Ended, Failure, Limits, NotStarted, Program, Tail,
+    Cause, Ended, Failure, Hurry, Limits, NotStarted, Program, Tail,
     system::{self, Process, Reader, Writer},
 };
 use std::{
@@ -79,6 +79,27 @@ async fn exchange(
     }
 }
 
+/// What the system would not say as plainly.
+pub(crate) fn check(program: &Program<'_>) -> Result<(), NotStarted> {
+    if !program.file.is_absolute() {
+        let why = "the program's file is not an absolute path";
+        return Err(NotStarted::File(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            why,
+        )));
+    }
+    // The system reports either missing in the same way.
+    if !program
+        .folder
+        .metadata()
+        .map_err(NotStarted::Folder)?
+        .is_dir()
+    {
+        return Err(NotStarted::Folder(io::ErrorKind::NotADirectory.into()));
+    }
+    Ok(())
+}
+
 /// A started program, stopped when this is dropped unless it was collected.
 struct Running {
     process: Process,
@@ -89,22 +110,7 @@ struct Running {
 
 impl Running {
     fn start(program: &Program<'_>, limits: &Limits) -> Result<Self, NotStarted> {
-        if !program.file.is_absolute() {
-            let why = "the program's file is not an absolute path";
-            return Err(NotStarted::File(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                why,
-            )));
-        }
-        // The system reports either missing in the same way.
-        if !program
-            .folder
-            .metadata()
-            .map_err(NotStarted::Folder)?
-            .is_dir()
-        {
-            return Err(NotStarted::Folder(io::ErrorKind::NotADirectory.into()));
-        }
+        check(program)?;
         let (process, pipes) = Process::start(program)?;
         Ok(Self {
             process,
@@ -115,7 +121,7 @@ impl Running {
     }
 
     fn stop(&mut self) {
-        if !self.process.stop(self.limits.stop, &mut self.pipes) {
+        if !(self.process).stop(self.limits.stop, &Hurry::default(), &mut self.pipes) {
             (self.limits.outlived)();
         }
     }
@@ -203,7 +209,7 @@ impl Drop for Running {
 }
 
 impl Tail {
-    fn keep(&mut self, more: &[u8], limit: usize) {
+    pub(crate) fn keep(&mut self, more: &[u8], limit: usize) {
         self.bytes.extend_from_slice(more);
         let over = self.bytes.len().saturating_sub(limit);
         self.bytes.drain(..over);

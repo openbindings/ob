@@ -784,7 +784,7 @@ fn an_anonymous_election_names_available_credentialed_alternatives() {
     let report = call(&j, "read", &["--context", "@ctx.json", "-Fjson"], 3);
     report.says(&[
         "refused the anonymous request with status 401",
-        "elect a credentialed alternative this context supplies: set security to [\"auth\"]",
+        "choose a login that this context has credentials for: set security to [\"auth\"]",
     ]);
     assert_eq!(
         diagnostic(&report)["diagnostic"]["reason"],
@@ -846,7 +846,7 @@ fn a_stored_anonymous_choice_is_not_replaced_after_a_rejection() {
             report["hints"],
             json!([
                 replaces,
-                "elect a credentialed alternative this context supplies: set security to [\"auth\"]"
+                "choose a login that this context has credentials for: set security to [\"auth\"]"
             ])
         );
         refused.says(&["refused the anonymous request with status 401"]);
@@ -1933,11 +1933,11 @@ fn a_redirected_anonymous_election_offers_credentials_for_the_final_origin() {
         let report = call(&j, "read", &["-Fjson"], 1);
         report.says(&[
             &format!("the service at {} refused the anonymous request with status 401", answer.url),
-            &format!(r#"elect a credentialed alternative this context supplies: set security to ["{offered}"]"#),
+            &format!(r#"choose a login that this context has credentials for: set security to ["{offered}"]"#),
         ]);
         assert!(!report.err.contains(&format!(r#"["{unavailable}"]"#)));
         // Credentials do not follow the redirect to the other origin.
-        let direct = format!("bind directly to {}/final and elect", answer.url);
+        let direct = format!("bind directly to {}/final and choose a login", answer.url);
         assert_eq!(report.err.contains(&direct), answer.url == last.url);
         assert_eq!(
             diagnostic(&report)["diagnostic"]["reason"],

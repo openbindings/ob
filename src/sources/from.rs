@@ -120,7 +120,7 @@ fn copied(m: &ArgMatches, from: &str) -> Result<Option<Source>> {
         })?;
     let kind = entry.get("kind").and_then(JsonRef::as_str).ok_or_else(|| {
         Error::usage(format!(
-            "source {} in {} lacks a kind name",
+            "source {} in {} lacks a kind name of its own",
             json::quoted(&key),
             text::name(path)
         ))

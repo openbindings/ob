@@ -1,0 +1,20 @@
+# The sources are copies, with their digests in crates/mcp-copies.sha256. This file is ob's.
+[package]
+name = "openbindings-mcp-http"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "What joins the MCP kind and its HTTP engine, for the ob workspace"
+license = "Apache-2.0"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+# In the original this is on by default, for a program that serves clients. ob only calls.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("serve"))'] }
+
+[dependencies]
+openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
+openbindings-invocation = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
+openbindings-mcp = { path = "../mcp", default-features = false }
+mcp-streamable-http = { path = "../mcp-http" }

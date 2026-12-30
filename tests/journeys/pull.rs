@@ -2191,7 +2191,7 @@ fn context_advice_includes_unsecured_server_choices() {
         json!([{"url":"https://first.example"},{"url":"https://next.example"}]);
     let added = add(&j, &spec);
     // A run that wrote names the command, since running it again reports no change.
-    added.says(&["1 new binding of source kiln needs context according to preflight. Supply it with ob context set "]);
+    added.says(&["1 new binding of source kiln needs context according to preflight: read.kiln. Supply it with ob context set "]);
     assert!(
         !added.err.contains("-F json lists each binding"),
         "{}",

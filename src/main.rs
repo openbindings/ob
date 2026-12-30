@@ -1,3 +1,4 @@
+mod closings;
 mod command_id;
 mod commands;
 mod compare;
@@ -22,6 +23,7 @@ mod kind_data;
 #[cfg(test)]
 #[path = "../tests/support/loopback.rs"]
 mod loopback;
+mod mcp_transport;
 mod names;
 mod native;
 mod network;
@@ -85,7 +87,7 @@ const REMOVED: &[(&str, &str)] = &[
     ),
     (
         "sync",
-        "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates source <key>, one that ob show <obi> lists, from a newer description, and exits 1 if something is left for you to settle",
+        "ob source add <obi> <key> --from <description> --replace && ob source pull <obi> <key> --apply && ob source pull <obi> --check updates source <key>, one that ob show <obi> lists, from a newer description, and exits 1 if something is left for you to settle, or 4 if ob cannot tell",
     ),
     (
         "info",

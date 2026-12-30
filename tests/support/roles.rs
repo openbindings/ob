@@ -81,6 +81,13 @@ pub(super) fn providers() -> Vec<Provider> {
         provider
     })
     .into();
+    if std::env::var(task_fixture::KIND_ENV).as_deref() == Ok(STARTS_KIND) {
+        let roles = std::rc::Rc::new(Roles(STARTS_KIND, "built-in"));
+        let provider = Provider::new(STARTS_KIND, "built-in", roles.clone())
+            .with_checker(roles)
+            .with_puller(std::rc::Rc::new(Starting), 0);
+        providers.push(provider.with_programs(crate::service_cases::either_programs()));
+    }
     if std::env::var(task_fixture::KIND_ENV).as_deref() == Ok("ledger@1") {
         for kind in ["ledger@1", "ledger@2"] {
             let roles = std::rc::Rc::new(Roles(kind, "built-in"));
@@ -387,6 +394,100 @@ impl SourcePuller for Roles {
                 .map_err(|_| PullFailure::Operational(std::io::Error::other("bad fixture"))),
         )
     }
+}
+/// A kind that executes. Some of its sources start a program, and others do not.
+pub(crate) const STARTS_KIND: &str = "exec@3";
+/// Its pull. The source's data has the words of a `program`, and those of the one
+/// `after` that, once the document's schema Free is a string. Behind a word & is another
+/// program that starts at the same time. A first word NOTE=x is a variable. `closes` says
+/// whether it leaves something open that closes soon after, and then writes a file of that
+/// name. `insists` says whether the kind tries again where it was refused. The file `starts`
+/// gets a line for each start that ob allowed.
+struct Starting;
+impl SourcePuller for Starting {
+    type Error = std::io::Error;
+    type Pull<'a> =
+        std::pin::Pin<Box<dyn Future<Output = Result<PullOutcome, PullFailure<Self::Error>>> + 'a>>;
+    fn handle_pull_source(&self, r: PullRequest, _: CancellationToken) -> Self::Pull<'_> {
+        Box::pin(async move {
+            let data = r.interface().source(r.source()).and_then(|s| s.data());
+            let data: Value = serde_json::from_str(&data.unwrap().view().text()).unwrap();
+            // A request to a server is judged by this.
+            assert_eq!(crate::service::handed_out(), Ok(None));
+            assert!(!crate::service::bars_programs());
+            let schemas = r.interface().document().value().get("schemas");
+            let free = schemas.and_then(|schemas| schemas.get("Free")?.get("type")?.as_str());
+            let settled = free.as_deref() == Some("string");
+            if data["closes"] == true {
+                crate::closings::wait_for("reader", async {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    std::fs::write("closes", "").unwrap();
+                    true
+                });
+            }
+            let words = match &data["after"] {
+                Value::Array(after) if settled => Some(after),
+                _ => data["program"].as_array(),
+            };
+            if let Some(words) = words {
+                let words: Vec<_> = words.iter().map(|w| w.as_str().unwrap().into()).collect();
+                let mut started = start(&words).await;
+                if data["insists"] == true && started.is_err() {
+                    assert!(crate::service::bars_programs());
+                    started = start(&words).await;
+                }
+                if let Err(why) = started {
+                    let why = std::io::Error::other(format!("{why:?}"));
+                    return Err(PullFailure::Operational(why));
+                }
+            }
+            let result = &data[if settled { "settled" } else { "result" }];
+            PullOutcome::from_json(exact(result))
+                .map_err(|_| PullFailure::Operational(std::io::Error::other("bad fixture")))
+        })
+    }
+}
+async fn start(words: &[String]) -> Result<ob_tool::Outcome, ob_tool::NotStarted> {
+    match words.iter().position(|word| word == "&") {
+        None => start_one(words).await,
+        Some(at) => {
+            let (one, other) = tokio::join!(start_one(&words[..at]), start_one(&words[at + 1..]));
+            one.and(other)
+        }
+    }
+}
+async fn start_one(words: &[String]) -> Result<ob_tool::Outcome, ob_tool::NotStarted> {
+    use ob_tool::{Deliver as _, Limits, Process, Run, Start, Tool};
+    use std::io::Write as _;
+    let allow = async |start: &Start<'_>| -> Result<(), String> {
+        crate::service::allow_program(start).await?;
+        let mut starts = std::fs::OpenOptions::new();
+        let mut starts = starts.append(true).create(true).open("starts").unwrap();
+        writeln!(starts, "{} {}", start.file.display(), start.words.join(" ")).unwrap();
+        Ok(())
+    };
+    let process = Process {
+        path: std::env::var_os("PATH").unwrap(),
+        allow,
+        outlived: || (),
+    };
+    let note = words[0].strip_prefix("NOTE=").map(|note| {
+        let mut all = vec![("NOTE".to_owned(), note.to_owned())];
+        // Python needs it on Windows.
+        all.extend(std::env::var("SystemRoot").map(|root| ("SystemRoot".to_owned(), root)));
+        all
+    });
+    let run = Run {
+        tool: Tool {
+            name: "reader".into(),
+            program: Some(crate::loopback::programs::python()),
+        },
+        words: words[usize::from(note.is_some())..].into(),
+        input: None,
+        folder: None,
+        environment: note,
+    };
+    process.deliver(run, &Limits::default()).await
 }
 fn tasks(r: &PullRequest, kind: &str) -> Value {
     let source = r.source();

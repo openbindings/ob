@@ -60,7 +60,8 @@ export EXAMPLES="$PWD/examples/cli"
 `EXAMPLES` names the folder with the practice files. `OB_CONFIG_DIR` keeps
 anything `ob` stores inside the practice folder, away from your own settings.
 Use the same terminal for the walkthrough. These examples use the default
-profile. Leave `OB_PROFILE` unset or set it to `default` in this terminal.
+profile. Leave `OB_PROFILE` unset in this terminal. To do the walkthrough again,
+delete the `ob-practice` folder first.
 
 ```sh
 mkdir -p "$HOME/ob-practice"
@@ -82,16 +83,18 @@ local.openapi-3.1.r3       check, pull, invoke    built in (preview)
 local.openapi-3.0.r3       check, pull, invoke    built in (preview)
 local.openapi-2.0.r3       check, pull, invoke    built in (preview)
 local.usage-7.7.r1         check, invoke          built in (preview)
+local.mcp.r1               check, pull, invoke    built in (preview)
 local.operation-graph.r1   invoke                 built in (preview)
 ```
 
-If `ob --version` says `unknown flag`, your shell found ob 0.1. Run the block
-with `export PATH` again. `ob kind` lists the kinds of source this
-build can read and call. The first four are for HTTP APIs described with OpenAPI
-or Swagger, which this page uses. The fifth is for [command-line
-programs](command-line-programs.md), and the last makes one operation out of
-[several others](operation-graphs.md). All are previews whose names and behavior
-can change.
+If `ob --version` says `unknown flag`, your shell found ob 0.1. Go back to the
+checkout first, or to the folder with the built `ob`, and run the block with
+`export PATH` again. Then return to `ob-practice`. `ob kind` lists the kinds of
+source this build can read and call. The first four are for HTTP APIs described
+with OpenAPI or Swagger, which this page uses. The fifth is for [command-line
+programs](command-line-programs.md), and the sixth for MCP servers. The last
+makes one operation out of [several others](operation-graphs.md). All are
+previews whose names and behavior can change.
 
 ## Write a first document
 
@@ -109,7 +112,7 @@ $ cat notes.obi.json
 }
 ```
 
-`ob` has no command that adds an operation. You edit the file. Open
+No command of `ob` writes an operation of your own. You edit the file. Open
 `notes.obi.json` in your editor and change the `operations` line to:
 
 ```json
@@ -180,11 +183,13 @@ api   local.openapi-3.1.r3   read in full
   added       operations/getTask, bindings/getTask.api
   added       operations/whoAmI, bindings/whoAmI.api
   added       schemas/Task
-1 new binding of source api needs context according to preflight. Supply it with ob context set tasks.obi.json api -
+1 new binding of source api needs context according to preflight: whoAmI.api. Supply it with ob context set tasks.obi.json api -
 added 4 operations, 1 schema and 4 bindings
 ```
 
-With `--pull`, `ob source add` does both steps in one.
+Only `whoAmI` needs a login, which comes
+[below](#call-an-operation-that-needs-sign-in). With `--pull`, `ob source add`
+does both steps in one.
 
 The report names everything it added. A binding connects an operation to the
 part of a source that carries it out, here one HTTP request. An item it left
@@ -303,9 +308,10 @@ $ cat response.json
 {"id":"t_3","title":"Oil the hinge"}
 ```
 
-The input check also finds a misspelled member. A call does not refuse one. It
-ignores each member that its binding does not use, and a warning names them, as
-for `title` above. A binding may leave out a member on purpose.
+The input check also finds a misspelled member where the schema allows no others,
+as here beside `payload` but not inside it. A call does not refuse one. It ignores
+each outer member that its binding does not use, and a warning names them, as for
+`title` above. A binding may leave out a member on purpose.
 `ob validate tasks.obi.json --kinds` shows an author which declared members a
 binding does not use.
 
@@ -423,17 +429,18 @@ using binding listTasks.api
 [{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
 ```
 
-`--check` exits 1 when the source would change and 0 when it would not. A pull
-adds new entries. It does not update or delete existing ones unless you pass
-`--apply` or `--prune`, and it exits 0 either way. If a path in the description
-moved, its operation cannot be called until the binding has the new path.
-`--apply` changes it if the operation kept its `operationId`. Otherwise, change
-it yourself in the binding's `data`. `ob source pull tasks.obi.json --check`
-exits 1 while anything is left to update, and `ob help pulling-sources`
-describes the rest. Replacing a changed source also removes its stored
-credentials in the selected profile, and `ob` says so. Add `--keep-context`
-to keep those that the new description uses as before. Other profiles can
-still have stale records for this source.
+`ob source add --replace --check` exits 1 when the source would change and 0
+when it would not. A pull adds new entries. It does not update or delete
+existing ones unless you pass `--apply` or `--prune`, and it exits 0 either way.
+If a path in the description moved, its operation cannot be called until the
+binding has the new path. `--apply` changes it if the operation kept its
+`operationId`. Otherwise, change it yourself in the binding's `data`. `ob source
+pull tasks.obi.json --check` exits 1 while an existing entry no longer matches,
+and 0 if there are only new operations. `ob help pulling-sources` describes the
+rest. Replacing a changed source also removes its stored credentials in the
+selected profile, and `ob` says so. Add `--keep-context` to keep those that the
+new description uses as before. Other profiles can still have stale records for
+this source.
 
 ## Give a document its own commands
 
@@ -573,9 +580,9 @@ using binding listTasks.api
 [{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
 ```
 
-`interface:tasks` stands for the document wherever a command reads one, from any
-folder. `ob` keeps an exact copy, so a later change to `tasks.obi.json` does not
-reach it.
+`interface:tasks` stands for the document in the commands that read one, from any
+folder. `ob describe` does not take it: use `ob runtime describe tasks`. `ob` keeps
+an exact copy, so a later change to `tasks.obi.json` does not reach it.
 
 ### Expose it
 
@@ -821,8 +828,11 @@ operations that a program can call to manage registered interfaces.
 
 The same steps work with an OpenAPI 3.0, 3.1 or 3.2 or Swagger 2.0 file, in
 JSON or YAML, or with the URL of one. Replace `tasks.openapi.json` after
-`--from`. Two things to know:
+`--from`. Three things to know:
 
+- `ob` does not sign in to read a description. Download one that needs a login
+  first. One in several files needs `--resource` for each other file, or a bundle
+  (`ob help adding-sources`).
 - A description whose server address is relative, such as `/v1`, does not say
   which host to call. Add `--location` with the URL where the description is
   published.

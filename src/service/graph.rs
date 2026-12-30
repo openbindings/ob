@@ -112,6 +112,8 @@ pub(crate) struct Step {
     /// Whether the call gave up on something that it tried to stop. It says so as
     /// it ends, and says nothing if it goes on after its own stop.
     gave_up: OnceLock<bool>,
+    /// The tasks that may go on at a server, in lines.
+    tasks: OnceLock<Vec<String>>,
 }
 impl Step {
     fn new(name: String, tells: Arc<Tells>, session: &Session) -> Self {
@@ -119,7 +121,7 @@ impl Step {
             name,
             around: Run::here(),
             document: session.document.clone(),
-            handed_out: invoke::handed_out(),
+            handed_out: invoke::handed_out().expect("a graph runs in a call"),
             allowed: session.allowed.clone(),
             sent: session.sent.clone(),
             seen: Mutex::default(),
@@ -131,6 +133,7 @@ impl Step {
             chosen: OnceLock::new(),
             notes: Mutex::default(),
             gave_up: OnceLock::new(),
+            tasks: OnceLock::new(),
         }
     }
     pub(super) fn document(&self) -> &ConformantDocument {
@@ -206,6 +209,15 @@ impl Step {
                 format!("{name} was still waiting: {asks}{asking}{sent}")
             }
         })
+    }
+    /// Notes them for the graph, which reads nothing that a stopped call says.
+    pub(super) fn leaves(&self, tasks: &[String]) {
+        let _ = self.tasks.set(tasks.into());
+    }
+    /// What such a call leaves at a server, for a person.
+    fn left(&self) -> impl Iterator<Item = String> {
+        let tasks = self.tasks.get().into_iter().flatten();
+        tasks.map(|task| format!("{}: {task}", self.name))
     }
     pub(super) fn chooses(&self, line: String) {
         let _ = self.chosen.set(line);
@@ -846,7 +858,8 @@ struct Session {
     together: Together,
     /// The calls that were cut off, or may go on.
     left: RefCell<Vec<Arc<Step>>>,
-    /// What those of them that were cut off waited for, in lines.
+    /// What those of them that were cut off waited for, and what they leave at a server,
+    /// in lines.
     waited: Rc<RefCell<Vec<String>>>,
 }
 impl Drop for Session {
@@ -862,7 +875,9 @@ impl Drop for Session {
             } else if cut_off && !step.acted.load(Ordering::SeqCst) {
                 step.tells.did_nothing();
             }
-            self.waited.borrow_mut().extend(step.waited());
+            let mut waited = self.waited.borrow_mut();
+            waited.extend(step.waited());
+            waited.extend(step.left());
         }
         if cut_off {
             self.nothing_done();

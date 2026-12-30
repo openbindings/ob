@@ -42,6 +42,8 @@ directory. ob refuses --resource for some layouts, such as Swagger 2.0 or server
 declarations on referenced paths or operations, and asks for a reviewed bundle.
 A Usage 7.7 file of a command-line program becomes a local.usage-7.7.r1 source,
 its text as it is, with no --location. You write the operations and bindings.
+For an MCP server, see ob help kind-support, and give --kind local.mcp.r1 and
+--data '{"server":{"url":"https://example.com/mcp"}}'. A pull offers its tools.
 
   ob source add api.obi.json s --from root.yaml \
     --location https://api.example/spec/root.yaml --resource item.json=part.json
@@ -68,11 +70,11 @@ check does and asks; --yes answers for a script.
 
 A source already under <key> is replaced only when you confirm at a terminal
 or give --replace. One identical to what the kind writes, but for a description
-ob keeps, is no change, with or without --replace. A replaced source keeps a
-description you wrote. ob cannot tell one the kind derived from earlier data,
-such as an older version a URL served, from yours, so one that differs from
-what the kind derives now is kept with a warning naming both. Remove it in
-your editor and add again to take the kind's. Replacing a source is how a
+ob keeps, is no change, with or without --replace. A replaced source takes the
+kind's new description in place of one the kind derived from the old data. Any
+other it keeps, with a warning naming both if the kind gives one too. If a URL
+has served another version since, ob may take the kind's old one for yours.
+To take the kind's, remove it and add again. Replacing a source is how a
 document takes a newer API description. ob reads nothing behind an embedded
 document on its own, so bringing a new version in is your act, and ob source
 pull then pulls what it offers. A changed entry removes its context in the
@@ -83,15 +85,15 @@ what is stored. --keep-context says yes in a script. Each is kept alone, only
 for the use it had: not where it would newly be sent in an address, where its
 server or place to sign in is another, or where ob cannot tell. ob says why.
 
-On refresh, even in a dry run, ob compares preflights using stored choices.
-It asks no questions and only checks kinds whose preflight sends nothing,
-such as built-in OpenAPI. Delegates acquire their own context and are skipped.
-In JSON, contextChanges lists the source, operation, binding and status.
-New context needs include an ob context set command. With OB_PROFILE
-set, this previews the change. Check the profile before omitting --dry-run.
-If the comparison fails, the status is unknown. currentContextRequired: true
-means preflight needs context, possibly a choice. It may have needed it
-before. A missing flag does not mean the binding is ready.
+On refresh, even in a dry run, ob compares preflights using stored choices. It
+asks no questions and only checks kinds whose preflight sends nothing, such as
+built-in OpenAPI. Graphs are skipped, and delegates, which acquire their own
+context. In JSON, contextChanges lists the source, operation, binding and
+status. New context needs include an ob context set command. With OB_PROFILE
+set, this previews the change. Check the profile before omitting --dry-run. If
+the comparison fails, the status is unknown. currentContextRequired: true means
+preflight needs context, possibly a choice. It may have needed it before. A
+missing flag does not mean the binding is ready.
 
 The form of the data decides what ob source pull --check compares the bindings
 with. The built-in OpenAPI kinds hold the description in the source, with a
@@ -103,17 +105,15 @@ afresh and check it with --from <bundle> --replace --check, using the same
 --location. Use that bundle to refresh the source. With --resource, check with
 current reviewed copies of the files. ob kind <kind> lists the kind's forms.
 
-The document gains one source and no operations or bindings; ob source
-pull adds those, and a hint gives that command. Add needs this ob to
-support the kind for check, built in or through a delegate: the descriptor
-ob consults for the kind (ob kind <kind>) must support it; ob kind lists
-what each kind supports. A kind this ob supports only otherwise, such as
-for invoke, or for nothing, is refused, and the hint says to write the
-entry in your editor, unchecked (ob validate --kinds checks the data of a
-kind ob can ask about, and gives another no verdict); a kind's name close
-to one this ob supports keeps its did-you-mean. The built-in OpenAPI kinds
-are previews under private names. How their operations take input, report
-errors and use credentials may change. A changed kind takes a new name.
+The document gains one source and no operations or bindings; ob source pull
+adds those, and a hint gives that command. Add needs this ob to support the
+kind for check, built in or through a delegate, and ob kind lists what each
+kind supports. Any other kind is refused, and the hint says to write the entry
+in your editor, unchecked (ob validate --kinds checks the data of a kind ob can
+ask about, and gives another no verdict); a kind's name close to one this ob
+supports keeps its did-you-mean. The built-in OpenAPI kinds are previews under
+private names. How their operations take input, report errors and use
+credentials may change. A changed kind takes a new name.
 
 --pull runs ob source pull's plain pull of the source in the same write, once
 its check passes, and the add ends with the pull's exit status. It writes the

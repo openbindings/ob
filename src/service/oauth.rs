@@ -45,19 +45,25 @@ fn endpoint(value: Option<&str>) -> Result<Url> {
     let url = url.ok_or_else(|| {
         refused("the challenge needs an HTTPS or loopback HTTP OAuth endpoint without credentials or a fragment")
     })?;
-    match bars(&url) {
+    match bars(&url)? {
         Some(why) => Err(barred(&url, why)),
         None => Ok(url),
     }
 }
+/// What handed out the interface that this signs in for, if ob read it from an address.
+fn calls_from() -> Result<Option<crate::network::address::HandedOut>> {
+    handed_out().map_err(|lost| refused(&lost.to_string()))
+}
 /// Judged on the route that the exchange would take, so that ob does not find out only
 /// after a person signed in.
-fn bars(url: &Url) -> Option<crate::network::address::Barred> {
-    let from = handed_out()?;
-    match crate::network::proxy::route(url.as_str()) {
+fn bars(url: &Url) -> Result<Option<crate::network::address::Barred>> {
+    let Some(from) = calls_from()? else {
+        return Ok(None);
+    };
+    Ok(match crate::network::proxy::route(url.as_str()) {
         Ok(route) => from.bars_on(url, &route),
         Err(_) => from.bars(url),
-    }
+    })
 }
 /// Whether `annotation` gives what ob's browser sign-in needs: an
 /// authorization and a token endpoint ob would use, or, in place of either,
@@ -83,7 +89,7 @@ pub(super) fn sign_in(annotation: &Value) -> std::result::Result<(), String> {
         };
         if let Err(error) = endpoint(value) {
             let url = value.and_then(|it| Url::parse(it).ok());
-            if url.is_some_and(|url| bars(&url).is_some()) {
+            if url.is_some_and(|url| !matches!(bars(&url), Ok(None))) {
                 return Err(format!("{member}: {}", error.message));
             }
             if value.and_then(|v| Url::parse(v).ok()).is_some_and(|u| {
@@ -265,7 +271,7 @@ async fn within(
     clients: &Client,
     exchange: impl AsyncFnOnce(reqwest::Client) -> Result<JsonValue>,
 ) -> Result<JsonValue> {
-    let from = handed_out();
+    let from = calls_from()?;
     let (client, route) = clients
         .for_url(url.as_str(), from.as_ref())
         .map_err(|cause| {
@@ -1009,7 +1015,7 @@ mod tests {
 
     #[test]
     fn the_sign_in_question_names_the_hosts_the_annotation_gives() {
-        let hosts = |v: Value| super::hosts(&v);
+        let hosts = |v: Value| signs_in(|| super::hosts(&v));
         assert_eq!(
             hosts(serde_json::json!({
                 "authorizationUrl": "https://auth.example.com/authorize",
@@ -1050,7 +1056,8 @@ mod tests {
     }
     #[test]
     fn a_browser_sign_in_is_offered_only_with_an_authorization_endpoint_to_reach() {
-        let offers = |v: Value| super::sign_in(&v).is_ok();
+        let sign_in = |v: &Value| signs_in(|| super::sign_in(v));
+        let offers = |v: Value| sign_in(&v).is_ok();
         assert!(offers(serde_json::json!({
             "authorizationUrl": "https://auth.example.com/authorize",
             "tokenUrl": "https://auth.example.com/token"
@@ -1085,7 +1092,7 @@ mod tests {
             }),
         ] {
             assert_eq!(
-                super::sign_in(&annotation),
+                sign_in(&annotation),
                 Err("the scheme gives no token or metadata endpoint".into())
             );
         }
@@ -1093,7 +1100,7 @@ mod tests {
         // it, so metadata does not stand in for it.
         for token in [Value::Null, serde_json::json!(5)] {
             assert_eq!(
-                super::sign_in(&serde_json::json!({
+                sign_in(&serde_json::json!({
                     "authorizationUrl": "https://auth.example.com/authorize",
                     "tokenUrl": token,
                     "metadataUrl": "https://login.example.com/meta"
@@ -1115,6 +1122,12 @@ mod tests {
         })));
     }
     use super::*;
+    use crate::service::invoke::now_without_a_call;
+
+    /// These tests sign in for no interface from an address.
+    fn signs_in<T>(work: impl FnOnce() -> T) -> T {
+        now_without_a_call(OwnRequest::SourceCommand, work)
+    }
 
     #[tokio::test]
     #[ignore = "requires a loopback listener"]
@@ -1122,8 +1135,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let annotation = serde_json::json!({"authorizationUrl": format!("{origin}/authorize"), "tokenUrl":format!("{origin}/token")});
-        assert!(sign_in(&annotation).is_ok());
-        let server = Server::resolve(&annotation, &Client::default())
+        assert!(signs_in(|| sign_in(&annotation)).is_ok());
+        let client = Client::default();
+        let resolved = Server::resolve(&annotation, &client);
+        let server = without_a_call(OwnRequest::SourceCommand, resolved)
             .await
             .unwrap_or_else(|error| panic!("{}", error.message));
         let url = example().authorization_url(&server);
@@ -1147,7 +1162,9 @@ mod tests {
         let (_, response) = tokio::join!(serve, request);
         assert_eq!(response.unwrap().status(), 200);
         assert_eq!(
-            sign_in(&serde_json::json!({"authorizationUrl":"http://remote.test/auth"})),
+            signs_in(|| {
+                sign_in(&serde_json::json!({"authorizationUrl":"http://remote.test/auth"}))
+            }),
             Err("authorizationUrl is neither HTTPS nor loopback HTTP".into())
         );
     }
@@ -1212,7 +1229,12 @@ mod tests {
             "https://user:pass@example.com/token",
             "https://example.com/token#fragment",
         ] {
-            assert!(endpoint(Some(url)).is_err());
+            let error = signs_in(|| endpoint(Some(url))).unwrap_err();
+            assert!(
+                error.message.contains("needs an HTTPS"),
+                "{}",
+                error.message
+            );
         }
     }
     // e2e7 ci F12: an OAuth server that does not answer in time is said
@@ -1220,12 +1242,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_oauth_server_that_does_not_answer_says_how_long_ob_waited() {
         let url = Url::parse("https://example.com/token?ticket=1").unwrap();
-        let error = within(&url, &Client::default(), async |_| {
-            std::future::pending().await
-        })
-        .await
-        .err()
-        .unwrap();
+        let clients = Client::default();
+        let exchange = within(&url, &clients, async |_| std::future::pending().await);
+        let error = without_a_call(OwnRequest::SourceCommand, exchange)
+            .await
+            .err()
+            .unwrap();
         assert_eq!(
             error.message,
             "cannot read https://example.com/token: it did not answer within 30 seconds"
@@ -1264,7 +1286,12 @@ mod tests {
         }
         let url = Url::parse("https://example.com/token").unwrap();
         let sent = async |_| unreachable!("the exchange was sent");
-        let error = within(&url, &Client::default(), sent).await.err().unwrap();
+        let clients = Client::default();
+        let exchange = within(&url, &clients, sent);
+        let error = without_a_call(OwnRequest::SourceCommand, exchange)
+            .await
+            .err()
+            .unwrap();
         // Windows has one variable whatever the case of its name, which ob
         // names as it looks it up.
         assert!(error.hints.iter().any(|s| s.contains("--context @FILE")));
@@ -1412,6 +1439,24 @@ fn only_bearer_or_an_omitted_type_can_supply_a_token() {
         assert!(!err.message.contains("private-"));
     }
 }
+/// Without a call and without a reason there is no sign-in, and nothing is asked.
+#[cfg(test)]
+#[tokio::test]
+async fn a_sign_in_that_belongs_to_nothing_is_refused() {
+    let place = "https://login.example.com/authorize";
+    let annotation = serde_json::json!({"authorizationUrl": place, "tokenUrl": place});
+    let lost = "ob lost track of the interface that this is for, so it sent nothing";
+    let why = sign_in(&annotation).unwrap_err();
+    assert_eq!(why, format!("authorizationUrl: {lost}"));
+    let url = Url::parse(place).unwrap();
+    let clients = Client::default();
+    let exchange = within(&url, &clients, async |_| unreachable!("it was sent"));
+    let error = exchange.await.err().unwrap();
+    assert_eq!((error.status, &*error.message), (3, lost));
+    let own = || sign_in(&annotation);
+    let own = invoke::now_without_a_call(invoke::OwnRequest::SourceCommand, own);
+    assert_eq!(own, Ok(()));
+}
 /// The places of a sign-in that an interface at an address names follow the rule
 /// of its calls, and nothing is asked of them.
 #[cfg(test)]
@@ -1428,7 +1473,9 @@ async fn an_address_leads_to_no_sign_in_inside() {
         serde_json::json!({"metadataUrl": inside}),
         serde_json::json!({"authorizationUrl": outside, "tokenUrl": "https://10.0.0.1/token"}),
     ] {
-        assert_eq!(sign_in(&annotation), Ok(()), "{annotation}");
+        let own = || sign_in(&annotation);
+        let own = invoke::now_without_a_call(invoke::OwnRequest::SourceCommand, own);
+        assert_eq!(own, Ok(()), "{annotation}");
         invoke::in_a_call_from(from(), async {
             let why = sign_in(&annotation).unwrap_err();
             assert!(

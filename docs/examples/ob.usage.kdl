@@ -352,7 +352,7 @@ cmd source display_order=8 args_override_self=#false help="Add sources and pull 
         }
         flag --prune help="Remove unmatched bindings after a full read with no unsupported omissions" conflicts=--check default="false"
         flag --check help="Write nothing; exit 1 when the check fails" conflicts=--dry-run default="false"
-        flag "-q --quiet" help="With --check, print nothing; answer through the exit status" requires=--check default="false"
+        flag "-q --quiet" help="With --check, print no report; answer through the exit status" requires=--check default="false"
         flag --context help="Context for this run, a JSON object, in place of the stored context" {
             arg <@FILE|->
         }
@@ -399,7 +399,7 @@ cmd invoke display_order=9 args_override_self=#false help="Call an operation" un
     flag --context help="Context for this call, a JSON object, in place of the stored context" {
         arg <@FILE|->
     }
-    flag --yes help="Approve running what the source or binding names, without asking. From an address nothing runs, also with this" default="false"
+    flag --yes help="Approve running what the source or binding names, without asking. It answers no other question. From an address nothing runs, also with this" default="false"
     flag --no-input help="Ask nothing, even at a terminal" default="false"
     flag "-F --format" help="Failure or note report: text (default) or json" default=text {
         arg <format> {
@@ -415,7 +415,7 @@ cmd invoke display_order=9 args_override_self=#false help="Call an operation" un
     arg "[operation]" help="The operation's key or one of its aliases; without it, ob lists the document's operations" required=#false
     output values framing=jsonl default=#true
     exit_code 0 "completed, or preflight found no known unmet requirement"
-    exit_code 1 "call failed and may have taken effect, or no document is published at the origin given"
+    exit_code 1 "call failed, and the error says if it may have taken effect, or no document is published at the origin given"
     exit_code 2 "the call was not sent, or the program not run: bad arguments, an unreadable document or input, no usable binding, a service the binding could not reach, or a call that ended before that"
     exit_code 3 "refused: the document failed a check, a binding choice or approval is needed, or the binding refused the call or needs context"
     exit_code 4 "with --preflight, the binding could not answer"

@@ -4455,7 +4455,7 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
     // What would remove the record says how to keep it.
     let (_, said) = replace_said("3.1.1", &["--dry-run"], 0);
     assert!(
-        said.contains("would be removed; ob context list doc.obi.json api shows it\nhint: --keep-context keeps a replaced source's stored context for its new entry\n"),
+        said.contains("would be removed; ob context list doc.obi.json api shows it\nhint: --keep-context keeps the stored context that the new entry uses as before, without renewal tokens\n"),
         "{said}"
     );
     // A dry run says the record would be kept, and moves nothing.
@@ -4484,7 +4484,7 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
     assert!(report.get("contextKept").is_none(), "{report}");
     assert!(
         said.contains(
-            "hint: --keep-context keeps a replaced source's stored context for its new entry\n"
+            "hint: --keep-context keeps the stored context that the new entry uses as before, without renewal tokens\n"
         ),
         "{said}"
     );

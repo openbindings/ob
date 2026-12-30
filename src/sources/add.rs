@@ -883,7 +883,7 @@ fn write_checked(
             );
         } else if same_kind && !flag(m, "keep-context") {
             result.keeps = Some(
-                "--keep-context keeps a replaced source's stored context for its new entry".into(),
+                "--keep-context keeps the stored context that the new entry uses as before, without renewal tokens".into(),
             );
         }
         match kept(

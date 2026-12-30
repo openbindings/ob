@@ -4,8 +4,8 @@ Checking documents, the default. The result for each document is one of:
 
   conformant                  every rule is met
   non-conformant              some rule is violated
-  conformance undetermined    no rule is violated, but some rule could
-                              not be decided
+  conformance undetermined    ob found no violation, but could not
+                              decide some rule
 
 Ordinary JSON reports keep format 1 and include all 16 rules. For a local
 file or standard input, --native -F json also reports incomplete
@@ -53,10 +53,9 @@ that a binding does not use, which can be intended. A target they could
 not check gets a warning. A local source that holds only a URL can get an
 ob source add --from hint to embed the description. Warnings appear in the
 binding's JSON warnings and leave its result alone. Data that fails is a
-finding in the format above, the kind in place of the rule; one a
-delegate's schema judged says checked by delegate d_0001, and the result
-line names it. An
-entry of a kind nothing this ob can ask describes gets a no verdict line.
+finding in the format above, the kind in place of the rule; one a delegate's
+schema judged says checked by delegate d_0001, and the result line names it.
+If ob has nothing that can check a kind, its entries get a no verdict line.
 
 Checking examples. --examples adds a check of the examples of every
 operation, or with --operation, of that one. An example claims that each

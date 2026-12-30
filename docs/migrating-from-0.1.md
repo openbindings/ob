@@ -18,7 +18,8 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 | HTTP APIs described with OpenAPI 3.x | Works, as a preview. Swagger 2.0 works too. |
 | Command-line programs described with Usage | Works, as a preview. 0.2 reads Usage 7.7 files, and you write the operations and bindings yourself. See [Calling a command-line program with ob](command-line-programs.md). |
 | Operation graph sources | 0.2 cannot run a 0.1 graph source directly. Rewrite the graph as a binding in a new 0.2 document. See the [operation graph preview](operation-graphs.md) for examples of `local.operation-graph.r1`. |
-| AsyncAPI, gRPC, Connect, GraphQL, MCP or Workers RPC | Cannot be called. No built-in support. |
+| MCP servers | Works as a preview, for a server at an address and for one that is a program. 0.2 does not sign in to one yet. On Windows it does not start `npx` and other scripts of the shell. |
+| AsyncAPI, gRPC, Connect, GraphQL or Workers RPC | Cannot be called. No built-in support. |
 | `ob serve`, `ob mcp`, `ob codegen`, `ob conform`, `ob demo` | No such command. |
 | Delegates in `.openbindings/config.json`, `exec:` ones included | Not read. 0.2 has a different kind of delegate, described in `ob help delegation`. |
 | Headers, cookies, environment values or metadata stored with `ob context set` | No equivalent for arbitrary ones. 0.2 stores what the source's kind asks for, such as credentials and a server choice. |
@@ -102,10 +103,9 @@ export PATH="$HOME/ob-0.2:$PATH"
 ```
 
 For this trial, choose a new configuration folder. If the path below already
-exists, choose an unused one. These examples use the default profile.
-Leave `OB_PROFILE` unset or set it to `default` in this terminal. With
-`OB_CONFIG_DIR` set, programs running as you can read the context files in
-that folder. Use only practice data.
+exists, choose an unused one. These examples use the default profile. Leave
+`OB_PROFILE` unset in this terminal. With `OB_CONFIG_DIR` set, programs running
+as you can read the context files in that folder. Use only practice data.
 
 ```sh
 export OB_CONFIG_DIR="$HOME/ob-0.2-trial"
@@ -172,13 +172,14 @@ $ shasum -a 256 interface.json .openbindings/config.json > before.sha256
 $ ob validate interface.json
 error: interface.json declares OpenBindings 0.1.0, outside the 0.2 line this ob reads, so it is not checked (ERR_UNSUPPORTED_VERSION)
 hint: ob does not convert 0.1 documents; make a new one from an OpenAPI description with ob init <new-obi>, then ob source add <new-obi> <key> --from <description> --pull
-hint: ob kind lists the source kinds this ob supports; a 0.1 source of another kind has no built-in replacement
+hint: ob kind lists the source kinds this ob supports; a 0.1 source that fits none of them has no built-in replacement
 $ echo $?
 3
 ```
 
 Changing the version number by hand does not help. The fields inside differ
-too.
+too. For a source that is not OpenAPI, such as a Usage file or an MCP server,
+see [what 0.2 covers](#check-whether-02-covers-your-work).
 
 ## 4. Make a new document
 
@@ -197,7 +198,7 @@ api   local.openapi-3.1.r3   read in full
   added       operations/getTask, bindings/getTask.api
   added       operations/whoAmI, bindings/whoAmI.api
   added       schemas/Task
-1 new binding of source api needs context according to preflight. Supply it with ob context set tasks.obi.json api -
+1 new binding of source api needs context according to preflight: whoAmI.api. Supply it with ob context set tasks.obi.json api -
 added 4 operations, 1 schema and 4 bindings
 $ ob validate tasks.obi.json --kinds
 tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 424df1a)
@@ -334,8 +335,9 @@ using binding whoAmI.api
 
 If you move or copy the document, store the credential again for the new path.
 Replacing a changed description removes the stored credential, unless you add
-`--keep-context`. Even then `ob` does not keep one that the new description
-would send in an address, or to another server. It says so.
+`--keep-context` or say yes when `ob` asks at a terminal. Even then `ob` does not
+keep a renewal token, or a credential that the new description would send in an
+address or to another server. It says so.
 
 ## 7. Change your scripts
 
@@ -345,7 +347,7 @@ would send in an address, or to another server. It says so.
 | `ob info` | `ob --version` |
 | `ob create api.json -o x.json` | `ob init x.json`, then `ob source add x.json api --from api.json --pull` |
 | `ob sync x.json` | Three commands. See [Replace `ob sync`](#replace-ob-sync). |
-| `ob sync x.json -o y.json --pure` | Not needed. 0.2 adds no `x-ob` fields. |
+| `ob sync x.json -o y.json --pure` | Not needed. 0.2 adds no `x-ob` fields, except one that holds the prefix if you pull with `--prefix`. |
 | `ob status x.json` | `ob source add x.json api --from api.json --replace --check` for a changed description, and `ob source pull x.json --check` for the document's entries |
 | `ob conflicts x.json` | `ob source pull x.json --check` lists each entry that differs from the source |
 | `ob operation exec x.json op` | `ob invoke x.json op` |
@@ -361,7 +363,7 @@ would send in an address, or to another server. It says so.
 | `ob context get <url>` | `ob context list x.json api` |
 | A script or shell alias around `ob operation exec x.json op` | Use `ob invoke ./x.json op` or `ob ./x.json --exact op`. Use an absolute path if the working directory can change. See [Save the commands for another caller](getting-started.md#save-the-commands-for-another-caller). |
 | `ob format` | `ob kind` |
-| `-o file` on any command | `> file` |
+| `-o file` on any command | `> file`, on commands that print their result. A command that changes a document does so in place. Give it `-` to keep the original, as in `ob fmt - < x.json > y.json`. |
 | `-F yaml` | `-F json`, on commands that have a report |
 
 A script that runs `ob compat` with the arguments in the 0.1 order gets no
@@ -388,8 +390,8 @@ Keep the `&&`. Without it, a script can exit 0 when `api.json` is missing.
    existing operation and still exits 0.
 2. The second adds new operations and updates existing ones, even where that can
    break a caller. Run it with `--dry-run` first to see the change.
-3. The third exits 1 if anything is left, and names it. Stop there and have
-   someone look.
+3. The third names what is left for you to settle. It then exits 1, or 4 if
+   `ob` could not judge an entry. Stop there and have someone look.
 
 What to do with an entry that is left:
 
