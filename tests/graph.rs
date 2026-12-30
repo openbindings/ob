@@ -652,9 +652,15 @@ fn values_that_wait_have_a_limit_of_size() {
             nodes[format!("r{step}")] = json!("restart");
             edges.push(json!(["check", format!("r{step}")]));
         }
-        let desk = Shop::new(&json!({"nodes": nodes, "edges": edges}));
-        // As JSON it has two quotes more.
-        desk.write("check.out", &"a".repeat(bytes - 2));
+        let mut obi = obi(&[("order", json!({"nodes": nodes, "edges": edges}))]);
+        // An object, for a step that takes any and evaluates nothing.
+        obi["bindings"]["check.cli"]["data"]["stdoutFraming"] = json!("json");
+        obi["bindings"]["restart.cli"]["data"]["input"] = json!({});
+        let desk = Shop::of(&obi);
+        desk.write(
+            "check.out",
+            &format!("{{\"a\":\"{}\"}}", "a".repeat(bytes - 8)),
+        );
         let end = desk.order(&["-F", "json"]);
         if fits {
             assert_eq!((end.code, desk.log().len()), (Some(0), 1 + steps));
@@ -669,21 +675,31 @@ fn values_that_wait_have_a_limit_of_size() {
     }
 }
 
-/// As JSON, a text can be longer than what ob reads as JSON from others.
+/// As JSON, a text can be longer than what ob reads as JSON from others. The next step
+/// takes it all the same, alone or as one of several. The caller's own is still read
+/// within the limit.
 #[test]
 fn a_step_can_give_a_very_long_text() {
-    let edges = [
-        ("$input", "check"),
-        ("check", "restart"),
-        ("check", "$output"),
-    ];
-    let desk = Shop::new(&graph(&edges));
+    let one = [("$input", "check"), ("check", "pass"), ("pass", "$output")];
+    let two = [&one[..], &[("$input", "tell"), ("tell", "pass")]].concat();
     let long = 6_000_000;
-    desk.write("check.out", &"\u{1}".repeat(long));
-    let end = desk.order(&[]);
-    assert_eq!(end.code, Some(0), "{}", first(&end.err));
-    assert_eq!(end.out.len(), 6 * long + 3);
-    assert_eq!(desk.log(), ["check o1", "restart "]);
+    for (edges, texts) in [(&one[..], 1), (&two[..], 2)] {
+        let pass = graph(&[("$input", "$output")]);
+        let desk = Shop::of(&obi(&[("order", graph(edges)), ("pass", pass)]));
+        for step in ["check", "tell"] {
+            desk.write(&format!("{step}.out"), &"\u{1}".repeat(long));
+        }
+        let end = desk.order(&[]);
+        assert_eq!(end.code, Some(0), "{}", first(&end.err));
+        assert_eq!(end.out.len(), texts * (6 * long + 3));
+        assert_eq!(desk.log().len(), texts);
+
+        desk.write("long.json", &format!("\"{}\"", "a".repeat(32 << 20)));
+        let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "@long.json"]);
+        assert_eq!(end.code, Some(2), "{}", first(&end.err));
+        assert!(end.err.contains("32 MiB"), "{}", first(&end.err));
+        assert_eq!(desk.log().len(), texts);
+    }
 }
 fn first(text: &str) -> String {
     text.chars().take(2000).collect()

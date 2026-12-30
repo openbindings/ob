@@ -1003,6 +1003,8 @@ and is not kept.
   `null` and made the call. Set `input` to the text `"{}"` to take any one value.
 - With `ob invoke --timeout`, a step of a graph waits for an answer as long as a direct call
   does. Before, `ob` gave up on it after 30 seconds.
+- A step of a graph takes a value of more than 32 MiB from an earlier step. Before, the
+  graph ended with an error about an `--input` that nobody had given.
 - What `ob` says before a call about the steps of a graph, and what `ob context set`
   offers, follows the provider that makes the call, not one that comes first for a pull.
 - An error about a security scheme that is not well formed names the place where the

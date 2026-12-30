@@ -62,7 +62,7 @@ pub(super) async fn prepare(args: &[String], previous: Vec<Input>) -> Result<Opt
                 "--input",
                 position,
                 Takes::Value,
-                JsonLimits::default(),
+                limits(),
                 &Run::here(),
             )?;
             holds = true;
@@ -113,7 +113,7 @@ pub(super) async fn ahead(args: &[String]) -> Option<Vec<Input>> {
 async fn scan(path: &str, name: &str) -> Result<bool> {
     let mut chunks = start_reader(Some(path.into()))?;
     let label = text::visible(path).into_owned();
-    let mut values = Splitter::default();
+    let mut values = Splitter::after(0);
     let mut has_value = false;
     loop {
         let bytes = chunks
@@ -190,10 +190,7 @@ pub(super) async fn first(inputs: &mut [Input], most: usize) -> Result<Vec<JsonV
         match input {
             Input::Inline(value) => first.push(value.clone()),
             Input::Stream(stream) => {
-                let mut values = Splitter {
-                    offset: stream.skipped,
-                    ..Splitter::default()
-                };
+                let mut values = Splitter::after(stream.skipped);
                 while first.len() < most {
                     let bytes = stream.next().await?;
                     let (complete, problem) = values.read(&bytes, &stream.name);
@@ -304,10 +301,7 @@ impl Stream {
     }
     /// Read ahead through the first JSON value, preserving its bytes for dispatch.
     async fn peek(&mut self) -> Result<Option<JsonValue>> {
-        let mut values = Splitter {
-            offset: self.skipped,
-            ..Splitter::default()
-        };
+        let mut values = Splitter::after(self.skipped);
         let mut ahead = std::mem::take(&mut self.ahead);
         loop {
             let bytes = match ahead.pop_front() {
@@ -384,10 +378,7 @@ impl Stream {
         } else {
             0
         };
-        let mut values = Splitter {
-            offset: self.skipped,
-            ..Splitter::default()
-        };
+        let mut values = Splitter::after(self.skipped);
         loop {
             let bytes = if cached > 0 {
                 let mut chunk = vec![0; cached.min(8192) as usize];
@@ -429,7 +420,6 @@ impl Stream {
 }
 /// Splits a stream of bytes into its whitespace-separated JSON values,
 /// tracking the byte offset of each value for syntax diagnostics.
-#[derive(Default)]
 struct Splitter {
     frame: Frame,
     /// The bytes read, and where the value being read began.
@@ -437,6 +427,18 @@ struct Splitter {
     start: usize,
 }
 impl Splitter {
+    /// For a stream of which so many bytes are already behind.
+    fn after(offset: usize) -> Self {
+        let limits = limits();
+        Self {
+            frame: Frame {
+                limits,
+                ..Frame::default()
+            },
+            offset,
+            start: 0,
+        }
+    }
     /// The values the next bytes complete, or, with no bytes, the stream's
     /// end, and the problem that stops the stream after them, if one does.
     fn read(&mut self, bytes: &[u8], label: &str) -> (Vec<JsonValue>, Option<values::Unread>) {
@@ -513,6 +515,15 @@ fn copy_chunks(mut reader: impl Read, tx: &mpsc::Sender<Result<Vec<u8>>>) -> io:
     Ok(())
 }
 
+/// What one input value may be. ob had the value of a step already, and nobody gave an
+/// `--input` for it: only what the graph may hold bounds its length.
+fn limits() -> JsonLimits {
+    let mut limits = JsonLimits::default();
+    if Run::here().step().is_some() {
+        limits.max_bytes = usize::MAX;
+    }
+    limits
+}
 fn space(b: u8) -> bool {
     matches!(b, b' ' | b'\n' | b'\r' | b'\t')
 }
@@ -527,6 +538,7 @@ enum Stop {
 // A complete container can be submitted while the peer keeps its pipe open.
 #[derive(Default)]
 struct Frame {
+    limits: JsonLimits,
     bytes: Vec<u8>,
     depth: usize,
     string: bool,
@@ -547,7 +559,7 @@ impl Frame {
         } else if !self.string && self.depth == 0 && space(b) {
             return Ok(true);
         }
-        if self.bytes.len() >= JsonLimits::default().max_bytes {
+        if self.bytes.len() >= self.limits.max_bytes {
             return Err(Stop::Limit);
         }
         self.bytes.push(b);
@@ -574,7 +586,7 @@ impl Frame {
         Ok(self.depth == 0 && matches!(self.bytes.as_slice(), b"true" | b"false" | b"null"))
     }
     fn finish(&mut self) -> std::result::Result<JsonValue, InputError> {
-        JsonValue::parse_owned_with_limits(std::mem::take(&mut self.bytes), JsonLimits::default())
+        JsonValue::parse_owned_with_limits(std::mem::take(&mut self.bytes), self.limits)
     }
 }
 
