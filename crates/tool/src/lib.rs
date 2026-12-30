@@ -42,7 +42,7 @@ pub mod talk;
 pub use memory::{
     Code, Entered, Memory, Messages, Output, Stop, Together, enter, enter_whole, has_room,
 };
-pub use process::{DEPTH, Process, Start, inside};
+pub use process::{Added, DEPTH, Process, Start, inside};
 
 /// One run of a tool.
 #[derive(Clone, Debug, PartialEq, Eq)]

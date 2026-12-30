@@ -18,7 +18,8 @@ use std::{
 };
 
 /// How many questions may wait at once, and how many bytes they may have together. One that does
-/// not fit counts as refused.
+/// not fit counts as refused. For a `tasks/result` there is no such answer: when it does not fit,
+/// the session ends, and work that was handed out in it may end too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
     pub questions: usize,

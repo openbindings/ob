@@ -5,8 +5,8 @@
 use crate::{
     data::Server,
     link::{
-        Awaited, Connector, Declined, Failure, Link, Obstacle, Outgoing, Parting, Received, Work,
-        reply_to,
+        Awaited, Connector, Declined, Failure, Link, Obstacle, Outgoing, Parting, Received,
+        Supplied, Work, reply_to,
     },
     wire,
 };
@@ -22,14 +22,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What the host has decided already about a program with these arguments. `None`: a person has to
-/// be asked first. It is called any number of times, by preflight too, so **it only looks up**: it
-/// asks nobody, sends nothing and changes nothing.
-pub type Decided = Box<dyn Fn(&str, &[String]) -> Option<bool>>;
-/// Asks a person whether this program may start with these arguments. Called once for each
-/// connection, and so once for each call, and only when nothing is decided ([`Decided`]). A no ends
-/// the call. A host with nobody to ask says no. Dropping the work means that the caller left.
-pub type Consent = Box<dyn Fn(&str, &[String]) -> Work<'static, bool>>;
+/// The start of a program, as far as anybody may see it. **A host decides about all of it:**
+/// a variable such as `NODE_OPTIONS` or `PATH` can have the same command run other code.
+#[derive(Clone, Copy, Debug)]
+pub struct Start<'a> {
+    pub command: &'a str,
+    pub args: &'a [String],
+    /// Environment variables with the values that the document gives them.
+    pub fixed: &'a [(String, String)],
+    /// The names of those whose values come from the caller's context.
+    pub names: &'a [&'a str],
+}
+/// What the host has decided already about this start. `None`: a person has to be asked first. It
+/// is called any number of times, by preflight too, so **it only looks up**: it asks nobody, sends
+/// nothing and changes nothing.
+pub type Decided = Box<dyn Fn(&Start<'_>) -> Option<bool>>;
+/// Asks a person whether this program may start so. Called once for each connection, and so once
+/// for each call, and only when nothing is decided ([`Decided`]). A no ends the call. A host with
+/// nobody to ask says no. Dropping the work means that the caller left.
+pub type Consent = Box<dyn Fn(&Start<'_>) -> Work<'static, bool>>;
 /// Brings an error that belongs to no message to somebody ([`Connector::stray_error`]).
 pub type Stray = Box<dyn Fn(Option<&Server>, &JsonObject)>;
 
@@ -79,12 +90,17 @@ pub struct StdioConnector {
     pub stopping: Duration,
 }
 
-/// A limit for requests that no server needs long for. How long a tool or a prompt may take is for
+/// A limit for messages that no server needs long for. How long a tool or a prompt may take is for
 /// the host to say, and the result of a task takes as long as the task.
 fn usual_limit(method: &str) -> Option<Duration> {
     let is_quick = matches!(
         method,
-        "server/discover" | "initialize" | "tools/list" | "tasks/get" | "tasks/cancel"
+        "server/discover"
+            | "initialize"
+            | "notifications/initialized"
+            | "tools/list"
+            | "tasks/get"
+            | "tasks/cancel"
     );
     is_quick.then_some(Duration::from_secs(60))
 }
@@ -558,27 +574,39 @@ impl PipeLink {
 }
 
 impl Connector for StdioConnector {
-    fn can_ask(&self, server: &Server) -> Result<(), Obstacle> {
+    fn can_ask(
+        &self,
+        server: &Server,
+        names: &[&str],
+        fixed: &[(String, String)],
+    ) -> Result<(), Obstacle> {
         match server {
             Server::Url(_) => Err(Obstacle::Client),
-            Server::Command { command, args } => match (self.decided)(command, args) {
-                Some(false) => Err(Obstacle::Host),
-                Some(true) | None => Ok(()),
-            },
+            Server::Command { command, args } => {
+                match (self.decided)(&Start { command, args, fixed, names }) {
+                    Some(false) => Err(Obstacle::Host),
+                    Some(true) | None => Ok(()),
+                }
+            }
         }
     }
     fn connect<'a>(
         &'a self,
         server: &'a Server,
-        context: Vec<(String, String)>,
+        supplied: Supplied,
     ) -> Work<'a, Result<Box<dyn Link>, Declined>> {
         Box::pin(async move {
             let Server::Command { command, args } = server else {
                 return Err(Declined);
             };
-            let may_start = match (self.decided)(command, args) {
-                Some(decided) => decided,
-                None => (self.consent)(command, args).await,
+            let Supplied { context, fixed } = supplied;
+            let may_start = {
+                let names: Vec<&str> = context.iter().map(|(name, _)| &**name).collect();
+                let start = Start { command, args, fixed: &fixed, names: &names };
+                match (self.decided)(&start) {
+                    Some(decided) => decided,
+                    None => (self.consent)(&start).await,
+                }
             };
             if !may_start {
                 return Err(Declined);
@@ -586,6 +614,7 @@ impl Connector for StdioConnector {
             let mut child = Command::new(command)
                 .args(args)
                 .envs(context)
+                .envs(fixed)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr((self.errors)(server))

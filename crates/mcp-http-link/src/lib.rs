@@ -30,7 +30,10 @@ use openbindings_mcp::{
     ask::{Answerer, Offers},
     common::Common,
     data::Server,
-    link::{self, Connector, Declined, Demand, Joined, Link, Obstacle, Outgoing, Parting, Received, Work, reply_to},
+    link::{
+        self, Connector, Declined, Demand, Joined, Link, Obstacle, Outgoing, Parting, Received, Supplied, Work,
+        reply_to,
+    },
     wire::{ClientInfo, Extensions},
 };
 use room::{Line, Room, Turn, withdraws};
@@ -67,14 +70,14 @@ impl Default for Waits {
     }
 }
 
-/// The address, and the context with field names in lower case and sorted by them.
+/// The address, and the fields with their names in lower case and sorted by them.
 type Key = (String, Vec<(String, String)>);
 
 #[derive(Clone)]
 struct Shared {
     room: Arc<Room>,
     common: Arc<Common>,
-    /// The key is the context with which it began, and not that after new authorization.
+    /// The key has the fields with which it began, and not those after new authorization.
     first: bool,
 }
 
@@ -88,7 +91,7 @@ pub type Decision = Pin<Box<dyn Future<Output = Option<link::Fields>> + Send>>;
 pub type Authorize = Arc<dyn Fn(&Server, Demand) -> Decision + Send + Sync>;
 
 /// The longest time that a request with this method may be open. `None`: it may stay open for ever, and a question that the other side could not
-/// read then waits for ever.
+/// read then waits for ever. Also asked for `notifications/initialized`, for which [`Config::stale_ms`] holds as well.
 pub type Longest = Arc<dyn Fn(&str) -> Option<Millis> + Send + Sync>;
 
 /// The extensions of MCP by which this host obtains authorization from this server, such as `io.modelcontextprotocol/oauth-client-credentials`.
@@ -176,7 +179,7 @@ pub struct HttpConnector {
     /// `policy` is the one given to the constructor. It is asked for every address, that of the source included, and may refuse it. It is asked in
     /// preflight, before the caller is asked for context, and again when the connection is made or a shared session is joined, so more than once
     /// for one invocation. So it only looks up what is decided already, and asks nobody. It must not call this connector. `redirects` is the most
-    /// in a row. `fields` are sent as well. The context of a call is added to them. `listen` keeps the stream open on which a 2025-11-25 session
+    /// in a row. `fields` are sent as well. Those of a source are added to them. `listen` keeps the stream open on which a 2025-11-25 session
     /// sends what belongs to no request.
     pub config: Config,
     pub waits: Waits,
@@ -186,7 +189,7 @@ pub struct HttpConnector {
     /// `ping` meanwhile, and may close the session.
     pub backlog: usize,
     /// **A connector that shares serves one user only.** It cannot tell users apart: every invocation through it and its clones with
-    /// the same address and the same context has one session, for sources with `"session": "shared"`. Those with another address or
+    /// the same address and the same fields has one session, for sources with `"session": "shared"`. Those with another address or
     /// other credentials never meet in one. A session lasts until [`HttpConnector::end_sessions`], until `idle` has passed, or until
     /// the connector is dropped.
     pub share: bool,
@@ -308,13 +311,14 @@ impl HttpConnector {
         Settings { ahead: self.backlog, farewell: self.waits.farewell, reply: Some(Arc::new(reply)) }
     }
 
-    fn enter(&self, server: &Server, context: Vec<(String, String)>) -> Result<Joined, Declined> {
+    fn enter(&self, server: &Server, supplied: Supplied) -> Result<Joined, Declined> {
         let Server::Url(url) = server else { return Err(Declined) };
         // The session may have been opened under another policy, and this one may know more than it did at `can_ask`.
         if !Address::parse(url).is_some_and(|address| self.config.allows(&Visit::First(&address))) {
             return Err(Declined);
         }
-        let key = (url.clone(), sorted(context.clone()));
+        let fields = sent(supplied);
+        let key = (url.clone(), sorted(fields.clone()));
         let mut sessions = locked(&self.sessions);
         // `initialize` is sent once in a session, so one that was not opened, or that is over, is replaced. Its `Common` goes with it, because that
         // knows the cursors of that session.
@@ -325,7 +329,7 @@ impl HttpConnector {
         let shared = match sessions.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let room = Room::shared(self, url, context)?;
+                let room = Room::shared(self, url, fields)?;
                 entry.insert(Shared { room, common: Arc::default(), first: true })
             }
         };
@@ -337,6 +341,14 @@ impl HttpConnector {
         drop(old);
         Ok(joined)
     }
+}
+
+/// Every field that goes to the server. The document gives some and the context the others, and no name is in both lists. A server cannot tell
+/// them apart, so neither does a session.
+fn sent(supplied: Supplied) -> Vec<(String, String)> {
+    let Supplied { context, mut fixed } = supplied;
+    fixed.extend(context);
+    fixed
 }
 
 fn sorted(fields: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -354,12 +366,12 @@ fn rekey(sessions: &Weak<Sessions>, room: &Arc<Room>, fields: link::Fields) {
     let here = |shared: &Shared| Arc::ptr_eq(&shared.room, room);
     let mut all = locked(&sessions);
     let found = all.iter().filter(|(_, shared)| here(shared)).max_by_key(|(_, shared)| !shared.first);
-    let Some(((url, mut context), shared)) = found.map(|(key, shared)| (key.clone(), shared.clone())) else { return };
-    context.retain(|(old, _)| !fields.iter().any(|(name, _)| name == old));
-    context.extend(fields);
+    let Some(((url, mut known), shared)) = found.map(|(key, shared)| (key.clone(), shared.clone())) else { return };
+    known.retain(|(old, _)| !fields.iter().any(|(name, _)| name == old));
+    known.extend(fields);
     all.retain(|_, shared| !here(shared) || shared.first);
     // Another session can have these already. Then it stays the one for them.
-    all.entry((url, sorted(context))).or_insert(Shared { first: false, ..shared });
+    all.entry((url, sorted(known))).or_insert(Shared { first: false, ..shared });
 }
 
 /// End a shared session that no invocation has entered since the `last` one.
@@ -381,7 +393,8 @@ impl Connector for HttpConnector {
     /// `Host` if `config.policy` then says no. **This asks nobody and sends nothing.** While a person or a name server has still to be asked, the
     /// policy says yes, and that question belongs into `connect` and `join`. This connector cannot ask it there, because its policy cannot wait: a
     /// connector around this one does, or, for a name server, the host where it connects. A caller can then still be asked for a token in vain.
-    fn can_ask(&self, server: &Server) -> Result<(), Obstacle> {
+    /// The fields decide nothing here.
+    fn can_ask(&self, server: &Server, _: &[&str], _: &[(String, String)]) -> Result<(), Obstacle> {
         let Server::Url(url) = server else { return Err(Obstacle::Client) };
         let address = Address::parse(url).ok_or(Obstacle::Client)?;
         if self.can_ask.as_ref().is_some_and(|rule| !rule(&address)) {
@@ -392,14 +405,10 @@ impl Connector for HttpConnector {
 
     /// Declines a program, an address or a field that cannot be used. A failed connection shows only when the first
     /// message is sent, because this transport connects for each exchange.
-    fn connect<'a>(
-        &'a self,
-        server: &'a Server,
-        context: Vec<(String, String)>,
-    ) -> Work<'a, Result<Box<dyn Link>, Declined>> {
+    fn connect<'a>(&'a self, server: &'a Server, supplied: Supplied) -> Work<'a, Result<Box<dyn Link>, Declined>> {
         Box::pin(async move {
             let Server::Url(url) = server else { return Err(Declined) };
-            let (room, own) = Room::own(self, url, context)?;
+            let (room, own) = Room::own(self, url, sent(supplied))?;
             Ok(Box::new(HttpLink::new(Line::new(room, Some(own), self.waits, None, None))) as Box<dyn Link>)
         })
     }
@@ -492,12 +501,8 @@ impl Connector for HttpConnector {
         }
     }
 
-    fn join<'a>(
-        &'a self,
-        server: &'a Server,
-        context: Vec<(String, String)>,
-    ) -> Option<Work<'a, Result<Joined, Declined>>> {
-        self.share.then(|| Box::pin(async move { self.enter(server, context) }) as Work<'a, _>)
+    fn join<'a>(&'a self, server: &'a Server, supplied: Supplied) -> Option<Work<'a, Result<Joined, Declined>>> {
+        self.share.then(|| Box::pin(async move { self.enter(server, supplied) }) as Work<'a, _>)
     }
 }
 

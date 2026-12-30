@@ -12,7 +12,8 @@ use crate::{
     decode::{Reading, read_answer},
     json,
     link::{
-        Answer, Asked, Connector, Exchange, Joined, Opened, Session, Stage, Step, or_never, within,
+        Answer, Asked, Connector, Exchange, Joined, Opened, Session, Stage, Step, Supplied,
+        or_never, within,
     },
     request::{Bound, PROGRESS, Party, Request, TASK_STATE, Told},
     wire,
@@ -39,21 +40,20 @@ fn is_permitted(told: &Told, sender: Option<JsonRef<'_>>, receiver: Option<JsonR
 impl<C: Connector> McpTools<C> {
     /// Everything about a notification to a server that can be decided without it. The server, its
     /// credentials and what this client can declare there.
-    #[allow(clippy::type_complexity)]
     pub(super) fn may_tell(
         &self,
         source: &mut SourceData,
         told: &Told,
         context: Option<&Context>,
-    ) -> Result<(Server, Vec<(String, String)>, Offers), InvocationError> {
+    ) -> Result<(Server, Supplied, Offers), InvocationError> {
         // A report is about a request of the server that is still open. This client answers those
         // itself, and keeps its tasks itself. No binding could know the token or the id.
         if [PROGRESS, TASK_STATE].contains(&told.notice.name) {
             return Err(refused("implementation"));
         }
         let server = source.server.take().or_else(|| self.connector.server());
-        reachable(&self.connector, server.as_ref())?;
-        let (server, credentials) = opening(source, server, context, self.max_error_bytes)?;
+        reachable(&self.connector, source, server.as_ref())?;
+        let (server, supplied) = opening(source, server, context, self.max_error_bytes)?;
         let answerer = self.connector.answerer(&server);
         let offers = answerer.map(|answerer| answerer.offers()).unwrap_or_default();
         // What a shared session declared is known only once this invocation takes part in it.
@@ -64,7 +64,7 @@ impl<C: Connector> McpTools<C> {
         if !source.shared && matches!(server, Server::Command { .. }) {
             return Err(refused("exchange"));
         }
-        Ok((server, credentials, offers))
+        Ok((server, supplied, offers))
     }
 
     /// Send one notification to a server. Only 2025-11-25 has any that a binding could name.
@@ -75,12 +75,12 @@ impl<C: Connector> McpTools<C> {
         context: Option<&Context>,
         mut io: ProviderIo,
     ) -> Result<(), InvocationError> {
-        let (server, credentials, offers) = self.may_tell(&mut source, &told, context)?;
+        let (server, supplied, offers) = self.may_tell(&mut source, &told, context)?;
         let value = if told.takes_input() { io.next().await } else { None };
         io.close_input();
         let params = told.place(value.as_ref()).map_err(unplaced)?;
         let Joined { mut link, common, offers: keeper } =
-            self.open(&server, source.shared, credentials).await?;
+            self.open(&server, source.shared, supplied).await?;
         let mut session = Session::new(&mut *link, common);
         session.declared_by_keeper(keeper);
         if source.shared && !may_say(&told, keeper) {
@@ -260,7 +260,7 @@ impl<C: Connector> McpTools<C> {
                 Some(Step::Notification(message)) => {
                     self.deliver(io, session, &asked, &own, &message).await?;
                 }
-                Some(Step::Finished(_) | Step::Authorized(_) | Step::Idle) => {}
+                Some(Step::Finished(_) | Step::Authorized(_) | Step::Idle | Step::NoRoom) => {}
                 // Dropping the link cancels the request.
                 None => return Err(InvocationError::execution_failed()),
             }

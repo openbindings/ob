@@ -9,7 +9,7 @@
 //! answers what a server is asked beside its calls.
 use crate::{
     KIND, Revision,
-    data::{Input, Output, Server, closed, is_absolute_uri, pointer_tokens},
+    data::{Input, Output, Server, has_only, is_absolute_uri, pointer_tokens},
     json,
     mount::turned_back,
     request::{Request, set},
@@ -116,8 +116,8 @@ pub struct Entry {
 pub struct Location {
     pub server: Server,
     /// The name of an HTTP field, or of an environment variable for a program, and the context
-    /// member it takes. Names only. The author states them, and nothing comes from the source of
-    /// the operation.
+    /// member it takes. Names only, so no generated document holds a value here. The author states
+    /// them, and nothing comes from the source of the operation.
     pub credentials: Vec<(String, String)>,
 }
 impl From<Server> for Location {
@@ -923,7 +923,7 @@ pub fn refusal(revision: Revision, text: &str) -> JsonValue {
 /// An operation value that is an MCP result already, as projection produces it. `None` when it is
 /// something else, or is not a result under this revision.
 fn relayed(value: &JsonValue, revision: Revision) -> Option<JsonValue> {
-    if !closed(value.view(), &["content", "structuredContent"]) {
+    if !has_only(value.view(), &["content", "structuredContent"]) {
         return None;
     }
     let object = value.as_object().ok()?;

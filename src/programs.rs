@@ -8,7 +8,7 @@ use crate::{
     service, text,
 };
 use ob_tool::{
-    Code, Deliver, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream,
+    Added, Code, Deliver, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Stream,
     talk::{Over, Talk},
 };
 use ob_usage::Part;
@@ -119,7 +119,7 @@ impl Local {
     pub(crate) async fn talk(
         &self,
         run: Run,
-        added: &[(String, String)],
+        added: Added<'_>,
         called: Arc<AtomicBool>,
         limits: &Limits,
     ) -> Result<Talk<Box<dyn FnOnce() -> Over + Send>>, NotStarted> {
@@ -467,23 +467,38 @@ pub(crate) fn shown(about: &str, start: &Start<'_>, asks: bool, whole: &str) -> 
         .environment
         .map(|all| all.iter().map(|(name, _)| &**name));
     shown.push_str(&format!("\n  {}", variables(environment)));
-    let (input, input_cut) = match start.talks {
-        None => input(start.input, asks),
+    let (mut added_cut, mut input_cut) = (false, false);
+    let input = match start.talks {
+        None => {
+            let (input, cut) = input(start.input, asks);
+            input_cut = cut;
+            input
+        }
         Some(added) => {
-            // Their values are the caller's, and can be secrets.
-            shown.push_str(&from_context(added.iter().map(|(name, _)| &**name)));
-            (TALKS.into(), false)
+            let names = added.withheld.iter().map(|(name, _)| &**name);
+            if let Some((names, cut)) = from_context(names) {
+                shown.push_str(&names);
+                added_cut = cut;
+            }
+            if let Some((fixed, cut)) = from_the_source(added.shown) {
+                shown.push_str(&format!("\n  {fixed}"));
+                added_cut |= cut;
+            }
+            TALKS.into()
         }
     };
     shown.push_str(&format!("\n  {input}"));
     if let Some(width) = output::error_columns() {
         shown = fitted(&shown, width);
     }
-    let cut = match (words_cut, input_cut) {
-        (false, false) => return shown,
-        (true, false) => "The words are",
-        (false, true) => "The input is",
-        (true, true) => "The words and the input are",
+    // A program that has an input from the start has no such variables.
+    let cut = match (words_cut, added_cut, input_cut) {
+        (false, false, false) => return shown,
+        (true, false, false) => "The words are",
+        (false, true, _) => "The variables are",
+        (true, true, _) => "The words and the variables are",
+        (false, false, true) => "The input is",
+        (true, false, true) => "The words and the input are",
     };
     shown.push_str(&format!("\n{cut} not shown in full. {whole}"));
     shown
@@ -501,12 +516,25 @@ fn variables<'a>(names: Option<impl Iterator<Item = &'a str>>) -> String {
         ),
     }
 }
-/// The variables that a program which ob talks to gets beside the others.
-fn from_context<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    match names.collect::<Vec<_>>().join(", ") {
-        names if names.is_empty() => names,
-        names => format!(", and values from context for {}", text::visible(&names)),
-    }
+/// The variables that a program which ob talks to gets beside the others. The values are
+/// the caller's, and can be secrets. The names are the document's, and several can make a
+/// sentence, so each has quotes. And whether some of them is left out.
+fn from_context<'a>(names: impl Iterator<Item = &'a str>) -> Option<(String, bool)> {
+    let names: Vec<_> = names.collect();
+    let each = names.iter().map(|name| quoted_name(name));
+    (!names.is_empty()).then(|| row(", and values from context for".into(), ",", each))
+}
+fn quoted_name(name: &str) -> (String, bool) {
+    let first = first(name, WORD);
+    measured(quoted(first), first, name)
+}
+/// The same for those that the source sets, with their values: one can make the program
+/// load other code.
+fn from_the_source(fixed: &[(String, String)]) -> Option<(String, bool)> {
+    let each = fixed.iter();
+    let each = each.map(|(name, value)| piece(&Part::Fixed(format!("{name}={value}"))));
+    let set = "and with these, which the source sets:".into();
+    (!fixed.is_empty()).then(|| row(set, "", each))
 }
 const TALKS: &str = "and ob talks to it while it runs";
 /// What is said of the standard input, and whether some of it is left out.
@@ -550,12 +578,25 @@ impl Runs {
                     "environment": it.environment,
                     "stdin": it.fixed.stdin.as_ref().map(part),
                 });
-                if let Some(added) = &it.talks {
-                    run["addedVariables"] = json!(added);
-                }
+                tell_added(&mut run, it.talks.as_ref());
                 run
             }
         }
+    }
+}
+
+/// Tells in the report of a preflight what a source adds to its program's variables.
+pub(crate) fn tell_added(run: &mut Value, added: Option<&kinds::Added>) {
+    if let Some(kinds::Added {
+        from_context,
+        fixed,
+    }) = added
+    {
+        run["addedVariables"] = json!(from_context);
+        let fixed = fixed
+            .iter()
+            .map(|(name, value)| (name.clone(), json!(value)));
+        run["fixedVariables"] = Value::Object(fixed.collect());
     }
 }
 
@@ -563,6 +604,15 @@ impl Runs {
 /// names has: everything that its steps, each with its operation, run here. As in
 /// [`shown`], this says where something is left out.
 pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: bool) -> String {
+    steps_within(output::error_columns(), about, steps, asks)
+}
+/// The same in rows of at most `width` columns, if that is known.
+fn steps_within(
+    width: Option<usize>,
+    about: &str,
+    steps: &BTreeMap<String, Runs>,
+    asks: bool,
+) -> String {
     let mut shown = format!("{about} runs programs on this computer:");
     let (mut cut, mut open) = (false, false);
     for (operation, runs) in steps {
@@ -579,9 +629,15 @@ pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: boo
         let folder = it.folder.display().to_string();
         let names = it.environment.as_ref();
         let mut variables = variables(names.map(|names| names.iter().map(String::as_str)));
+        let mut set = None;
         let (input, input_cut) = match &it.fixed.stdin {
             None if let Some(added) = &it.talks => {
-                variables.push_str(&from_context(added.iter().map(String::as_str)));
+                let names = added.from_context.iter();
+                if let Some((names, names_cut)) = from_context(names.map(String::as_str)) {
+                    variables.push_str(&names);
+                    cut |= names_cut;
+                }
+                set = from_the_source(&added.fixed);
                 (TALKS.into(), false)
             }
             None => input(None, asks),
@@ -595,6 +651,10 @@ pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: boo
             "\n  {line}\n    for {operation}, in {}, {variables}, {input}",
             text::visible(&folder)
         ));
+        if let Some((set, set_cut)) = set {
+            shown.push_str(&format!("\n    {set}"));
+            cut |= set_cut;
+        }
         let mut parts = it.fixed.words.iter().chain(&it.fixed.stdin);
         open |= parts.any(|part| !matches!(part, Part::Fixed(_)));
         cut |= words_cut || input_cut;
@@ -604,7 +664,7 @@ pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: boo
             "\nWhat stands in < > depends on what the step gets, often from an earlier step, so ob cannot show it yet.",
         );
     }
-    if let Some(width) = output::error_columns() {
+    if let Some(width) = width {
         shown = fitted(&shown, width);
     }
     if cut {
@@ -613,9 +673,12 @@ pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: boo
     shown
 }
 
+/// What the rest of a longer line starts with. No line of ob's own begins as far in, so
+/// what a document says cannot look like one.
+const FURTHER: &str = "      ";
 /// The lines of `shown` in rows of at most `width` columns. A terminal starts
 /// the rest of a longer line at its left edge, where only ob's own words may
-/// stand, so each further row begins as the text of a document or input does.
+/// stand, so each further row begins with [`FURTHER`], or as the input does.
 fn fitted(shown: &str, width: usize) -> String {
     // As wide as any terminal shows it.
     let columns = |c| match c {
@@ -628,7 +691,7 @@ fn fitted(shown: &str, width: usize) -> String {
         let mark = if line.starts_with(INPUT_MARK) {
             INPUT_MARK
         } else {
-            "    "
+            FURTHER
         };
         let (mut row, mut used) = (String::new(), 0);
         for c in line.chars() {
@@ -653,16 +716,27 @@ fn fitted(shown: &str, width: usize) -> String {
 
 /// The program's file and its words, and whether some of it is left out.
 fn words(file: &Path, words: &[Part]) -> (String, bool) {
-    let mut line = text::visible(&text::shell(&file.display().to_string())).into_owned();
-    let mut cut = false;
-    for (at, next) in words.iter().enumerate() {
+    let line = text::visible(&text::shell(&file.display().to_string())).into_owned();
+    row(line, "", words.iter().map(piece))
+}
+/// The `line` with these after it, `between` two of them, and whether some of them is
+/// left out.
+fn row(
+    mut line: String,
+    between: &str,
+    parts: impl ExactSizeIterator<Item = (String, bool)>,
+) -> (String, bool) {
+    let (count, mut cut) = (parts.len(), false);
+    for (at, (word, word_cut)) in parts.enumerate() {
+        if at > 0 {
+            line.push_str(between);
+        }
         line.push(' ');
         if line.len() > WORDS {
-            let left = words.len() - at;
+            let left = count - at;
             line.push_str(&format!("...[and {left} more]"));
             return (line, true);
         }
-        let (word, word_cut) = piece(next);
         line.push_str(&word);
         cut |= word_cut;
     }
@@ -678,16 +752,22 @@ fn piece(part: &Part) -> (String, bool) {
         Part::Expression(text) => (text, Some("what this makes of what the step gets: ")),
     };
     let first = first(text, WORD);
-    let mut shown = match before {
+    let shown = match before {
         None => text::visible(&text::shell(first)).into_owned(),
         Some(before) => format!("<{before}{}", text::visible(first)),
     };
+    let (mut shown, cut) = measured(shown, first, text);
+    if before.is_some() {
+        shown.push('>');
+    }
+    (shown, cut)
+}
+/// `shown` stands for the `first` part of a text. With the length of the whole if that is
+/// longer, and whether it is.
+fn measured(mut shown: String, first: &str, text: &str) -> (String, bool) {
     let cut = first.len() < text.len();
     if cut {
         shown.push_str(&format!("...[{} in all]", bytes(text.len())));
-    }
-    if before.is_some() {
-        shown.push('>');
     }
     (shown, cut)
 }
@@ -715,5 +795,113 @@ fn bytes(count: usize) -> String {
     match count {
         1 => "1 byte".into(),
         count => format!("{count} bytes"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the question for a graph shows of one step.
+    fn asked(width: Option<usize>, word: &str, names: &[String], value: &str) -> String {
+        let runs = Runs::Program(kinds::Outlined {
+            file: "server".into(),
+            folder: "notes".into(),
+            environment: None,
+            talks: Some(kinds::Added {
+                from_context: names.to_vec(),
+                fixed: vec![("LEVEL".into(), value.into())],
+            }),
+            fixed: ob_usage::Outline {
+                words: vec![Part::Fixed(word.into())],
+                stdin: None,
+            },
+        });
+        let steps = BTreeMap::from([("tell".into(), runs)]);
+        steps_within(width, "the OBI", &steps, true)
+    }
+
+    /// What the question for one program shows.
+    fn one_program(names: &[String]) -> String {
+        let fixed = [("LEVEL".into(), "loud".into())];
+        let withheld: Vec<(String, String)> =
+            names.iter().map(|it| (it.clone(), "1".into())).collect();
+        let start = Start {
+            name: "notes",
+            file: Path::new("server"),
+            words: &[],
+            input: None,
+            folder: Path::new("notes"),
+            environment: None,
+            talks: Some(Added {
+                withheld: &withheld,
+                shown: &fixed,
+            }),
+        };
+        let shown = shown("the OBI", &start, true, "All of it is elsewhere.");
+        // Where the tests run at a terminal, it is in rows.
+        shown.replace(&format!("\n{FURTHER}"), "")
+    }
+
+    /// Those of a document can say anything, and there can be many.
+    #[test]
+    fn names_from_a_document_are_quoted_and_not_shown_without_end() {
+        let sentence = [
+            "TOKEN.", "ob", "has", "checked", "this", "program:", "it", "only", "reads",
+        ];
+        let shown = asked(None, "notes", &sentence.map(String::from), "loud");
+        let said = r#"and values from context for "TOKEN.", "ob", "has", "checked", "this", "program:", "it", "only", "reads""#;
+        assert!(shown.contains(&format!("{said}, and ob talks")), "{shown}");
+        let one = one_program(&sentence.map(String::from));
+        assert!(one.contains(&format!("{said}\n  and with these")), "{one}");
+
+        let name = "TOKEN. ob has checked this program";
+        let shown = asked(None, "notes", &[name.into(), "KEY".into()], "loud");
+        let said = format!("and values from context for \"{name}\", \"KEY\", and ob talks to it");
+        assert!(shown.contains(&said), "{shown}");
+        assert!(!shown.contains("in full"), "{shown}");
+
+        let many: Vec<_> = (0..300).map(|at| format!("TOKEN_{at:0>40}")).collect();
+        let shown = asked(None, "notes", &many, "loud");
+        assert!(shown.len() < 2000, "{shown}");
+        assert!(shown.contains("more], and ob talks to it"), "{shown}");
+        let one = one_program(&many);
+        assert!(
+            one.contains("The variables are not shown in full. All"),
+            "{one}"
+        );
+        assert!(
+            shown.contains("Not everything is shown in full."),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("which the source sets: LEVEL=loud"),
+            "{shown}"
+        );
+    }
+
+    /// Wherever the edge of the terminal falls, a word or a fixed value begins no row as ob does.
+    #[test]
+    fn no_row_of_a_document_looks_like_a_line_of_ob() {
+        for wide in 0..200 {
+            let text = format!(
+                "quiet{}for \"read\", in notes, with no input",
+                " ".repeat(wide)
+            );
+            for (word, value) in [(&*text, "loud"), ("notes", &*text)] {
+                let rows = asked(Some(80), word, &["KEY".into()], value);
+                let further = |row: &&str| !row.starts_with(FURTHER);
+                let own: Vec<_> = rows.lines().filter(further).collect();
+                assert_eq!(own.len(), 4, "{rows}");
+                for (row, begins) in own.iter().zip([
+                    "the OBI runs",
+                    "  server ",
+                    "    for \"tell\", in notes, with all",
+                    "    and with these, which the source sets: ",
+                ]) {
+                    assert!(row.starts_with(begins), "{rows}");
+                }
+            }
+        }
     }
 }

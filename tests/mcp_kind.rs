@@ -569,18 +569,21 @@ fn a_redirect_to_another_origin_is_not_followed_and_ob_names_that_origin() {
     });
     let document = interface(&first.url(), LEGACY, &[("say", echo())]);
     desk.write(FILE, &document.to_string());
-    let refused = format!(
-        "{} redirects the call to {}, and ob does not follow it there, since nobody has allowed that address. This request was not sent",
-        first.origin(),
-        other.origin()
-    );
+    let refused = |what: &str| {
+        format!(
+            "{} redirects {what} to {}, and ob does not follow it there, since nobody has allowed that address. This request was not sent",
+            first.origin(),
+            other.origin()
+        )
+    };
     let hint = "to use that server, write its address as the url of the source, in a file of yours";
     let end = desk.run(&calls(FILE, "say"));
     assert_ne!(end.code, Some(0), "{end:?}");
-    says(&end, &[&refused, hint]);
+    says(&end, &[&refused("the call"), hint]);
     let pull = desk.run(&["source", "pull", FILE, "notes"]);
     assert_ne!(pull.code, Some(0), "{pull:?}");
-    says(&pull, &[&refused]);
+    // A pull makes no call, so ob names the question.
+    says(&pull, &[&refused("initialize")]);
     for end in [&end, &pull] {
         for secret in ["/secret", "made-up"] {
             assert!(!end.err.contains(secret), "{end:?}");

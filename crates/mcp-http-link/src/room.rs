@@ -410,11 +410,11 @@ impl Room {
     fn open(
         connector: &HttpConnector,
         url: &str,
-        context: Vec<(String, String)>,
+        fields: Vec<(String, String)>,
         shared: bool,
     ) -> Result<(Arc<Self>, Deliveries), Declined> {
         let mut config = connector.config.clone();
-        config.fields.extend(context);
+        config.fields.extend(fields);
         let (listens, reach) = (config.listen, connector.reach.clone());
         let strayed = Arc::default();
         let home = Address::parse(url).ok_or(Declined)?.origin();
@@ -446,18 +446,18 @@ impl Room {
     pub(crate) fn own(
         connector: &HttpConnector,
         url: &str,
-        context: Vec<(String, String)>,
+        fields: Vec<(String, String)>,
     ) -> Result<(Arc<Self>, Deliveries), Declined> {
-        Self::open(connector, url, context, false)
+        Self::open(connector, url, fields, false)
     }
 
     /// A room for several links. It reads for all of them, also while no invocation runs.
     pub(crate) fn shared(
         connector: &HttpConnector,
         url: &str,
-        context: Vec<(String, String)>,
+        fields: Vec<(String, String)>,
     ) -> Result<Arc<Self>, Declined> {
-        let (room, deliveries) = Self::open(connector, url, context, true)?;
+        let (room, deliveries) = Self::open(connector, url, fields, true)?;
         room.serve(deliveries);
         Ok(room)
     }

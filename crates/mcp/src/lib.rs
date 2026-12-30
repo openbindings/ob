@@ -99,4 +99,8 @@ pub enum Deviation {
     TextIsParsed,
     /// WRONG: any cursor is sent.
     AnyCursorIsSent,
+    /// WRONG: a question about a task that finds no room gets an error at once.
+    TaskResultIsRefused,
+    /// WRONG: the error `-32042` counts as proof that the tool did nothing.
+    ElicitationProvesNothingRan,
 }

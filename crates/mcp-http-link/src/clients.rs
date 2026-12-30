@@ -29,7 +29,7 @@ use openbindings_mcp::{
     data::Server as Source,
     link::{
         Asked, Connector, Declined, Exchange, Failure, Joined, Link, Obstacle, Opened, Outgoing, Parting, Received,
-        Serving, Work,
+        Serving, Supplied, Work,
     },
 };
 use std::{
@@ -411,10 +411,10 @@ impl Client {
 
 /// For a program that only serves clients. It reaches no server.
 impl Connector for Client {
-    fn can_ask(&self, _: &Source) -> Result<(), Obstacle> {
+    fn can_ask(&self, _: &Source, _: &[&str], _: &[(String, String)]) -> Result<(), Obstacle> {
         Err(Obstacle::Client)
     }
-    fn connect<'a>(&'a self, _: &'a Source, _: Vec<(String, String)>) -> Work<'a, Result<Box<dyn Link>, Declined>> {
+    fn connect<'a>(&'a self, _: &'a Source, _: Supplied) -> Work<'a, Result<Box<dyn Link>, Declined>> {
         Box::pin(ready(Err(Declined)))
     }
     fn silence<'a>(&'a self, _: &'a Source) -> Work<'a, ()> {

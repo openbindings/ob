@@ -28,6 +28,7 @@ const SUPPORTS: [&str; 3] = [INVOKE_BINDING, PULL_SOURCE, CHECK_SOURCE];
 /// form shows what the kind defines, which is more than this implementation carries out.
 const SOURCE_SCHEMA: &str = r##"{
   "type": "object",
+  "patternProperties": {"^x-": true},
   "additionalProperties": false,
   "properties": {
     "describes": {
@@ -40,7 +41,7 @@ const SOURCE_SCHEMA: &str = r##"{
     },
     "extensions": {
       "type": "object",
-      "propertyNames": {"pattern": "^[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?)*/[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$"},
+      "propertyNames": {"pattern": "^[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?)*/([A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?)?$"},
       "additionalProperties": {"type": "object"},
       "description": "The extensions that there are here. Extension identifier to the settings that the described side announces. A binding that needs one says so in requires."
     },
@@ -54,12 +55,13 @@ const SOURCE_SCHEMA: &str = r##"{
       "description": "Capabilities that the described side defined itself, such as bookings, with what it announces under each. Not those that MCP defines, such as tools. A binding that needs one says so in requires."
     },
     "server": {
-      "description": "Where the MCP server is. Leave out when the host supplies it.",
+      "description": "Where the MCP server is. Without it the host has to name one, and a host that names none refuses the call.",
       "oneOf": [
         {
           "title": "A program started for each use",
           "type": "object",
           "required": ["command"],
+          "patternProperties": {"^x-": true},
           "additionalProperties": false,
           "properties": {
             "command": {"type": "string", "minLength": 1, "description": "Program name or path."},
@@ -70,6 +72,7 @@ const SOURCE_SCHEMA: &str = r##"{
           "title": "A server at an address",
           "type": "object",
           "required": ["url"],
+          "patternProperties": {"^x-": true},
           "additionalProperties": false,
           "properties": {
             "url": {"type": "string", "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://(\\[[0-9A-Fa-f:.]+\\]|([A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})+)(:[0-9]*)?([/?]([A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?$", "description": "The MCP endpoint, an http or https URI without user information or a fragment. Characters that no URI holds, such as braces, are percent-encoded."}
@@ -79,6 +82,7 @@ const SOURCE_SCHEMA: &str = r##"{
           "title": "A server behind a custom transport",
           "type": "object",
           "required": ["transport"],
+          "patternProperties": {"^x-": true},
           "additionalProperties": false,
           "properties": {
             "transport": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(//(([A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})*@)?(\\[[0-9A-Fa-f:.]+\\]|([A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*)(:[0-9]*)?(/([A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*)?|/?(([A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})([A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*)?)(\\?([A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?(#([A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?$", "description": "The absolute URI of the transport's definition. It is compared exactly and never opened."},
@@ -96,15 +100,27 @@ const SOURCE_SCHEMA: &str = r##"{
     },
     "env": {
       "type": "object",
-      "propertyNames": {"minLength": 1, "pattern": "^[^=]+$"},
-      "additionalProperties": {"type": "string"},
-      "description": "Environment variable to the name of the context member that supplies it. Never a value."
+      "propertyNames": {"minLength": 1, "pattern": "^[^=\\u0000]+$"},
+      "additionalProperties": {
+        "type": ["string", "object"],
+        "required": ["value"],
+        "patternProperties": {"^x-": true},
+        "additionalProperties": false,
+        "properties": {"value": {"type": "string", "pattern": "^[^\\u0000]*$"}}
+      },
+      "description": "Environment variable to the name of the context member that supplies it, or to {\"value\": \"...\"}, a fixed value that everyone who can read the document can read. A login belongs in context."
     },
     "headers": {
       "type": "object",
       "propertyNames": {"pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"},
-      "additionalProperties": {"type": "string"},
-      "description": "HTTP field to the name of the context member that supplies it. Never a value. Names differ without regard to case. Fields that the exchange controls, such as Accept, Content-Type, Host and any beginning with Mcp-, are not accepted."
+      "additionalProperties": {
+        "type": ["string", "object"],
+        "required": ["value"],
+        "patternProperties": {"^x-": true},
+        "additionalProperties": false,
+        "properties": {"value": {"type": "string", "pattern": "^([!-~]([\\t -~]*[!-~])?)?$"}}
+      },
+      "description": "HTTP field to the name of the context member that supplies it, or to {\"value\": \"...\"}, a fixed value that everyone who can read the document can read. A login belongs in context. Names differ without regard to case. Fields that the exchange controls, such as Accept, Content-Type, Host and any beginning with Mcp-, are not accepted."
     },
     "context": {
       "type": "object",
@@ -128,6 +144,7 @@ const SOURCE_SCHEMA: &str = r##"{
 /// `read_request` decides.
 const BINDING_SCHEMA: &str = r##"{
   "type": "object",
+  "patternProperties": {"^x-": true},
   "additionalProperties": false,
   "oneOf": [
     {
@@ -143,6 +160,7 @@ const BINDING_SCHEMA: &str = r##"{
               "title": "One member of the arguments",
               "type": "object",
               "required": ["member"],
+              "patternProperties": {"^x-": true},
               "additionalProperties": false,
               "properties": {"member": {"type": "string"}}
             },
@@ -156,6 +174,7 @@ const BINDING_SCHEMA: &str = r##"{
               "title": "One member of structuredContent",
               "type": "object",
               "required": ["member"],
+              "patternProperties": {"^x-": true},
               "additionalProperties": false,
               "properties": {"member": {"type": "string"}}
             },
@@ -165,6 +184,7 @@ const BINDING_SCHEMA: &str = r##"{
           ]
         }
       },
+      "patternProperties": {"^x-": true},
       "additionalProperties": false
     },
     {
@@ -180,6 +200,7 @@ const BINDING_SCHEMA: &str = r##"{
               "title": "At one place in the parameters",
               "type": "object",
               "required": ["to"],
+              "patternProperties": {"^x-": true},
               "additionalProperties": false,
               "properties": {"to": {"type": "string", "pattern": "^(/([^~/]|~[01])*)*$"}}
             },
@@ -187,6 +208,7 @@ const BINDING_SCHEMA: &str = r##"{
               "title": "As the variables of a URI Template",
               "type": "object",
               "required": ["template"],
+              "patternProperties": {"^x-": true},
               "additionalProperties": false,
               "properties": {"template": {"type": "string", "pattern": "^(/([^~/]|~[01])*)+$"}}
             }
@@ -199,6 +221,7 @@ const BINDING_SCHEMA: &str = r##"{
               "title": "From one place in the result, or all of it",
               "type": "object",
               "required": ["from"],
+              "patternProperties": {"^x-": true},
               "additionalProperties": false,
               "properties": {"from": {"type": "string", "pattern": "^(/([^~/]|~[01])*)*$"}}
             },
@@ -207,6 +230,7 @@ const BINDING_SCHEMA: &str = r##"{
           ]
         }
       },
+      "patternProperties": {"^x-": true},
       "additionalProperties": false,
       "if": {"properties": {"request": {"const": "initialize"}}},
       "then": {"properties": {"input": {"const": "none"}, "params": false, "emit": false, "task": false}}
@@ -222,6 +246,7 @@ const BINDING_SCHEMA: &str = r##"{
             {
               "type": "object",
               "required": ["to"],
+              "patternProperties": {"^x-": true},
               "additionalProperties": false,
               "properties": {"to": {"type": "string", "pattern": "^(/([^~/]|~[01])*)*$"}}
             }
@@ -229,6 +254,7 @@ const BINDING_SCHEMA: &str = r##"{
         },
         "output": {"const": "none"}
       },
+      "patternProperties": {"^x-": true},
       "additionalProperties": false
     },
     {
@@ -238,6 +264,7 @@ const BINDING_SCHEMA: &str = r##"{
         "requires": true,
         "emit": {"items": {"properties": {"notification": {"not": {"const": "notifications/progress"}}}}}
       },
+      "patternProperties": {"^x-": true},
       "additionalProperties": false
     }
   ],
@@ -257,6 +284,7 @@ const BINDING_SCHEMA: &str = r##"{
       "items": {
         "type": "object",
         "required": ["notification", "from"],
+        "patternProperties": {"^x-": true},
         "additionalProperties": false,
         "properties": {
           "notification": {
@@ -271,8 +299,9 @@ const BINDING_SCHEMA: &str = r##"{
     "task": {
       "type": "object",
       "required": ["as"],
+      "patternProperties": {"^x-": true},
       "additionalProperties": false,
-      "description": "Wait for a task to end, or return its handle.",
+      "description": "Wait for a task to end, or return its handle. Where the tool runs as no task, follow makes an ordinary call, and handle is refused.",
       "properties": {
         "as": {"enum": ["follow", "handle"]},
         "ttl": {"type": "number", "description": "How long to keep the task, in milliseconds. Under 2025-11-25 only."}
@@ -280,16 +309,17 @@ const BINDING_SCHEMA: &str = r##"{
     },
     "requires": {
       "type": "object",
-      "minProperties": 1,
+      "anyOf": [{"required": ["extensions"]}, {"required": ["experimental"]}, {"required": ["capabilities"]}],
+      "patternProperties": {"^x-": true},
       "additionalProperties": false,
-      "description": "What the operation cannot do without. Only what the source lists may be named. Leave out when nothing is needed.",
+      "description": "What the operation cannot do without. The source need not list it. Leave out when nothing is needed.",
       "properties": {
         "extensions": {
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": {"type": "string", "pattern": "^[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?)*/[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?$", "not": {"const": "io.modelcontextprotocol/tasks"}},
-          "description": "Extension identifiers. The extension for tasks is not named here, because task and the tasks methods show that need."
+          "items": {"type": "string", "pattern": "^[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?)*/([A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?)?$"},
+          "description": "Extension identifiers"
         },
         "experimental": {
           "type": "array",
@@ -356,11 +386,11 @@ fn description() -> Result<KindDescription, DescribeTrouble> {
         false,
     )?;
     let pull = PullDescription::new(
-        "Starts the command that the source names, or contacts its address, and lists the tools. Calls no tool. Reads no other list. The server may ask something meanwhile, and the host may then put it to a person or a model.",
+        "Starts the command that the source names, or contacts its address, and lists the tools. Calls no tool. Reads no other list. The server may ask something meanwhile. Whether a person or a model is there to answer depends on the host.",
         true,
     )?;
     let invoke = InvokeDescription::new(
-        "Starts the command that the source names, or contacts its address, and makes the bound request, such as a tool call. For a source that describes a client, uses an exchange that a client opened with the host. Does not check a tool's result against its outputSchema: whoever wants that compares the output with the operation's own output schema. Unless the host keeps a session, a program is started for each call and ended afterwards. Refuses whatever a binding names in requires, methods that MCP does not define, the tasks extension, tasks at a client and custom transports. Of URI Templates it refuses a list with a length and, after + or #, a value that holds an escape already.",
+        "Starts the command that the source names, or contacts its address, and makes the bound request, such as a tool call. A source that describes a client works only in a host that a client has connected to, and any other host refuses it. Does not check a tool's result against its outputSchema: whoever wants that compares the output with the operation's own output schema. Unless the host keeps a session, a program is started for each call and ended afterwards. Refuses whatever a binding names in requires, methods that MCP does not define, the tasks extension, tasks at a client and custom transports. Of URI Templates it refuses a list with a length and, after + or #, a value that holds an escape already.",
         true,
     )?;
     Ok(KindDescription::builder(

@@ -563,7 +563,8 @@ pub struct Options {
     /// For a request: how long it may take, from here to its answer. **Without it a request can wait for ever,** also when the server stops reading
     /// in the middle of it, because [`Config::stale_ms`] holds for messages without an answer only.
     pub timeout_ms: Option<Millis>,
-    /// A last word, such as an answer that a server waits for: it may still begin after [`Client::close`], which awaits its end.
+    /// A last word, such as an answer that a server waits for: it may still begin after [`Client::close`], which awaits its end. One that
+    /// waits for new authorization at the close, or is refused for want of it afterwards, does not go again.
     /// **Everything else that has not begun by then never goes.**
     pub parting: bool,
     /// For a notification or an answer: when the server wants new authorization for it, that is its outcome, and it is not kept
@@ -1583,7 +1584,9 @@ impl Client {
             return;
         }
         let all = std::mem::take(&mut self.calls);
-        let (last, open): (BTreeMap<_, _>, BTreeMap<_, _>) = all.into_iter().partition(|(_, call)| call.parting);
+        // Nobody will bring new authorization, so the end awaits nothing that waits for it.
+        let goes_on = |call: &Call| call.parting && !call.line.paused;
+        let (last, open): (BTreeMap<_, _>, BTreeMap<_, _>) = all.into_iter().partition(|(_, call)| goes_on(call));
         self.calls = last;
         for (id, call) in open {
             let ran = if self.never_began(&call) { Ran::No } else { Ran::Unknown };
@@ -1594,7 +1597,6 @@ impl Client {
             let (failure, redirected) = (Failure::Closed, call.redirected);
             self.deliver(Delivery::Failed { id, failure, ran, era: None, redirected });
         }
-        // Nobody will bring new authorization.
         for (post, (exchange, refusal)) in std::mem::take(&mut self.kept) {
             self.deliver(Delivery::Posted {
                 post,
@@ -2000,8 +2002,8 @@ impl Client {
         }
         self.actions.push_back(Action::Close { exchange: id });
         match self.refusal(&exchange, head) {
-            // Nobody is asked for what the caller does not know.
-            Some(refusal @ Failure::Authorization { .. }) if !self.is_own(&call) => {
+            // Nobody is asked for what the caller does not know, and nobody after the close.
+            Some(refusal @ Failure::Authorization { .. }) if !self.is_own(&call) && !self.closed => {
                 if let Some(state) = self.calls.get_mut(&call) {
                     (state.exchange, state.stale_at) = (None, None);
                     state.line.paused = true;

@@ -33,9 +33,18 @@ pub struct Start<'a> {
     pub input: Option<&'a [u8]>,
     pub folder: &'a Path,
     pub environment: Option<&'a [(String, String)]>,
-    /// Variables beside those, for a tool that is [talked to](Process::talk). None for
-    /// a run, which has all of its input from the start.
-    pub talks: Option<&'a [(String, String)]>,
+    /// What a tool that is [talked to](Process::talk) gets beside those. None for a run,
+    /// which has all of its input from the start.
+    pub talks: Option<Added<'a>>,
+}
+/// The variables, by name and value, that a tool gets beside those of its run. The host
+/// shows them to a person before the start. No name is in both.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Added<'a> {
+    /// Their values can be secrets, so only the names are for a person to see.
+    pub withheld: &'a [(String, String)],
+    /// Their values were chosen by whoever named the tool, and can decide what it does.
+    pub shown: &'a [(String, String)],
 }
 impl<'a> Start<'a> {
     /// The start of `run` from `file` in `folder`.
@@ -148,7 +157,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
     pub(crate) async fn settle(
         &self,
         run: &Run,
-        talks: Option<&[(String, String)]>,
+        talks: Option<Added<'_>>,
     ) -> Result<Settled, NotStarted> {
         let depth = depth(&run.tool.name)?;
         let (file, folder) = self.place(run)?;

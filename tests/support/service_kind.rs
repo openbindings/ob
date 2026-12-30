@@ -447,11 +447,13 @@ async fn talk(apart: bool) -> Option<(JsonValue, Option<Apart>)> {
         folder: None,
         environment: None,
     };
-    let added = [("NOTES_TOKEN".to_owned(), "secret-1".to_owned())];
+    let withheld = &[("NOTES_TOKEN".to_owned(), "secret-1".to_owned())];
+    let shown = &[("NOTES_LEVEL".to_owned(), "very loud".to_owned())];
+    let added = ob_tool::Added { withheld, shown };
     let limits = Limits::default();
     // What it writes first is the call.
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let started = crate::programs::Local.talk(run, &added, called, &limits);
+    let started = crate::programs::Local.talk(run, added, called, &limits);
     let mut talk = started.await.ok()?;
     talk.input.write_all(b"one\n").unwrap();
     let mut answer = String::new();

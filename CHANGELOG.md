@@ -170,7 +170,12 @@ and is not kept.
   2025-11-25 and 2026-07-28, over Streamable HTTP and with a program over its
   standard input and output. It passes no question of a server on to a person or
   a model and does not sign in yet. Where a server wants that, `ob` says what to
-  give it from context, such as a token that you have. It masks the values that
+  give it from context, such as a token that you have. An entry of `env` or
+  `headers` names a member of the context, or is a fixed value, such as
+  `{"value": "debug"}`, which everyone who can read the document can read. A login
+  belongs in context. Before `ob` asks about a program, it shows the fixed
+  variables with their values, and `--preflight` has them in `fixedVariables`. Of
+  the variables from context, both have only the names. `ob` masks the values that
   context gave in what it says of an error, also where a server repeats them in
   the error's data. A redirect to another origin is not followed, and `ob` names
   that origin. A program starts for each call and each pull and ends with it.

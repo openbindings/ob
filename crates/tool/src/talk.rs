@@ -3,7 +3,7 @@
 //! those about the start, the question before it, the messages and the stop hold here too.
 use crate::{
     Limits, NotStarted, Process, Run, Start, Status, Tail, inside,
-    process::{DEEPEST, status, time_to_end},
+    process::{Added, DEEPEST, status, time_to_end},
 };
 use std::{io::PipeWriter, time::Duration};
 
@@ -102,7 +102,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
     pub async fn talk(
         &self,
         run: Run,
-        added: &[(String, String)],
+        added: Added<'_>,
         limits: &Limits,
     ) -> Result<Talk, NotStarted> {
         let run = Run { input: None, ..run };
@@ -110,7 +110,8 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
         let mark = settled.depth.to_string();
         let mut limits = settled.limits(limits, self.outlived);
         limits.stop = part(limits.stop, settled.depth);
-        let started = ob_runner::talk(&settled.program(&run, &mark), added, &limits);
+        let added = [added.withheld, added.shown].concat();
+        let started = ob_runner::talk(&settled.program(&run, &mark), &added, &limits);
         let started = started.map_err(|why| settled.failed(&run, &why))?;
         Ok(Talk {
             input: started.input,

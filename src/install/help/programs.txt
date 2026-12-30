@@ -25,8 +25,8 @@ also warn when a copied source changes what a binding runs. The warning lists
 the program names ob can read from the sources. It also names bindings whose
 references ob cannot follow to their sources, since they may run programs. If
 you merge from a file or standard input or copy a source from a file, you get
-no such warning. Use --preflight to check the program, arguments and working
-folder before calling the saved file.
+no such warning. Use --preflight to check the program, arguments, working folder
+and fixed variables before calling the saved file.
 
 For an interface that you registered from an address, ob shows the program, its
 words, its folder, which variables it gets and the start of its input first, and

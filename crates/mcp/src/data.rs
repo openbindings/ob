@@ -49,38 +49,34 @@ pub struct SourceData {
     pub(crate) votes: Option<Votes>,
     /// Environment variable or HTTP field name, then the context member it takes.
     pub context: Vec<(String, String)>,
+    /// The same, with a value that stands in the document. Everyone who can read the document can
+    /// read it, so nobody has to hide it. No name is in both lists.
+    pub fixed: Vec<(String, String)>,
     /// The bindings rely on the state of one 2025-11-25 session.
     pub shared: bool,
-    /// Whether the source permits a revision that is left out here, because this implementation
-    /// cannot carry the binding out under it.
-    pub(crate) narrowed: bool,
+}
+impl SourceData {
+    /// The names whose values come from the caller's context.
+    pub(crate) fn names(&self) -> Vec<&str> {
+        self.context.iter().map(|(name, _)| &**name).collect()
+    }
 }
 
-/// Which revision a shared session should have: what the source permits, the newer one first, and a
-/// vote of each of its bindings.
+/// Which revision a shared session should have: what the source permits, the newer one first, and
+/// for each of its bindings those of them that define it.
 #[derive(Clone, Debug)]
 pub(crate) struct Votes {
     pub permitted: Vec<Revision>,
-    pub each: Vec<Vote>,
-}
-#[derive(Clone, Debug)]
-pub(crate) struct Vote {
-    /// The permitted revisions that define the binding.
-    pub defined: Vec<Revision>,
-    /// Those of them under which this implementation carries it out.
-    pub here: Vec<Revision>,
+    pub each: Vec<Vec<Revision>>,
 }
 impl Votes {
-    /// The permitted revisions, the one first under which more bindings work: here, or by the text
-    /// alone.
-    pub fn order(&self, server: &Server, by_text: bool) -> Vec<Revision> {
+    /// The permitted revisions, the one first that defines more bindings.
+    pub fn order(&self, server: &Server) -> Vec<Revision> {
         // There such a binding goes by itself.
         let is_address = matches!(server, Server::Url(_));
-        let counts = |vote: &&Vote| !is_address || vote.defined != [Revision::Modern2026];
+        let counts = |vote: &&Vec<Revision>| !is_address || **vote != [Revision::Modern2026];
         let votes = |revision: &Revision| {
-            let counted = self.each.iter().filter(counts);
-            let works = counted.map(|vote| if by_text { &vote.defined } else { &vote.here });
-            works.filter(|works| works.contains(revision)).count()
+            self.each.iter().filter(counts).filter(|vote| vote.contains(revision)).count()
         };
         let mut order = self.permitted.clone();
         // The sort is stable, so the newer one stays first when they are equal.
@@ -124,15 +120,60 @@ pub(crate) fn text(value: JsonRef<'_>) -> Option<String> {
     value.as_str().map(|text| text.into_owned())
 }
 
-/// The value is an object whose members are all among `allowed`.
-pub(crate) fn closed(value: JsonRef<'_>, allowed: &[&str]) -> bool {
+/// Whether a member of the kind's own objects says something to people or tools and nothing to the
+/// kind. In a map such a name is an entry like any other.
+pub(crate) fn is_ignored(name: &str) -> bool {
+    name.starts_with("x-")
+}
+
+fn all_names(value: JsonRef<'_>, is_known: impl Fn(&str) -> bool) -> bool {
     value.members().is_some_and(|mut members| {
-        members.all(|member| member.name.as_str().is_some_and(|name| allowed.contains(&&*name)))
+        members.all(|member| member.name.as_str().is_some_and(|name| is_known(&name)))
     })
+}
+
+/// The value is an object of source or binding data, and its members are all among `allowed` or
+/// ignored.
+pub(crate) fn closed(value: JsonRef<'_>, allowed: &[&str]) -> bool {
+    all_names(value, |name| allowed.contains(&name) || is_ignored(name))
+}
+
+/// The value is an object whose members are all among `allowed`. For what is not the kind's data.
+pub(crate) fn has_only(value: JsonRef<'_>, allowed: &[&str]) -> bool {
+    all_names(value, |name| allowed.contains(&name))
 }
 
 pub(crate) fn string_map(value: JsonRef<'_>) -> Option<Vec<(String, String)>> {
     value.members()?.map(|member| Some((text(member.name)?, text(member.value)?))).collect()
+}
+
+/// Names with the context member that supplies each value, and names with their fixed values.
+type Supplied = (Vec<(String, String)>, Vec<(String, String)>);
+
+/// The members of `env` or `headers`: the name of a context member, or `{"value": …}`.
+fn supplied(entries: JsonRef<'_>, is_field: bool) -> Option<Supplied> {
+    let (mut context, mut fixed) = (Vec::new(), Vec::new());
+    for member in entries.members()? {
+        let name = text(member.name)?;
+        if let Some(from) = text(member.value) {
+            context.push((name, from));
+            continue;
+        }
+        let value = member.value.get("value").filter(|_| closed(member.value, &["value"]))?;
+        fixed.push((name, text(value).filter(|value| can_carry(value, is_field))?));
+    }
+    Some((context, fixed))
+}
+
+/// Whether an HTTP field can have this value, or else an environment variable. In a field nothing
+/// can then begin another one.
+pub(crate) fn can_carry(value: &str, is_field: bool) -> bool {
+    if is_field {
+        value.bytes().all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
+            && value.trim_matches([' ', '\t']) == value
+    } else {
+        !value.contains('\0')
+    }
 }
 
 /// HTTP field-name token syntax, `1*tchar`.
@@ -210,7 +251,7 @@ fn usable_url(url: &str) -> bool {
 }
 
 /// Fields that the exchange itself controls. Those beginning with `Mcp-` are too.
-const CONTROLLED: [&str; 15] = [
+const CONTROLLED: [&str; 14] = [
     "accept",
     "connection",
     "content-encoding",
@@ -220,7 +261,6 @@ const CONTROLLED: [&str; 15] = [
     "host",
     "keep-alive",
     "last-event-id",
-    "origin",
     "proxy-connection",
     "te",
     "trailer",
@@ -254,7 +294,8 @@ fn server(server: JsonRef<'_>) -> Option<Option<Server>> {
     }
 }
 
-/// `{prefix}/{name}`, where the prefix is one or more labels separated by dots.
+/// `{prefix}/{name}`, where the prefix is one or more labels separated by dots. As for a key of
+/// `_meta`, the name may be empty (`basic/versioning`, `basic/index`).
 pub(crate) fn is_extension_identifier(identifier: &str) -> bool {
     let ends = |part: &str, first: fn(u8) -> bool| {
         part.bytes().next().is_some_and(first)
@@ -264,7 +305,7 @@ pub(crate) fn is_extension_identifier(identifier: &str) -> bool {
         prefix.split('.').all(|label| {
             ends(label, |byte| byte.is_ascii_alphabetic())
                 && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        }) && ends(name, |byte| byte.is_ascii_alphanumeric())
+        }) && (name.is_empty() || ends(name, |byte| byte.is_ascii_alphanumeric()))
             && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
     })
 }
@@ -334,27 +375,21 @@ fn source(data: JsonRef<'_>) -> Option<Option<SourceData>> {
     };
     let newer_first = [Revision::Modern2026, Revision::Legacy2025].into_iter();
     let revisions = newer_first.filter(|revision| permitted.contains(revision)).collect();
-    let context = match (&server, data.get("env"), data.get("headers")) {
-        (_, None, None) => Vec::new(),
-        (Some(Server::Command { .. }), Some(env), None) => {
-            let env = string_map(env)?;
-            // An operating system cannot carry these names.
-            if env.iter().any(|(name, _)| name.is_empty() || name.contains(['=', '\0'])) {
-                return None;
-            }
-            env
-        }
-        (Some(Server::Url(_)), None, Some(headers)) => {
-            let headers = string_map(headers)?;
-            if !headers.iter().all(|(name, _)| usable_field(name))
-                || !distinct_without_case(headers.iter().map(|(name, _)| &**name))
-            {
-                return None;
-            }
-            headers
-        }
+    let (context, fixed) = match (&server, data.get("env"), data.get("headers")) {
+        (_, None, None) => Supplied::default(),
+        (Some(Server::Command { .. }), Some(env), None) => supplied(env, false)?,
+        (Some(Server::Url(_)), None, Some(headers)) => supplied(headers, true)?,
         _ => return None,
     };
+    let mut names = context.iter().chain(&fixed).map(|(name, _)| &**name);
+    let are_usable = match &server {
+        Some(Server::Url(_)) => names.clone().all(usable_field) && distinct_without_case(names),
+        // An operating system cannot carry these names.
+        _ => !names.any(|name| name.is_empty() || name.contains(['=', '\0'])),
+    };
+    if !are_usable {
+        return None;
+    }
     let shared = match data.get("session").map(text) {
         None => false,
         Some(Some(word)) if word == "shared" => true,
@@ -385,15 +420,7 @@ fn source(data: JsonRef<'_>) -> Option<Option<SourceData>> {
     if custom {
         return Some(None);
     }
-    Some(Some(SourceData {
-        describes,
-        server,
-        revisions,
-        votes: None,
-        context,
-        shared,
-        narrowed: false,
-    }))
+    Some(Some(SourceData { describes, server, revisions, votes: None, context, fixed, shared }))
 }
 
 /// Read source data. Absent data is unusable: the kind reads an object.
@@ -421,29 +448,15 @@ pub(crate) fn requires(data: JsonRef<'_>) -> Option<bool> {
     let Some(stated) = data.get("requires") else {
         return Some(false);
     };
-    if !closed(stated, &["extensions", "experimental", "capabilities"])
-        || stated.is_empty() != Some(false)
-    {
+    let kinds = ["extensions", "experimental", "capabilities"];
+    if !closed(stated, &kinds) || kinds.iter().all(|kind| stated.get(kind).is_none()) {
         return None;
     }
-    // How a binding needs tasks is said by other members.
-    let extension = |name: &str| name != TASKS && is_extension_identifier(name);
     let extensions = stated.get("extensions");
     let mut others = ["experimental", "capabilities"].iter().filter_map(|kind| stated.get(kind));
-    (extensions.is_none_or(|names| names_once(names, extension))
+    (extensions.is_none_or(|names| names_once(names, is_extension_identifier))
         && others.all(|names| names_once(names, |_| true)))
     .then_some(true)
-}
-
-/// Whether the source lists everything that the binding names in `requires`. Both can be read.
-pub(crate) fn lists_needs(source: Option<&JsonValue>, binding: Option<&JsonValue>) -> bool {
-    ["extensions", "experimental", "capabilities"].iter().all(|kind| {
-        let listed = source.and_then(|source| source.get(kind)?.members());
-        let listed: BTreeSet<_> =
-            listed.into_iter().flatten().filter_map(|member| text(member.name)).collect();
-        let named = binding.and_then(|binding| binding.get("requires")?.get(kind)?.elements());
-        named.into_iter().flatten().filter_map(text).all(|name| listed.contains(&name))
-    })
 }
 
 /// Whether this is a nonempty array of usable names, none of them twice.

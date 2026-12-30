@@ -4,7 +4,7 @@
 use crate::{
     Revision,
     common::{Common, Found},
-    data::{Side, TASKS, is_upstreams, text},
+    data::{Side, is_upstreams, text},
     link::{Answer, Challenge, Failure, Session, Stage, Work, within},
     request::FORM,
     schema::is_object,
@@ -23,8 +23,6 @@ pub struct Agreement {
     pub instructions: Option<String>,
     /// The `initialize` result as received, for a binding that reads it.
     pub initialized: Option<JsonValue>,
-    /// Whether the server listed every permitted revision, and there was a choice.
-    pub(crate) had_choice: bool,
 }
 impl Agreement {
     /// From the `initialize` or `server/discover` result.
@@ -39,7 +37,6 @@ impl Agreement {
                 .and_then(|text| text.as_str())
                 .map(|text| text.into_owned()),
             initialized: said.filter(|_| revision == Revision::Legacy2025).cloned(),
-            had_choice: false,
         }
     }
 
@@ -57,7 +54,7 @@ impl Agreement {
     }
 
     /// The extensions that the server announced, and the capabilities that upstream does not
-    /// define. Without the extension for tasks, whose need a binding shows in its own way.
+    /// define.
     pub fn announced(&self) -> Vec<String> {
         let names = |member| {
             let map = self.capabilities.as_ref().and_then(|declared| declared.get(member));
@@ -67,20 +64,9 @@ impl Agreement {
         let own = self.capabilities.as_ref().and_then(|declared| declared.view().members());
         let own = own.into_iter().flatten().filter_map(|named| text(named.name));
         names("extensions")
-            .filter(|name| name != TASKS)
             .chain(names("experimental"))
             .chain(own.filter(|name| !is_upstreams(Side::Server, name)))
             .collect()
-    }
-
-    /// Whether a 2026-07-28 server is known to have no extension for tasks. Without it, no call
-    /// becomes a task.
-    pub(crate) fn lacks_tasks(&self) -> bool {
-        self.answers_for("extensions")
-            && self.capabilities.as_ref().is_some_and(|declared| {
-                let named = declared.get("extensions").and_then(|named| named.get(TASKS));
-                named.is_none()
-            })
     }
 
     /// Whether a 2025-11-25 server declared `tasks.requests.tools.call`. Without it,
@@ -169,7 +155,7 @@ async fn say_ready<'l>(
 ) -> Result<(), NoAgreement> {
     let mut attempt = 0;
     loop {
-        let sent = within(session.tell(READY, None), &mut limit("initialize")).await;
+        let sent = within(session.tell(READY, None), &mut limit(READY)).await;
         let failure = match sent.ok_or(NoAgreement::Silent(READY))? {
             Ok(()) => return Ok(()),
             Err(Failure::Status(status)) if opens_session(status) => return Ok(()),
@@ -357,11 +343,9 @@ async fn negotiate<'l>(
         Some(Answer::Failed(failure)) => return Err(NoAgreement::Unanswered(failure)),
     };
     let has = |revision: &Revision| lists(versions.clone(), *revision);
-    let had_choice = permitted.len() > 1 && permitted.iter().all(has);
-    let agreed = match permitted.iter().copied().find(has) {
-        Some(Revision::Modern2026) => Agreement::new(Revision::Modern2026, said.as_ref()),
-        Some(Revision::Legacy2025) => initialize(session, limit).await?,
-        None => return Err(NoAgreement::Refused),
-    };
-    Ok(Agreement { had_choice, ..agreed })
+    match permitted.iter().copied().find(has) {
+        Some(Revision::Modern2026) => Ok(Agreement::new(Revision::Modern2026, said.as_ref())),
+        Some(Revision::Legacy2025) => initialize(session, limit).await,
+        None => Err(NoAgreement::Refused),
+    }
 }
