@@ -1579,6 +1579,27 @@ fn registration_refuses_a_job_whose_only_route_executes() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
+/// A built-in kind carries a stream of frames only if it says so.
+#[test]
+fn registration_for_invoke_needs_a_kind_that_says_that_it_carries_frames() {
+    let document = install_fake::bridge_document("Bridge", "1", "example.x@1", &[INVOKE_BINDING]);
+    let jobs = BTreeSet::from(["invoke".to_owned()]);
+    let reach = |says: bool| {
+        let (mut registry, local) = (crate::kinds::Registry::default(), Rc::new(Local::default()));
+        let provider = crate::kinds::Provider::new(install_fake::KIND, "built-in", local.clone());
+        let provider = provider.with_invoker(local, 0);
+        registry.register(match says {
+            true => provider.marked_carrying_frames(),
+            false => provider,
+        });
+        manage::reach(&document, &jobs, Rc::new(registry))
+    };
+    assert!(reach(true).is_ok_and(|warnings| warnings.is_empty()));
+    let refusal = reach(false).expect_err("refused").text();
+    let why = format!("uses {}, which carries no such stream", install_fake::KIND);
+    assert!(refusal.contains(&why), "{refusal}");
+}
+
 #[test]
 fn registration_warns_when_no_descriptor_call_can_be_made() {
     let builtins = Rc::new(install_fake::registry(Local::default()));

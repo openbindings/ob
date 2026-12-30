@@ -3,6 +3,7 @@
 //! counts the requests that the other place got, and that the saved file still works.
 //! `src/network/address.rs` and `src/openapi_transport.rs` test names with a given answer.
 #![cfg(unix)]
+use openbindings_cli::kinds::LITERAL_KIND;
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -613,6 +614,43 @@ fn no_program_starts_from_an_address() {
     ob.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
     assert!(ob.wait().unwrap().success());
     assert_eq!(desk.log(), ["ran", "ran"]);
+}
+
+/// Such a call goes nowhere, so the rule has nothing to refuse, also not in a graph.
+#[test]
+fn a_fixed_answer_comes_from_an_address() {
+    let (desk, giver) = (Desk::new(), Place::new());
+    let mut all = interface(&[]);
+    all["operations"] = json!({"hours": {}, "all": {}});
+    all["sources"] =
+        json!({"fixed": {"kind": LITERAL_KIND}, "graphs": {"kind": "local.operation-graph.r1"}});
+    all["bindings"] = json!({
+        "hours.fixed": {"operation": "hours", "source": "fixed", "data": "9:00"},
+        "all.graph": {"operation": "all", "source": "graphs", "data": {
+            "nodes": {"a": "hours"}, "edges": [["$input", "a"], ["a", "$output"]]
+        }}
+    });
+    let address = giver.hands_out(&all);
+    for name in ["hours", "all"] {
+        assert_eq!(desk.done(&["invoke", &address, name]), "\"9:00\"\n");
+        desk.done(&["invoke", &address, name, "--preflight"]);
+        assert_eq!(giver.seen(), ["/obi.json", "/obi.json"]);
+    }
+    // Neither uses what is stored for it, so a changed one is no reason to ask about that.
+    desk.write("key.json", r#"{"key":"k-1"}"#);
+    for source in ["fixed", "graphs"] {
+        desk.done(&["context", "set", &address, source, "@key.json"]);
+    }
+    all["bindings"]["hours.fixed"]["data"] = json!("10:00");
+    all["bindings"]["all.graph"]["data"] =
+        json!({"nodes": {"b": "hours"}, "edges": [["$input", "b"], ["b", "$output"]]});
+    giver.holds.lock().unwrap().clear();
+    giver.hands_out(&all);
+    assert_eq!(desk.done(&["invoke", &address, "hours"]), "\"10:00\"\n");
+    let end = desk.run(&["invoke", &address, "all"]);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert!(end.err.contains("a graph takes no context"), "{end:?}");
+    assert!(!end.err.contains("the sign-in"), "{end:?}");
 }
 
 #[test]

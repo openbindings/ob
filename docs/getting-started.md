@@ -85,6 +85,7 @@ local.openapi-2.0.r3       check, pull, invoke    built in (preview)
 local.usage-7.7.r1         check, invoke          built in (preview)
 local.mcp.r1               check, pull, invoke    built in (preview)
 local.operation-graph.r1   invoke                 built in (preview)
+local.json-literal.r1      check, invoke          built in (preview)
 ```
 
 If `ob --version` says `unknown flag`, your shell found ob 0.1. Go back to the
@@ -92,9 +93,10 @@ checkout first, or to the folder with the built `ob`, and run the block with
 `export PATH` again. Then return to `ob-practice`. `ob kind` lists the kinds of
 source this build can read and call. The first four are for HTTP APIs described
 with OpenAPI or Swagger, which this page uses. The fifth is for [command-line
-programs](command-line-programs.md), and the sixth for MCP servers. The last
-makes one operation out of [several others](operation-graphs.md). All are
-previews whose names and behavior can change.
+programs](command-line-programs.md), and the sixth for MCP servers. The seventh
+makes one operation out of [several others](operation-graphs.md), and the last
+answers with a fixed value. All are previews whose names and behavior can
+change.
 
 ## Write a first document
 

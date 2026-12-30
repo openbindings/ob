@@ -5,7 +5,7 @@ use crate::{
     install::interfaces::{asked_about, is_word},
     installed_kinds,
     json::{self, Json},
-    kinds::{Address, Destination, Reach, Template, located},
+    kinds::{Address, Destination, Provider, Reach, Template, located},
     network, output,
     programs::brought,
 };
@@ -64,8 +64,8 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let name = root.get("name").and_then(|name| name.as_str());
     let operations = root.get("operations").and_then(|it| it.members());
     let operations = operations.map_or(0, Iterator::count);
-    let sources = (input.validation.conformant())
-        .map(|document| installed_kinds::reach(&installed_kinds::builtins(), &document));
+    let (builtins, document) = (installed_kinds::builtins(), input.validation.conformant());
+    let sources = (document.as_ref()).map(|document| installed_kinds::reach(&builtins, document));
 
     let json = arg(m, "format") == "json";
     if json {
@@ -90,7 +90,13 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let name = name.map_or_else(String::new, |name| format!("{}, ", text::excerpt(&name)));
     let mut lines = vec![format!("{what}: {name}{}", count(operations, "operation"))];
     if !json {
-        let calls = calls(sources.as_ref());
+        let calls = calls(sources.as_ref(), |source| {
+            let source = document
+                .as_ref()
+                .and_then(|document| document.source(source));
+            let provider = source.and_then(|source| builtins.for_invoke(&source.kind()));
+            provider.is_some_and(Provider::makes_calls)
+        });
         // The file is there now, so the same command alone would be refused.
         let rest = match print {
             true => "",
@@ -104,8 +110,12 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
 }
 
 /// Where the calls of a document's sources go, a line for each place, and the
-/// programs first. None is for a document that is not known to conform.
-fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
+/// programs first. None is for a document that is not known to conform. `makes_calls`
+/// says of a source whether its bindings call other operations.
+fn calls(
+    sources: Option<&BTreeMap<String, Reach>>,
+    makes_calls: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let Some(sources) = sources else {
         return vec!["ob cannot tell what it calls until it conforms".into()];
     };
@@ -113,8 +123,8 @@ fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
         return vec!["calls nothing: it has no bindings".into()];
     }
     let (mut programs, mut others) = (vec![], vec![]);
-    for (source, reach) in sources {
-        let source = text::excerpt(source);
+    for (key, reach) in sources {
+        let source = text::excerpt(key);
         let mut needs = false;
         for to in reach.to.iter().flatten() {
             match to {
@@ -145,9 +155,13 @@ fn calls(sources: Option<&BTreeMap<String, Reach>>) -> Vec<String> {
             Some(_) if reach.partial => others.push(format!(
                 "ob cannot tell where every binding of the source {source} leads"
             )),
-            Some(to) if to.is_empty() => others.push(format!(
-                "calls other operations of this document, for the source {source}"
-            )),
+            Some(to) if to.is_empty() => {
+                let what = match makes_calls(key) {
+                    true => "other operations of this document",
+                    false => "nothing",
+                };
+                others.push(format!("calls {what}, for the source {source}"));
+            }
             Some(_) => {}
         }
     }

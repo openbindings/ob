@@ -7,8 +7,9 @@ from the kind description's source-data schema and calls the delegate's
 checkSource when it provides that operation.
 
 ob reaches a delegate by calling the operations its OBI declares, through
-bindings of a kind ob invokes built in. Of those, only the OpenAPI kinds
-count here: Usage, MCP and graphs can run programs, so ob reaches no
+bindings of a kind ob invokes built in. Of those, the OpenAPI kinds count
+here, and local.json-literal.r1 for a fixed answer, such as the list of
+kinds. Usage, MCP and graphs can run programs, so ob reaches no
 delegate through them, not even an MCP server at an address. The
 built-in OpenAPI kinds take one input value per call, so an HTTP API they
 describe can serve every operation of the pull job, and the Kind

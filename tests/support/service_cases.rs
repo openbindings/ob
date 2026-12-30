@@ -4094,7 +4094,8 @@ fn a_document_can_come_from_a_pipe_that_opens_once() {
 }
 /// An empty pipe is what a script's earlier step leaves when it failed. It
 /// refuses before ob asks for context or opens the call, as does an empty
-/// file; only a call with no --input at all sends no input.
+/// file; only a call with no --input at all sends no input. An answer that stands in
+/// the document opens none (tests/literal_kind.rs).
 #[test]
 fn input_arguments_that_hold_no_value_refuse_before_the_call_opens() {
     const HINT: &str = "hint: supply one, or leave --input out to call with no input\n";

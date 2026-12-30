@@ -9,7 +9,7 @@ use std::{
 #[derive(Clone, Debug, Default)]
 pub struct Reach {
     /// Where the calls of its bindings go. None where the kind cannot tell. Empty
-    /// where they are other operations of the same document.
+    /// where they are other operations of the same document, or go nowhere.
     pub to: Option<BTreeSet<Destination>>,
     /// Whether the kind sends a stored credential to no other destination
     /// than the one it was given for, whatever the source says later.

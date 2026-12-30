@@ -12,9 +12,9 @@ ob offers --input values in order until input closes or values run out.
   no --input      nothing; ob closes the input at once
 
 ob reads inline JSON, regular files and the first value available from a
-stream before opening the call. Malformed JSON at this point stops the
-call (exit 2). A later unreadable value cancels the call. Earlier values
-may already have taken effect.
+stream before opening the call. Malformed JSON at this point stops the call
+(exit 2). A later unreadable value cancels the call. Earlier values may already
+have taken effect. Where the binding's data is the answer, ob opens no input.
 
 ob invoke does not evaluate operation input or output schemas. It does
 not fetch or require external schemas for those checks. A binding can

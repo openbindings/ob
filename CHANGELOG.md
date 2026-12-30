@@ -177,6 +177,10 @@ and is not kept.
   Before a pull starts one, `ob` asks. From an address it starts none.
   `--preflight` names in `addedVariables` what the program gets from context. A
   pull waits at most 30 seconds for the whole answer to each of its questions.
+- `local.json-literal.r1` (a preview) answers with a fixed value. The source has no
+  data, and the data of the binding is the answer: one JSON value, `null` and `[]`
+  included. A call contacts nothing and ignores its input: `ob` does not open
+  `--input`, so a wrong file name does not stop it.
 - A failed call that was answered with a status, such as 500, says that it may
   have taken effect where the JSON report says so.
 - `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).

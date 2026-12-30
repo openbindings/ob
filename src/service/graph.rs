@@ -431,6 +431,8 @@ pub(crate) fn register(registry: &mut Registry) {
             credentials: Some(std::collections::BTreeMap::new()),
             partial: false,
         }))
+        // A graph takes no context, so nothing that is stored for its source is sent.
+        .with_held(|_, _| Some(kinds::Held::default()))
         .with_recall(Rc::new(|(_, was), (_, is)| {
             let text = |data: Option<JsonRef<'_>>| data.map(|data| data.text().into_owned());
             match text(was) == text(is) {

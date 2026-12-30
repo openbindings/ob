@@ -1,7 +1,7 @@
 # The sources of the crates openbindings-mcp, openbindings-mcp-http, mcp-streamable-http,
 # mcp-streamable-http-reqwest and same-address. The OpenBindings project develops them outside
 # this repository and has not published them, so these are copies. Do not change them here:
-# tests/mcp_copies.rs compares each one with its SHA-256 below.
+# tests/copies.rs compares each one with its SHA-256 below.
 8dbb62c8532c6e529bf6018b0822aaf7909ae73283d03db00dcb8deb24a8081b  crates/mcp/src/agree.rs
 1efb8a378fcc7cf123ff0d9e11ad2c83da230871fc5cd11d9ef9e371ff540c31  crates/mcp/src/ask.rs
 0c2eb2649c76b74e3fdebb7c5cdcbc0d6c8b65c783310e47815e7792962d83fd  crates/mcp/src/common.rs

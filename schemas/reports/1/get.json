@@ -59,7 +59,7 @@
           "description": "The source's key."
         },
         "servers": {
-          "description": "The servers that calls go to. Empty, with no programs, for a source whose calls are other operations of the document.",
+          "description": "The servers that calls go to. Empty, with no programs, for a source whose calls are other operations of the document, or go nowhere.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/server"

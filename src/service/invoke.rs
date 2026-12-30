@@ -639,16 +639,29 @@ async fn call(
             return Ok(0);
         }
         let read = std::mem::take(&mut context.inputs);
-        let prepared = input::prepare(&opts.inputs, read).await.map_err(|mut e| {
-            if e.code.is_empty() {
-                e.report.code = Some("ERR_INPUT_UNREADABLE");
+        // An answer that stands in the document uses no input, so ob opens none. A call that
+        // goes somewhere can act: a step before it that failed, or a wrong file name, has to
+        // stop it, also where the binding uses no input. A step of a graph begins with a value
+        // that reaches it.
+        let ignores = step.is_none() && call.provider.has_fixed_answer(&call.binding);
+        if ignores {
+            if !opts.inputs.is_empty() && looked_at.as_deref() != Some(call.binding.key()) {
+                let key = text::visible(call.binding.key());
+                warnings.warn(format!("binding {key} uses no input, so ob ignores it"));
+                looked_at = Some(call.binding.key().to_owned());
             }
-            e
-        })?;
-        let Some(inputs) = prepared else {
-            return Err(empty_input(opts).await);
-        };
-        context.inputs = inputs;
+        } else {
+            let prepared = input::prepare(&opts.inputs, read).await.map_err(|mut e| {
+                if e.code.is_empty() {
+                    e.report.code = Some("ERR_INPUT_UNREADABLE");
+                }
+                e
+            })?;
+            let Some(inputs) = prepared else {
+                return Err(empty_input(opts).await);
+            };
+            context.inputs = inputs;
+        }
         if !opts.preflight {
             // A deprecated operation or binding is warned of before the call
             // (choice 79): the document says it may go away.
@@ -4339,7 +4352,9 @@ impl Call<'_> {
                 }
                 Err(e) => {
                     let mut carrier = self.provider.carrier(&e);
-                    let unsaid = e.data().is_none() || self.provider.makes_calls();
+                    // Data that is a text already says why.
+                    let said = e.data().is_some_and(|data| data.view().as_str().is_some());
+                    let unsaid = !said || self.provider.makes_calls();
                     let explanation = if carrier.is_none() && e.code() == "ERR_REFUSED" && unsaid {
                         let mut request = BindingRequest::new(
                             self.binding.document().clone(),
@@ -6239,6 +6254,10 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
         });
         error
     };
+    let undelivered = |error| {
+        let fixed = advice.call.provider.has_fixed_answer(&advice.call.binding);
+        Error::undelivered(error, fixed)
+    };
     let mut outputs = 0;
     let mut out = crate::output::stdout();
     let protect_key_input = || {
@@ -6306,14 +6325,14 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     advice.call.unsaved.replace(Some((error, false)));
                     untold = true;
                 }
-                written.map_err(Error::undelivered)?;
+                written.map_err(undelivered)?;
             }
             Some(OutputEvent::Complete) => {
                 if frames {
                     // The call is over, so a reader that went away leaves
                     // its answer.
                     let written = writeln!(out, "{{\"kind\":\"complete\"{}}}", binding());
-                    crate::output::unless_gone(written).map_err(Error::undelivered)?;
+                    crate::output::unless_gone(written).map_err(undelivered)?;
                     opts.terminal_sent.set(true);
                 }
                 return Ok((None, outputs));
@@ -6324,7 +6343,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 }
                 if frames {
                     writeln!(out, "{{\"kind\":\"input_closed\"{}}}", binding())
-                        .map_err(Error::undelivered)?;
+                        .map_err(undelivered)?;
                 }
             }
             Some(OutputEvent::Error(e)) => {
@@ -6336,7 +6355,7 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 return Err(closed_call(advice.call.binding.key(), effect));
             }
         }
-        out.flush().map_err(Error::undelivered)?;
+        out.flush().map_err(undelivered)?;
     }
 }
 #[cfg(test)]

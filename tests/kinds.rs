@@ -24,8 +24,11 @@ local.usage-7.7.r1         check, invoke          built in (preview)
 const GRAPH_ROW: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
 /// What ob has built in, as ob lists it.
 fn listed() -> String {
-    let mcp = kinds::MCP_KIND;
-    format!("{HEAD}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH_ROW}")
+    let (mcp, literal) = (kinds::MCP_KIND, kinds::LITERAL_KIND);
+    format!(
+        "{HEAD}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH_ROW}\
+         {literal:<27}check, invoke          built in (preview)\n"
+    )
 }
 const DESCRIPTION: &str = include_str!("fixtures/kinds/tasks.openapi.json");
 
@@ -383,6 +386,7 @@ fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
         "local.usage-7.7.r1",
         kinds::MCP_KIND,
         GRAPH,
+        kinds::LITERAL_KIND,
     ] {
         let description = out(&["kind", kind]);
         assert!(description.starts_with(&format!("{kind} (built in, preview)\n")));
@@ -390,9 +394,9 @@ fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
         assert_eq!(report["preview"], true);
     }
     // The list marks them as their descriptions do, in text and in JSON.
-    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 7);
+    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 8);
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
-    for row in 0..7 {
+    for row in 0..8 {
         assert_eq!(list["kinds"][row]["preview"], true);
     }
     // A definite no carries its fact in JSON too, as validate's does, and
@@ -496,6 +500,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
             row("local.usage-7.7.r1", &[INVOKE_BINDING, CHECK_SOURCE]),
             row(kinds::MCP_KIND, &support),
             row(GRAPH, &[INVOKE_BINDING]),
+            row(kinds::LITERAL_KIND, &[INVOKE_BINDING, CHECK_SOURCE]),
         ],"unasked":[],"warnings":[]})
     );
 }

@@ -40,9 +40,11 @@ of its operations, ob lists them, marking any with no binding; past 20 it
 says how many and how to list them.
 
 Use --input for inline JSON, @FILE for a file of values, or - for
-standard input. With no --input, ob sends no input value. ob invoke does
-not check values against operation schemas. Use ob validate --operation
-with --input or --output to check values explicitly.
+standard input. With no --input, ob sends no input value. Where the data
+of the binding is the answer, ob does not open --input, so a wrong file
+name does not stop the call. ob invoke does not check values against
+operation schemas. Use ob validate --operation with --input or --output
+to check values explicitly.
 
 The first word can also be the document: ob tasks.obi.json list-tasks --status
 open is the same call, with options for members of the input. An address
@@ -515,6 +517,7 @@ pulling or calling independently.
 The built-in previews call HTTP APIs described in OpenAPI {editions},
 command-line tools described in Usage 7.7, and MCP servers. One more
 makes an operation out of others of the same document, for ob invoke alone.
+Another answers with the data of its binding.
 Other kinds come through delegates.
 
 See 'ob help kind-support' for providers, kind descriptions and reports.

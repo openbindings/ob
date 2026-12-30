@@ -716,8 +716,19 @@ pub(super) fn after_add(
 }
 /// The refusal of --pull on ob source add for a kind this ob cannot pull,
 /// given before anything runs, in the words a pull of the source gives.
-pub(super) fn unpullable(registry: &Registry, kind: &str, key: &str) -> Error {
-    unsupported(registry, kind, key).error()
+pub(super) fn unpullable(
+    registry: &Registry,
+    provider: &Provider,
+    key: &str,
+    described: &KindDescription,
+) -> Error {
+    let no_data = keeps_no_data(provider, described);
+    unsupported(registry, provider.kind(), key, no_data).error()
+}
+/// Whether a source of this kind has no data that a pull could read. A delegate can pull
+/// one without data all the same, so ob knows this of its own kinds alone.
+fn keeps_no_data(provider: &Provider, described: &KindDescription) -> bool {
+    provider.origin() == "built-in" && described.source_data().is_none()
 }
 fn source_keys<'a>(doc: &'a Document, m: &'a ArgMatches) -> Result<Vec<&'a str>> {
     let keys = many(m, "key");
@@ -1301,11 +1312,18 @@ impl Command<'_> {
             Run::First(context) => (context, false),
             Run::Again(context) => (context, true),
         };
-        let no = || unsupported(registry, kind, key);
-        let provider = registry.get(kind).ok_or_else(no)?;
-        let puller = provider.puller().ok_or_else(no)?;
+        let no = |no_data| unsupported(registry, kind, key, no_data);
+        let provider = registry.get(kind).ok_or_else(|| no(false))?;
+        let Some(puller) = provider.puller() else {
+            // Nobody asks a delegate again for this.
+            let no_data = provider.origin() == "built-in"
+                && describe(provider, rt).is_ok_and(|it| keeps_no_data(provider, &it));
+            return Err(no(no_data));
+        };
         let kind_description = describe(provider, rt).map_err(unreadable)?;
-        let description = kind_description.pull().ok_or_else(no)?;
+        let description = kind_description
+            .pull()
+            .ok_or_else(|| no(keeps_no_data(provider, &kind_description)))?;
         // Some sources of a kind can run a program and others not. Where the kind tells
         // ob of its programs, ob asks about each one, just before its start.
         let asked_at_its_start = provider.runs_programs();
@@ -1689,9 +1707,18 @@ fn contradiction(kind: RelationshipErrorKind, key: &str) -> String {
 }
 /// A source whose kind nothing this ob asked supports for pull. When a
 /// delegate registered for pull could not be asked, that is the cause the
-/// row names, as ob kind does: the delegate may support it.
-fn unsupported(registry: &Registry, kind: &str, key: &str) -> Skip {
+/// row names, as ob kind does: the delegate may support it. With `no_data`
+/// there is nothing to support ([`keeps_no_data`]).
+fn unsupported(registry: &Registry, kind: &str, key: &str, no_data: bool) -> Skip {
     match unestablished(registry, kind, "pull") {
+        None if no_data => Skip::refusal(
+            "unsupported-kind",
+            format!(
+                "sources of {} carry no data, so there is nothing to pull",
+                text::visible(kind)
+            ),
+            "; nothing was written",
+        ),
         None => {
             let skip = Skip::refusal(
                 "unsupported-kind",
@@ -2223,6 +2250,31 @@ fn apply(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_kind_of_ob_s_own_without_data_has_nothing_to_pull() {
+    let description = r#"{"kind":"fixture.kind","description":"fixture","supports":[]}"#;
+    let description = KindDescription::from_json(JsonValue::parse(description).unwrap()).unwrap();
+    for (origin, said, hints) in [
+        (
+            "built-in",
+            "sources of fixture.kind carry no data, so there is nothing to pull",
+            &[][..],
+        ),
+        (
+            "d_test",
+            "this ob does not support fixture.kind for pull",
+            &[SHOWS_KINDS][..],
+        ),
+    ] {
+        let local = std::rc::Rc::new(crate::install_fake::Local::default());
+        let provider = Provider::new("fixture.kind", origin, local);
+        let error = unpullable(&Registry::default(), &provider, "source", &description);
+        assert_eq!(error.message, format!("{said}; nothing was written"));
+        assert_eq!(error.hints, hints);
+    }
 }
 
 #[cfg(test)]

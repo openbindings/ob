@@ -594,6 +594,7 @@ pub struct Provider {
     elected_formats: Option<(ElectedFormats, &'static str)>,
     preview: bool,
     one_input: bool,
+    carries_frames: bool,
     makes_calls: bool,
     credentials_bound: bool,
     credential_aliases: bool,
@@ -748,6 +749,7 @@ impl Provider {
             elected_formats: None,
             preview: false,
             one_input: false,
+            carries_frames: false,
             makes_calls: false,
             credentials_bound: false,
             credential_aliases: false,
@@ -784,6 +786,18 @@ impl Provider {
     /// interface carries the mark, so for a delegate's kind ob cannot judge it.
     pub fn one_input_per_call(&self) -> bool {
         self.one_input
+    }
+
+    /// Mark built-in support whose calls carry a stream of frames both ways, as a call of
+    /// invokeBinding needs. No kind built into this ob does.
+    #[must_use]
+    pub fn marked_carrying_frames(mut self) -> Self {
+        self.carries_frames = true;
+        self
+    }
+
+    pub fn carries_frames(&self) -> bool {
+        self.carries_frames
     }
 
     /// Mark built-in support whose calls make other calls of the same document.
@@ -1034,6 +1048,18 @@ impl Provider {
         self.unused_input.as_ref()?(binding)
     }
 
+    /// Whether the answer of a call through `binding` stands in the document: the call uses
+    /// no input, and the kind says that it reaches no place outside.
+    pub fn has_fixed_answer(&self, binding: &Binding) -> bool {
+        if self.makes_calls() || self.unused_input(binding) != Some(Unused::Any) {
+            return false;
+        }
+        let source = binding.source();
+        let data = binding.value().get("data");
+        let reach = self.reach(source.value().get("data"), Some(data.as_slice()));
+        reach.is_whole() && reach.to.is_some_and(|to| to.is_empty())
+    }
+
     /// What to tell whoever gave `given` in a call of the members that a
     /// binding which uses `used` ignores, if any. `meant` picks the name that
     /// one of them is close to.
@@ -1123,7 +1149,9 @@ impl Provider {
         if let Some(used) = self.used_input(binding)
             && let Some(unused) = self.declared.unused(binding, &used)
         {
-            notes.push((data.get("input").unwrap_or(data), unused));
+            // A member `input` of an answer is its author's.
+            let map = (data.get("input")).filter(|_| !self.has_fixed_answer(binding));
+            notes.push((map.unwrap_or(data), unused));
         }
         notes
     }
@@ -1582,7 +1610,7 @@ impl Provider {
     }
     /// Where the binding's call can go with this context, as far as the kind can tell
     /// without the network: any of these, and an empty list where it cannot tell for
-    /// this one. None is for a kind that never tells.
+    /// this one, or where it goes nowhere. None is for a kind that never tells.
     pub fn leads_to(&self, binding: &Binding, context: Option<&JsonValue>) -> Option<Vec<LeadsTo>> {
         Some(self.leads_to?(binding, context))
     }
