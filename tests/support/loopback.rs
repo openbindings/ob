@@ -3068,9 +3068,9 @@ fn a_graph_names_the_step_of_which_something_may_still_run() {
         "operation": "both", "source": "graphs", "data": {"nodes": nodes, "edges": edges}
     });
     let graph = "graph.obi.json";
-    // These commands take none of it.
+    // These commands take any value, and use nothing of it.
     for held in ["one.list.ob", "one.whole.ob"] {
-        document["bindings"][held]["data"]["input"] = json!({});
+        document["bindings"][held]["data"]["input"] = json!("{}");
     }
     desk.write(graph, &document.to_string());
     let said = "step \"held\": ob gave up before everything that it tried to stop had ended, so some of it may still run";
