@@ -16,7 +16,7 @@ use std::{
 
 use crate::kinds::{
     CallEnd, Carried, Content, Diagnosed, Exchange, Explanation, Hop, LeadsTo, LeftTask, Planned,
-    Provider, Registry, RunsFor, RunsPrograms, Shown,
+    Provider, Registry, RunsFor, RunsPrograms, Shown, Unused,
 };
 use crate::task_fixture::{self, KIND, RECORDED_KIND};
 use crate::{network::address::HandedOut, service::handed_out};
@@ -176,6 +176,14 @@ pub(crate) fn elsewhere(registry: &mut Registry, kind: &'static str, job: &str) 
         "pull" => provider.with_puller(fixture, 9),
         _ => provider.with_invoker(fixture, 9),
     });
+}
+/// Support that comes with ob for a kind, and says no more than what of an input it uses.
+pub(crate) fn uses(registry: &mut Registry, kind: &'static str, unused: Option<Unused>) {
+    let fixture = Rc::new(Fixture(kind, Default::default()));
+    let provider = Provider::new(kind, "built-in", Rc::new(Description(kind)))
+        .with_invoker(fixture, 0)
+        .with_unused_input(Rc::new(move |_| unused));
+    registry.register(provider);
 }
 impl openbindings_source_pull::SourcePuller for Fixture {
     type Error = std::io::Error;

@@ -159,6 +159,16 @@ pub(super) fn prepared_count(inputs: &[Input]) -> u8 {
     }
     count
 }
+/// The same, and whether one of them is no object.
+pub(super) fn prepared(inputs: &[Input]) -> ob_graph::Known {
+    ob_graph::Known {
+        count: prepared_count(inputs),
+        no_object: inputs.iter().any(|input| match input {
+            Input::Inline(value) => value.view().members().is_none(),
+            Input::Stream(stream) => stream.prepared_no_object,
+        }),
+    }
+}
 /// The first value that the call would send, which it still sends.
 pub(super) async fn peek(inputs: &mut [Input]) -> Result<Option<JsonValue>> {
     for input in inputs {
@@ -256,6 +266,8 @@ pub(super) struct Stream {
     ahead: VecDeque<Vec<u8>>,
     /// Complete values buffered for this call, capped at two.
     prepared: u8,
+    /// Whether one of those is no object.
+    prepared_no_object: bool,
     prepared_error: Option<Box<values::Unread>>,
     skipped: usize,
     /// Standard input, or the file's path, for messages.
@@ -280,6 +292,7 @@ impl Stream {
             cache: None,
             ahead: VecDeque::new(),
             prepared: 0,
+            prepared_no_object: false,
             prepared_error: None,
             skipped: 0,
             label,
@@ -310,6 +323,8 @@ impl Stream {
             }
             if !complete.is_empty() {
                 self.prepared = 1 + u8::from(complete.len() > 1);
+                let mut read = complete.iter();
+                self.prepared_no_object = read.any(|value| value.view().members().is_none());
                 self.prepared_error = problem.map(Box::new);
                 return Ok(Some(complete.swap_remove(0)));
             }
@@ -581,6 +596,9 @@ mod tests {
             prepared_count(&[value(), Input::Stream(stream()), value()]),
             2
         );
+        let object = || Input::Inline(JsonValue::parse("{}").unwrap());
+        assert!(!prepared(&[object(), object()]).no_object);
+        assert!(prepared(&[object(), value()]).no_object);
         let mut empty = stream();
         empty.source = Source::End;
         assert_eq!(prepared_count(&[Input::Stream(empty), value()]), 1);
@@ -590,6 +608,7 @@ mod tests {
             assert!(matches!(live.peek().await, Ok(Some(first)) if first.text() == "null"));
             assert_eq!(live.ahead.front().unwrap(), chunk.as_bytes());
             let mut inputs = vec![Input::Stream(live)];
+            assert!(prepared(&inputs).no_object);
             assert_eq!(prepared_count(&inputs), known);
             inputs.push(value());
             assert_eq!(prepared_count(&inputs), 2);

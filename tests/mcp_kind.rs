@@ -296,7 +296,11 @@ fn answer(mut stream: TcpStream, got: &Seen, ways: &Mutex<Ways>, goes_on: &Atomi
             if strays.is_some() {
                 thread::sleep(Duration::from_millis(500));
             }
-            json!({"structuredContent": arguments, "content": [{"type": "text", "text": arguments.to_string()}]})
+            let mut result = json!({"content": [{"type": "text", "text": arguments.to_string()}]});
+            if arguments.is_object() {
+                result["structuredContent"] = arguments.clone();
+            }
+            result
         }
         _ => {
             let error = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unknown"}});
@@ -1250,6 +1254,35 @@ fn a_program_behind_a_step_of_a_graph_is_known_before_the_first() {
     assert_eq!(programs[0]["addedVariables"], json!(["NOTES_TOKEN"]));
     assert!(!look.contains("made-up-token"), "{look}");
     assert_eq!(desk.log(), [""; 0]);
+}
+
+/// A binding that says it has no input takes any value and any number of them, and the
+/// same call goes out for each, alone and as a step.
+#[test]
+fn a_tool_without_input_is_called_once_whatever_comes() {
+    let (desk, server) = (Desk::new(), Server::new(Ways::default()));
+    let bare = json!({"tool": "echo", "input": "none", "output": "text"});
+    let mut document = interface(&server.url(), LEGACY, &[("say", bare)]);
+    with_a_graph(&mut document);
+    desk.write(FILE, &document.to_string());
+    let tools = || {
+        let seen = server.seen();
+        let calls = seen.iter().filter(|seen| seen.name() == "tools/call");
+        let calls: Vec<_> = calls.map(|seen| seen.body["params"].clone()).collect();
+        assert!(calls.iter().all(|call| call.get("arguments").is_none()));
+        calls.len()
+    };
+    for value in ["null", "{}", "[]", "\"o1\""] {
+        for operation in ["say", "all"] {
+            let end = desk.run(&["invoke", FILE, operation, "--input", value]);
+            assert_eq!(end.code, Some(0), "{operation} {value}: {end:?}");
+            assert_eq!(tools(), 1, "{operation} {value}");
+        }
+    }
+    let many = ["--input", "1", "--input", "2", "--input", "3"];
+    let end = desk.run(&[&["invoke", FILE, "all"][..], &many].concat());
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(tools(), 1);
 }
 
 /// The value goes into the header that the source names, and into nothing that ob says.

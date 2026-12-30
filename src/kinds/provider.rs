@@ -27,6 +27,15 @@ type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 /// The input members that a binding uses, or none where it uses all of them or
 /// the kind cannot tell.
 pub(super) type UsedInput = Rc<dyn Fn(&Binding) -> Option<BTreeSet<String>>>;
+/// What can come to a binding that uses nothing of its input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unused {
+    /// It has no input at all, so any value will do.
+    Any,
+    /// It has a map for its input, which takes only an object, also if it names no member.
+    Objects,
+}
+pub(super) type UnusedInput = Rc<dyn Fn(&Binding) -> Option<Unused>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
 pub type InvocationBindingRule =
     Rc<dyn Fn(&ConformantDocument, &str, Option<&Context>) -> InvocationBindingCheck>;
@@ -547,6 +556,7 @@ pub struct Provider {
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
     used_input: Option<UsedInput>,
+    unused_input: Option<UnusedInput>,
     declared: Rc<Declared>,
     invocation_binding_check: Option<InvocationBindingRule>,
     binding_notes: Option<BindingNotes>,
@@ -700,6 +710,7 @@ impl Provider {
             preflight: None,
             binding_check: None,
             used_input: None,
+            unused_input: None,
             declared: Rc::default(),
             invocation_binding_check: None,
             binding_notes: None,
@@ -759,7 +770,7 @@ impl Provider {
         self.preview
     }
 
-    /// Mark built-in support whose calls take one input value and may
+    /// Mark built-in support whose calls take at most one input value and may
     /// answer it with any number of output values.
     #[must_use]
     pub(super) fn marked_one_input(mut self) -> Self {
@@ -767,7 +778,7 @@ impl Provider {
         self
     }
 
-    /// Whether ob knows a call under this kind takes one input value,
+    /// Whether ob knows a call under this kind takes at most one input value,
     /// whatever it answers with. Only built-in support can say so: no
     /// interface carries the mark, so for a delegate's kind ob cannot judge it.
     pub fn one_input_per_call(&self) -> bool {
@@ -1008,6 +1019,18 @@ impl Provider {
     /// them or ob cannot tell.
     pub fn used_input(&self, binding: &Binding) -> Option<BTreeSet<String>> {
         self.used_input.as_ref()?(binding)
+    }
+
+    /// Attach which bindings use nothing of their input, and what can come to one.
+    #[must_use]
+    pub fn with_unused_input(mut self, unused: UnusedInput) -> Self {
+        self.unused_input = Some(unused);
+        self
+    }
+
+    /// What can come to `binding`, if its kind says that it uses nothing of it.
+    pub fn unused_input(&self, binding: &Binding) -> Option<Unused> {
+        self.unused_input.as_ref()?(binding)
     }
 
     /// What to tell whoever gave `given` in a call of the members that a

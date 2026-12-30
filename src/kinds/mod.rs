@@ -86,7 +86,8 @@ pub use provider::{
     AnotherValue, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
     CallHints, Carrier, Ending, Explained, Explanation, InvocationBindingCheck, KindFailure,
     LeftTask, ProtectedChoice, Provider, ProviderError, Rejected, RunsFor, RunsPrograms,
-    ShownChoice, Uncallable, Unchecked, explanation, invocation_error, kind_code, kind_remedy,
+    ShownChoice, Uncallable, Unchecked, Unused, explanation, invocation_error, kind_code,
+    kind_remedy,
 };
 
 pub use usage_r1::{Outlined, Planned, Programs, register as register_usage};

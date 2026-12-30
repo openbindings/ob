@@ -50,7 +50,8 @@ fn obi(graphs: &[(&str, Value)]) -> Value {
         let mut data = json!({"command": step, "input": "{'args': {'word': $string($)}}"});
         match step {
             "feed" => data["stdoutFraming"] = json!("jsonl"),
-            "restart" => data["input"] = json!({}),
+            // It takes any value, and uses nothing of it.
+            "restart" => data["input"] = json!("{}"),
             _ => {}
         }
         bindings[format!("{step}.cli")] = json!({"operation": step, "source": "cli", "data": data});
@@ -306,6 +307,12 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
         check(&obi(&[("order", meets("inner")), ("inner", inner)]))
     };
     assert!(inner(false).contains("2 edges lead to step \"inner\""));
+    // Any number of objects can come to an empty map (US77-037).
+    let of_none = |graphs: &[(&str, Value)]| {
+        let mut obi = obi(graphs);
+        obi["bindings"]["restart.cli"]["data"]["input"] = json!({});
+        check(&obi)
+    };
     // These have nothing to fear: one run for each value, a step without input, the
     // graph's output, and a chain. Nothing is known of an operation without a binding.
     let mut unbound = obi(&[("order", meets("pay"))]);
@@ -321,7 +328,7 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
     ];
     for err in [
         inner(true),
-        of(meets("restart")),
+        of_none(&[("order", meets("restart"))]),
         of(graph(&ends)),
         of(graph(ORDER)),
         check(&unbound),
@@ -342,7 +349,7 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
     for (from, to) in [("g4", "g5"), ("g5", "g6"), ("g6", "g7")] {
         graphs.push((from, wide(to)));
     }
-    let err = check(&obi(&graphs));
+    let err = of_none(&graphs);
     assert!(!err.contains("edges lead to"), "{err}");
 
     let shop = Shop::new(&meets("pay"));
@@ -818,19 +825,82 @@ fn with_each_a_graph_runs_for_each_value() {
     assert!(end.err.contains(both), "{end:?}");
 }
 
+/// A map for the input takes only an object, also if it names nothing (US77-037, OA31-044).
+/// A graph makes the call only with a value that the call alone takes.
 #[test]
-fn a_command_that_uses_no_input_runs_once_for_all_values() {
+fn an_empty_map_takes_no_value_that_is_no_object() {
+    let (url, requests) = counted("200 OK", "7".into());
+    let mut obi = paid_at(&url, "$");
+    for (step, binding) in [("pay", "pay.bank"), ("restart", "restart.cli")] {
+        obi["bindings"][binding]["data"]["input"] = json!({});
+        let name = format!("{step}s");
+        obi["operations"][&name] = json!({});
+        obi["bindings"][format!("{name}.graph")] = json!({"operation": name, "source": "graphs",
+            "data": graph(&[("$input", step), (step, "$output")])});
+    }
+    let desk = Shop::of(&obi);
+    let calls = || requests.load(Ordering::SeqCst) + desk.log().len();
+    for value in ["null", "{}", "[]", "\"o1\"", "{\"a\":1}"] {
+        let is_object = value.starts_with('{');
+        for operation in ["pay", "pays", "restart", "restarts"] {
+            let before = calls();
+            let end = desk.run(&["invoke", "shop.obi.json", operation, "--input", value]);
+            let case = format!("{operation} {value}: {end:?}");
+            assert_eq!(end.code == Some(0), is_object, "{case}");
+            assert_eq!(calls() - before, usize::from(is_object), "{case}");
+        }
+    }
+}
+
+/// Any number of objects can come to it, as it uses nothing of them. Another value cannot
+/// be sent, and stops the graph before that step (US77-037).
+#[test]
+fn a_command_whose_map_names_nothing_runs_once_for_all_objects() {
     let edges = [
         ("$input", "feed"),
         ("feed", "restart"),
         ("restart", "$output"),
     ];
-    let desk = Shop::new(&graph(&edges));
-    desk.write("feed.out", "1\n2\n3\n");
-    desk.write("restart.out", "again");
-    let end = desk.order(&[]);
-    assert_eq!((end.code, &*end.out), (Some(0), "\"again\"\n"), "{end:?}");
-    assert_eq!(desk.log(), ["feed o1", "restart "]);
+    let mut obi = obi(&[("order", graph(&edges))]);
+    for map in [json!({}), json!({"stdin": {"const": "now"}})] {
+        obi["bindings"]["restart.cli"]["data"]["input"] = map;
+        let desk = Shop::of(&obi);
+        desk.write("feed.out", "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n");
+        desk.write("restart.out", "again");
+        let end = desk.order(&[]);
+        assert_eq!((end.code, &*end.out), (Some(0), "\"again\"\n"), "{end:?}");
+        assert_eq!(desk.log(), ["feed o1", "restart "]);
+
+        desk.write("feed.out", "{\"n\":1}\n2\n{\"n\":3}\n");
+        let report = desk.fails(1);
+        assert_eq!(report["node"], "restart", "{report}");
+        assert_eq!(report["outcome"], "refused", "{report}");
+        assert!(report["calls"].get("restart").is_none(), "{report}");
+        assert_eq!(desk.log(), ["feed o1", "restart ", "feed o1"]);
+    }
+}
+
+/// The caller's own value is known, so that nothing begins beside such a step.
+#[test]
+fn a_known_value_that_an_empty_map_does_not_take_stops_the_graph_beforehand() {
+    let edges = [("$input", "pay"), ("$input", "pass"), ("pass", "restart")];
+    let pass = graph(&[("$input", "$output"), ("$input", "tell")]);
+    let mut obi = obi(&[("order", graph(&edges)), ("pass", pass)]);
+    for step in ["pay", "tell"] {
+        // They take any value.
+        obi["bindings"][format!("{step}.cli")]["data"]["input"] = json!("{'args':{'word':'x'}}");
+    }
+    obi["bindings"]["restart.cli"]["data"]["input"] = json!({});
+    let desk = Shop::of(&obi);
+    for more in [&[][..], &["--preflight"]] {
+        let end = desk.order(&[more, &["-F", "json"]].concat());
+        assert_eq!(end.code, Some(3), "{end:?}");
+        let report = json!({"cause": "call", "node": "restart", "outcome": "refused"});
+        assert_eq!(end.graph(), report, "{end:?}");
+        assert!(desk.log().is_empty());
+    }
+    desk.done(&["invoke", "shop.obi.json", "order", "--input", "{}"]);
+    assert_eq!(desk.log().len(), 3);
 }
 
 /// A payment that is at work when another branch fails is left to end.
@@ -1319,7 +1389,7 @@ fn paid_at(url: &str, output: &str) -> Value {
     }}});
     let bindings = obi["bindings"].as_object_mut().unwrap();
     bindings.remove("pay.cli");
-    let data = json!({"path": "/pay", "method": "post", "input": {}, "output": output});
+    let data = json!({"path": "/pay", "method": "post", "input": "{}", "output": output});
     let bank = json!({"operation": "pay", "source": "bank", "data": data});
     bindings.insert("pay.bank".into(), bank);
     obi
@@ -1560,7 +1630,7 @@ fn a_step_that_can_give_one_value_or_a_series_is_named_and_not_refused() {
                 "responses": {"200": {"description": "The log", "content": content}}}}}
         }}});
         obi["bindings"]["log.api"] = json!({"operation": "log", "source": "api",
-            "data": {"path": "/log", "method": "get", "input": {}}});
+            "data": {"path": "/log", "method": "get", "input": "{}"}});
         let desk = Shop::of(&obi);
         let checked = desk.run(&["validate", "shop.obi.json", "--kinds"]);
         assert_eq!(checked.code, Some(0), "{checked:?}");
@@ -1692,7 +1762,7 @@ fn a_graph_expects_a_series_only_where_no_other_answer_is_possible() {
         let mut data: Value = serde_json::from_str(more).unwrap();
         data["path"] = json!("/log");
         data["method"] = json!("get");
-        data["input"] = json!({});
+        data["input"] = json!("{}");
         obi["bindings"]["log.api"] = json!({"operation": "log", "source": "api", "data": data});
         let desk = Shop::of(&obi);
 

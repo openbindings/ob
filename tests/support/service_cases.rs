@@ -4,7 +4,7 @@ use crate::{command_id, commands, loopback::programs, service, syntax, task_fixt
 mod context;
 #[path = "service_kind.rs"]
 mod kinds;
-pub(crate) use kinds::{either_programs, elsewhere};
+pub(crate) use kinds::{either_programs, elsewhere, uses};
 use std::{
     fs,
     io::Write,
@@ -6032,5 +6032,39 @@ fn what_is_said_of_a_call_comes_from_the_provider_that_makes_it() {
         assert_eq!(looked.code, 0, "{job}: {}", looked.err);
         let named = "ob does not know how many values some steps take or give";
         assert_eq!(looked.err.contains(named), !own, "{job}: {}", looked.err);
+    }
+}
+
+/// A binding that uses nothing of its input takes any number of values, whatever else its
+/// kind says or leaves out.
+#[test]
+fn how_many_values_go_in_follows_from_what_a_binding_does_not_use() {
+    use crate::kinds::Unused;
+    let document = r#"{"openbindings":"0.2.0","operations":{"say":{},"all":{}},
+        "sources":{"some":{"kind":"fixture.uses"},"graph":{"kind":"local.operation-graph.r1"}},
+        "bindings":{"say.some":{"operation":"say","source":"some"},
+            "all.graph":{"operation":"all","source":"graph","data":{
+                "nodes":{"a":"say","b":"say"},
+                "edges":[["$input","a"],["$input","b"],["a","b"]]}}}}"#;
+    let document = openbindings::validate_document(document.as_bytes());
+    let document = document.unwrap().conformant().unwrap();
+    let binding = document.binding("all.graph").unwrap();
+    let data = binding.value().get("data").unwrap();
+    for (unused, unknown) in [
+        (Some(Unused::Any), "gives"),
+        (Some(Unused::Objects), "gives"),
+        (None, "takes or gives"),
+    ] {
+        let mut registry = crate::kinds::Registry::default();
+        uses(&mut registry, "fixture.uses", unused);
+        let said = service::unknowns(&binding, data, &registry);
+        let said: Vec<_> = said.iter().map(|(_, said)| said).collect();
+        let line = |step| format!("ob does not know how many values step \"{step}\" {unknown}. ");
+        assert_eq!(said.len(), 2, "{unused:?}: {said:?}");
+        for (said, step) in said.iter().zip(["a", "b"]) {
+            assert!(said.starts_with(&line(step)), "{unused:?}: {said}");
+        }
+        let met = service::meetings(&binding, data, &registry, &mut service::TakeOne::new());
+        assert!(met.is_empty(), "{unused:?}: {met:?}");
     }
 }

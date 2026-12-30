@@ -160,6 +160,14 @@ impl Stop {
         let why = "several values come to it, and it takes one";
         Self::said(Cause::Several, why)
     }
+    /// As the call itself would refuse the value, before anything is done.
+    pub(crate) fn no_object() -> Self {
+        let why = "a value that is no object comes to it, and it takes only objects";
+        Self {
+            message: Some(why.into()),
+            ..Self::refused(None)
+        }
+    }
     pub(crate) fn not_taken() -> Self {
         Self::said(
             Cause::NotTaken,

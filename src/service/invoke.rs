@@ -1296,7 +1296,7 @@ pub(super) fn steps_tell(steps: impl Fn() -> graph::SoFar + 'static) {
 }
 /// The prepared graph values, capped at two, or the input failure we
 /// already saw while looking for the first value.
-pub(super) fn graph_input() -> std::result::Result<u8, graph::Said> {
+pub(super) fn graph_input() -> std::result::Result<ob_graph::Known, graph::Said> {
     INVOKE_DEADLINE.with(|deadline| deadline.graph_input.borrow().clone())
 }
 /// Ends when the input of the call that this is part of breaks off, and says why.
@@ -1555,7 +1555,7 @@ struct Deadline {
     /// Tells how far a graph got, in lines.
     steps: RefCell<Option<Steps>>,
     /// What was known about graph input before dispatch.
-    graph_input: RefCell<std::result::Result<u8, graph::Said>>,
+    graph_input: RefCell<std::result::Result<ob_graph::Known, graph::Said>>,
     /// Why the input of a graph broke off.
     input_broke: RefCell<Option<graph::Said>>,
     input_changed: tokio::sync::Notify,
@@ -1812,7 +1812,7 @@ impl Deadline {
             guard: RefCell::default(),
             steps_calls: RefCell::default(),
             steps: RefCell::default(),
-            graph_input: RefCell::new(Ok(0)),
+            graph_input: RefCell::new(Ok(ob_graph::Known::default())),
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
             outlived: RefCell::default(),
@@ -2228,7 +2228,7 @@ async fn execute(
                 hints: error.hint.iter().cloned().collect(),
                 ..graph::Said::default()
             }),
-            None => Ok(input::prepared_count(&inputs)),
+            None => Ok(input::prepared(&inputs)),
         };
         *call.deadline.graph_input.borrow_mut() = prepared;
     }

@@ -11,7 +11,7 @@ use crate::{
     json::quoted,
     kinds::{
         self, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
-        Explanation, InvocationBindingCheck, Provider, Registry,
+        Explanation, InvocationBindingCheck, Provider, Registry, Unused,
     },
     network::address::HandedOut,
     output::Warning,
@@ -509,13 +509,15 @@ fn source_data(binding: &Binding) -> Option<(String, String)> {
 }
 /// How many input values one call takes, as far as its kind says.
 pub(super) fn takes(provider: &Provider, binding: &Binding) -> Takes {
-    let uses = provider.used_input(binding);
     match provider.one_input_per_call() {
         // Only support that comes with ob says whether it takes one.
         _ if provider.origin() != "built-in" => Takes::NotSaid,
-        true if uses.is_some_and(|members| members.is_empty()) => Takes::Nothing,
-        true => Takes::One,
-        false => Takes::NotSaid,
+        one => match provider.unused_input(binding) {
+            Some(Unused::Any) => Takes::Nothing,
+            Some(Unused::Objects) => Takes::Objects,
+            None if one => Takes::One,
+            None => Takes::NotSaid,
+        },
     }
 }
 /// How many values one call gives, as far as its kind says.
@@ -708,7 +710,7 @@ impl Graphs {
         let graph = read(&binding).map_err(|why| refused(Cause::Graph, &why))?;
         // If the input already broke off, a count of the complete
         // values before the break cannot explain why the call stops.
-        let count = invoke::graph_input().map_err(|said| {
+        let known = invoke::graph_input().map_err(|said| {
             let stop = Stop::said(Cause::Input, &*said.message);
             session.failed.borrow_mut().push((None, said));
             session.end(Ending::Refused, &Report::refused(stop))
@@ -720,7 +722,7 @@ impl Graphs {
                 tokio::time::pause();
                 tokio::time::sleep(TIME.0).await;
             }
-            look_with_input(&session.binding, graph, session, limits(), count).await
+            look_with_input(&session.binding, graph, session, limits(), known).await
         };
         let looked = in_time(looked, (!invoke::has_deadline()).then_some(LOOK)).await;
         let nest = looked.map_err(|report| {

@@ -85,7 +85,9 @@ The source has the kind and no `data`. The binding's `data` has these members:
 | `each` | Optional. `true` runs the graph [once for each value](#several-values) |
 
 A step gets exactly the value that the step before it gave. If the two do not
-fit, put the change in a binding's `input` or `output`, not in the graph. A graph
+fit, put the change in a binding's `input` or `output`, not in the graph. For a command
+or an HTTP call that needs nothing of the value, set `input` to the text `"{}"`. A map
+that names no member takes only objects, in any number. A graph
 holds no conditions and cannot name a binding: each step uses the one binding of
 its operation that `ob` can call. If it passes over another one, it says so before the
 first step, and in `--preflight`.

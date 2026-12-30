@@ -6,7 +6,7 @@ use super::{
     Address, AnotherValue, BindingCheck, BindingProblem, CallData, CallEnd, Destination, Ending,
     Exchange, Explanation, Given, Held, LeadsTo, LeftTask, NoStart, Outlined, Planned,
     ProgramTrouble, Provider, ProviderError, Reach, Recalled, Registry, RunsFor, RunsPrograms,
-    Sent, Uncallable, Unchecked, exchange::MessageMask, usage_r1::last_lines,
+    Sent, Uncallable, Unchecked, Unused, exchange::MessageMask, usage_r1::last_lines,
 };
 use crate::text;
 use mcp_streamable_http::address::Address as HttpAddress;
@@ -121,6 +121,11 @@ pub fn register<S: Servers + 'static>(registry: &mut Registry, servers: S) {
         .with_used_input(Rc::new(|binding| {
             let takes = read_request(binding.data().as_ref()).ok()?.takes_input();
             (!takes).then(BTreeSet::new)
+        }))
+        // Its data has a place for the value, or says that there is none.
+        .with_unused_input(Rc::new(|binding| {
+            let takes = read_request(binding.data().as_ref()).ok()?.takes_input();
+            (!takes).then_some(Unused::Any)
         }))
         .with_several_outputs(Rc::new(|binding| {
             Some(match read_request(binding.data().as_ref()).ok()? {

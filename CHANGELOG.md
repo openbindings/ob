@@ -998,6 +998,9 @@ and is not kept.
 - A graph takes a series from an OpenAPI call for certain only where no other success is
   possible: `default`, `responseRecords` and `failure` now count as the kinds say. With
   `each`, a known value shows a conflict before the first step.
+- A step whose binding has a map for its `input` that names no member takes any number of
+  objects, and no other value, as a direct call does. Before, a graph dropped a text or
+  `null` and made the call. Set `input` to the text `"{}"` to take any one value.
 - What `ob` says before a call about the steps of a graph, and what `ob context set`
   offers, follows the provider that makes the call, not one that comes first for a pull.
 - An error about a security scheme that is not well formed names the place where the

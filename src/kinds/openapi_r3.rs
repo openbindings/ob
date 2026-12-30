@@ -11,7 +11,7 @@ mod validation;
 pub use validation::invocation_problem_message;
 
 use super::provider::Election;
-use super::{Exchange, KindFailure, Provider, ProviderError, Registry, SourceNote, Takes};
+use super::{Exchange, KindFailure, Provider, ProviderError, Registry, SourceNote, Takes, Unused};
 use dynamic_openapi_client::{
     exact,
     inspect::{Edition, Method},
@@ -679,6 +679,11 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 let takes = openbindings_openapi::input_members(binding.value().get("data")?)?;
                 let names = takes.names.into_iter().map(|name| name.into_owned());
                 (!takes.rest).then(|| names.collect())
+            }))
+            // A map takes only an object (OA31-044).
+            .with_unused_input(Rc::new(|binding| {
+                let takes = openbindings_openapi::input_members(binding.value().get("data")?)?;
+                (!takes.rest && takes.names.is_empty()).then_some(Unused::Objects)
             }))
             .with_binding_check(check.clone())
             .with_reach(Rc::new(description::reach))
