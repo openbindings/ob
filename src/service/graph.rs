@@ -90,6 +90,8 @@ pub(crate) struct Step {
     name: String,
     /// The run of the graph.
     around: Run,
+    /// The caller of the graph gave it a deadline, which ends its steps too.
+    has_deadline: bool,
     /// The one copy that everything in the graph is of.
     document: ConformantDocument,
     handed_out: Option<HandedOut>,
@@ -101,6 +103,8 @@ pub(crate) struct Step {
     waits: OnceLock<invoke::Waiting>,
     /// Something was sent or started, or may have been.
     acted: Arc<AtomicBool>,
+    /// The run of the call ended, and ob knows that the call was not sent.
+    not_sent: AtomicBool,
     /// The input values that the current attempt has.
     accepted: AtomicUsize,
     /// Those that a call which ended well had taken.
@@ -120,6 +124,7 @@ impl Step {
         Self {
             name,
             around: Run::here(),
+            has_deadline: invoke::has_deadline(),
             document: session.document.clone(),
             handed_out: invoke::handed_out().expect("a graph runs in a call"),
             allowed: session.allowed.clone(),
@@ -128,6 +133,7 @@ impl Step {
             tells,
             waits: OnceLock::new(),
             acted: Arc::default(),
+            not_sent: AtomicBool::default(),
             accepted: AtomicUsize::default(),
             taken: AtomicUsize::default(),
             chosen: OnceLock::new(),
@@ -135,6 +141,9 @@ impl Step {
             gave_up: OnceLock::new(),
             tasks: OnceLock::new(),
         }
+    }
+    pub(super) fn has_deadline(&self) -> bool {
+        self.has_deadline
     }
     pub(super) fn document(&self) -> &ConformantDocument {
         &self.document
@@ -191,15 +200,19 @@ impl Step {
     pub(super) fn accepted(&self) {
         self.accepted.fetch_add(1, Ordering::Relaxed);
     }
+    /// Of a call that was cut off and does not go on.
+    fn did_nothing(&self) -> bool {
+        self.not_sent.load(Ordering::SeqCst) || !self.acted.load(Ordering::SeqCst)
+    }
     fn may_go_on(&self) -> bool {
         self.gave_up.get() != Some(&false)
     }
     /// Of a call that was cut off: what it was still waiting for, for a person.
     fn waited(&self) -> Option<String> {
         let what = self.waits.get()?.get()?;
-        let sent = match self.acted.load(Ordering::SeqCst) {
-            true => "",
-            false => ". Its call was not sent",
+        let sent = match self.did_nothing() {
+            true => ". Its call was not sent",
+            false => "",
         };
         let name = &self.name;
         Some(match what {
@@ -293,7 +306,7 @@ struct Ended {
 struct Failed {
     code: String,
     data: Option<JsonValue>,
-    /// ob knows that the call was not sent or run.
+    /// ob knows that the call was not sent or run, whatever opened the way for it.
     nothing_done: bool,
     /// ob let nothing begin.
     not_begun: bool,
@@ -304,7 +317,8 @@ impl From<Error> for Failed {
         let mut details = error.details;
         details.extend(error.report.text_details);
         Self {
-            nothing_done: error.status == 2 && error.report.may_have_taken_effect != Some(true),
+            nothing_done: (error.status == 2 || error.report.call_not_sent)
+                && error.report.may_have_taken_effect != Some(true),
             not_begun: error.report.not_begun,
             code: match error.code.is_empty() {
                 true => error.report.code.unwrap_or("ERR_INVOKE_FAILED").into(),
@@ -509,13 +523,15 @@ fn source_data(binding: &Binding) -> Option<(String, String)> {
 }
 /// How many input values one call takes, as far as its kind says.
 pub(super) fn takes(provider: &Provider, binding: &Binding) -> Takes {
-    let uses = provider.used_input(binding);
     match provider.one_input_per_call() {
         // Only support that comes with ob says whether it takes one.
         _ if provider.origin() != "built-in" => Takes::NotSaid,
-        true if uses.is_some_and(|members| members.is_empty()) => Takes::Nothing,
-        true => Takes::One,
-        false => Takes::NotSaid,
+        one => match provider.unused_input(binding) {
+            // Its call gets no value, so what a direct call could be given is no matter.
+            Some(_) => Takes::Nothing,
+            None if one => Takes::One,
+            None => Takes::NotSaid,
+        },
     }
 }
 /// How many values one call gives, as far as its kind says.
@@ -569,7 +585,8 @@ pub(crate) fn unknowns<'a>(
         };
         let (mut no_takes, mut no_gives) = (false, false);
         for binding in document.operation(operation)?.bindings() {
-            if let Some(provider) = registry.get(&binding.source().kind())
+            // The one that makes the call. Another one can come first for a pull.
+            if let Some(provider) = registry.for_invoke(&binding.source().kind())
                 && !provider.makes_calls()
             {
                 no_takes |= takes(provider, &binding) == Takes::NotSaid;
@@ -615,7 +632,7 @@ fn takes_one(
     let bindings = bindings.unwrap_or_default();
     let one = !bindings.is_empty()
         && bindings.iter().all(|binding| {
-            let Some(provider) = registry.get(&binding.source().kind()) else {
+            let Some(provider) = registry.for_invoke(&binding.source().kind()) else {
                 return false;
             };
             if !provider.makes_calls() {
@@ -707,7 +724,7 @@ impl Graphs {
         let graph = read(&binding).map_err(|why| refused(Cause::Graph, &why))?;
         // If the input already broke off, a count of the complete
         // values before the break cannot explain why the call stops.
-        let count = invoke::graph_input().map_err(|said| {
+        let known = invoke::graph_input().map_err(|said| {
             let stop = Stop::said(Cause::Input, &*said.message);
             session.failed.borrow_mut().push((None, said));
             session.end(Ending::Refused, &Report::refused(stop))
@@ -719,7 +736,7 @@ impl Graphs {
                 tokio::time::pause();
                 tokio::time::sleep(TIME.0).await;
             }
-            look_with_input(&session.binding, graph, session, limits(), count).await
+            look_with_input(&session.binding, graph, session, limits(), known).await
         };
         let looked = in_time(looked, (!invoke::has_deadline()).then_some(LOOK)).await;
         let nest = looked.map_err(|report| {
@@ -870,9 +887,13 @@ impl Drop for Session {
         let cut_off = !self.over.get();
         let mut go_on = BTreeSet::new();
         for step in self.left.take() {
-            if step.may_go_on() {
+            let goes_on = step.may_go_on();
+            if goes_on {
                 go_on.insert(step.name.clone());
-            } else if cut_off && !step.acted.load(Ordering::SeqCst) {
+            }
+            // What goes on of a call that was not sent only opened the way for it.
+            let known = !goes_on || step.not_sent.load(Ordering::SeqCst);
+            if cut_off && known && step.did_nothing() {
                 step.tells.did_nothing();
             }
             let mut waited = self.waited.borrow_mut();
@@ -1043,8 +1064,12 @@ impl Session {
                 let mut words = words.expect("ob wrote these words");
                 let (_, words) = words.remove_subcommand().expect("they name a command");
                 let result = super::invoke(&words, &warnings);
+                let failed = result.err().map(Failed::from);
+                // Nobody reads the error of a call that was cut off.
+                let nothing_done = failed.as_ref().is_some_and(|it| it.nothing_done);
+                step.not_sent.store(nothing_done, Ordering::SeqCst);
                 *end.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ended {
-                    failed: result.err().map(Failed::from),
+                    failed,
                     warnings: warnings.into_added(),
                 });
                 let _ = step.gave_up.set(Run::here().gave_up());
@@ -1448,3 +1473,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/step_deadline.rs"]
+mod step_deadline;

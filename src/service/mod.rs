@@ -18,9 +18,9 @@ pub(crate) use graph::{
 #[cfg(test)]
 pub(crate) use invoke::expire_invocation;
 pub(crate) use invoke::{
-    ContextNeed, OwnRequest, allow_program, answered_by_deadline, bar_call, bars_programs,
-    confirm_call, delivered, handed_out, has_deadline, invocation_checkpoint, itself, leaves_task,
-    noticed, refresh_preflight, saved_file_hint, without_a_call,
+    ContextNeed, OwnRequest, allow_program, answer_limit, answered_by_deadline, bar_call,
+    bars_programs, confirm_call, delivered, handed_out, has_deadline, invocation_checkpoint,
+    itself, leaves_task, noticed, refresh_preflight, saved_file_hint, without_a_call,
 };
 #[cfg(test)]
 pub(crate) use invoke::{in_a_call, in_a_call_from};
@@ -150,6 +150,9 @@ struct ReportFacts {
     binding: Option<String>,
     source: Option<String>,
     may_have_taken_effect: Option<bool>,
+    /// What was sent or started only opened the exchange that the call needs, so the call
+    /// did nothing.
+    call_not_sent: bool,
     diagnostic: Option<serde_json::Map<String, serde_json::Value>>,
     context_rejected: bool,
     challenge: Option<openbindings::JsonValue>,

@@ -4,7 +4,6 @@ use crate::{
         credential_parts,
     },
     network::{
-        self,
         address::{Barred, Outside},
         proxy::{self, Route},
     },
@@ -59,7 +58,7 @@ impl RequestLimits {
     fn current() -> Self {
         Self {
             connect: CONNECT_LIMIT,
-            answer: (!service::has_deadline()).then_some(network::DEADLINE),
+            answer: service::answer_limit(),
         }
     }
     fn configure(self, builder: ClientBuilder) -> ClientBuilder {

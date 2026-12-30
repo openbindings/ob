@@ -995,6 +995,17 @@ and is not kept.
 
 ### Fixed
 
+- A graph takes a series from an OpenAPI call for certain only where no other success is
+  possible: `default`, `responseRecords` and `failure` now count as the kinds say. With
+  `each`, a known value shows a conflict before the first step.
+- With `ob invoke --timeout`, a step of a graph waits for an answer as long as a direct call
+  does. Before, `ob` gave up on it after 30 seconds.
+- A step of a graph whose MCP server never got the call counts as one without effect, also
+  where the graph is stopped while the session opens. Before, it may have acted.
+- A step of a graph takes a value of more than 32 MiB from an earlier step. Before, the
+  graph ended with an error about an `--input` that nobody had given.
+- What `ob` says before a call about the steps of a graph, and what `ob context set`
+  offers, follows the provider that makes the call, not one that comes first for a pull.
 - An error about a security scheme that is not well formed names the place where the
   description declares it, also in Swagger 2.0 and for a requirement that an
   operation inherits.

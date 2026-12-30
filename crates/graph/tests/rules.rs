@@ -1,8 +1,8 @@
 //! The rules of a graph, with suppliers that a table plays. The numbers are
 //! those of the candidate text.
 use ob_graph::{
-    Calls, Cause, Count, Ending, Found, Gives, Graph, Input, Ledger, Limits, Names, Nest, Node,
-    Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, Unsaid, look, look_with_input, run,
+    Calls, Cause, Count, Ending, Found, Gives, Graph, Input, Known, Ledger, Limits, Names, Nest,
+    Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, Unsaid, look, look_with_input, run,
 };
 use openbindings::JsonValue;
 use std::{
@@ -1899,6 +1899,47 @@ async fn a_graph_within_a_stopped_run_ends_what_it_began_and_begins_nothing() {
     assert_eq!(ran.out, ["1"]);
 }
 
+/// A stop reaches every level, also where a graph holds nothing but another one, all of
+/// whose input is there. What works may finish, and what would follow never begins, also
+/// if it would have got nothing (OG-033).
+#[tokio::test(start_paused = true)]
+async fn a_stop_goes_through_graphs_that_hold_only_a_graph() {
+    let check = Does {
+        before: 10,
+        ends: failed,
+        ..does(&[])
+    };
+    for receipt in [&["1"][..], &[]] {
+        let pay = Does {
+            before: 50,
+            ..does(receipt)
+        };
+        let lab = Lab::of(&[("check", check.clone()), ("pay", pay)])
+            .with(
+                "y",
+                graph(&[("$input", "pay"), ("pay", "book"), ("book", "$output")]),
+            )
+            .with("x", graph(&[("$input", "y"), ("y", "$output")]))
+            .with("w", graph(&[("$input", "x"), ("x", "$output")]));
+        let mut report = r#"{"cause":"cancelled","calls":{"pay":{"completed":1}}}"#.to_owned();
+        for top in ["y", "x", "w"] {
+            let main = graph(&[("$input", "check"), ("$input", top), (top, "$output")]);
+            let began = tokio::time::Instant::now();
+            let ran = ran(main, &["1"], &lab).await;
+            let took = began.elapsed().as_millis();
+            let within = format!(r#""within":[{{"node":"{top}","report":{report}}}],"calls":{{"#);
+            let calls = format!(r#""{top}":{{"mayHaveActed":1}}}}}}"#);
+            let all = format!(r#"{within}"check":{{"mayHaveActed":1}},{calls}"#);
+            assert!(ran.failed().1.ends_with(&all), "{}", ran.failed().1);
+            let said = lab.said();
+            assert!(said.iter().any(|it| it.starts_with("pay ")), "{said:?}");
+            assert!(!said.iter().any(|it| it.starts_with("book ")), "{said:?}");
+            assert!(ran.out.is_empty() && (50..1000).contains(&took), "{took}");
+            report = format!(r#"{{"cause":"cancelled",{within}{calls}"#);
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_second_value_from_a_binding_that_gives_one_goes_nowhere() {
     let lab = Lab::of(&[("a", does(&["1", "2"]))]);
@@ -2001,6 +2042,38 @@ async fn whatever_comes_to_a_binding_that_uses_no_input_is_taken() {
     assert_eq!(lab.said(), ["many gets nothing", "restart gets nothing"]);
     ran(behind("none"), &[], &lab).await.end.unwrap();
     assert_eq!(lab.said(), ["none gets nothing"]);
+}
+
+/// Whether they are objects or not (OG-029, OG-052), also where the caller's are known.
+#[tokio::test(start_paused = true)]
+async fn a_binding_that_uses_no_input_takes_values_of_any_type() {
+    let restart = Does {
+        takes: Takes::Nothing,
+        ..does(&["1"])
+    };
+    let feed = Does {
+        gives: Gives::Several,
+        ..does(&["{}", "null", "[]", "2"])
+    };
+    let lab = Lab::of(&[("restart", restart), ("feed", feed)]);
+    let order = graph(&[
+        ("$input", "feed"),
+        ("feed", "restart"),
+        ("restart", "$output"),
+    ]);
+    ran(order, &[], &lab).await.end.unwrap();
+    assert_eq!(lab.said(), ["feed gets nothing", "restart gets nothing"]);
+
+    let lab = lab.with("pass", graph(&[("$input", "$output"), ("$input", "act")]));
+    let edges = [("$input", "pass"), ("pass", "restart")];
+    let known = Known {
+        count: 1,
+        no_object: true,
+    };
+    for order in [graph(&edges), each(&edges)] {
+        let looked = look_with_input("main", order, &lab, LIMITS, known).await;
+        looked.unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -2840,6 +2913,81 @@ async fn guaranteed_returns_survive_visible_nesting() {
         assert_eq!(plain(&report), r#"{"cause":"several","node":"gate"}"#);
         assert!(lab.said().is_empty());
     }
+}
+
+/// With `each`, a run gets exactly one value, so that what is certain for one is known
+/// before the first run. Without a value there is no run.
+#[tokio::test(start_paused = true)]
+async fn a_known_input_counts_for_each_run() {
+    let pass = graph(&[("$input", "$output"), ("$input", "sink")]);
+    // One value comes back twice from one call.
+    let twice = graph(&[
+        ("$input", "$output"),
+        ("$input", "pass"),
+        ("pass", "$output"),
+    ]);
+    let edges = [("$input", "twice"), ("twice", "gate"), ("$input", "act")];
+    let lab = || {
+        Lab::of(&[("act", stream())])
+            .with("pass", pass.clone())
+            .with("twice", twice.clone())
+    };
+    let several = r#"{"cause":"several","node":"gate"}"#;
+    for (order, inner) in [
+        (each(&edges), twice.clone()),
+        // The same where the graph within is the one that has `each`.
+        (
+            graph(&edges),
+            each(&[
+                ("$input", "$output"),
+                ("$input", "pass"),
+                ("pass", "$output"),
+            ]),
+        ),
+    ] {
+        for minimum in [1, 2, u8::MAX] {
+            let lab = lab().with("twice", inner.clone());
+            let report = look_with_input("main", order.clone(), &lab, LIMITS, minimum)
+                .await
+                .unwrap_err();
+            assert_eq!(plain(&report), several, "{minimum}");
+            assert!(lab.said().is_empty());
+        }
+    }
+
+    // No value is no run, and then all of it ends well.
+    let lab_of_none = lab();
+    let nest = look_with_input("main", each(&edges), &lab_of_none, LIMITS, 0)
+        .await
+        .unwrap();
+    ran_in(&nest, &[], &lab_of_none, 5).await.end.unwrap();
+    assert!(lab_of_none.said().is_empty());
+
+    // The conflict comes before a context that is missing, which counts without a value.
+    let locked = each(&[&edges[..], &[("$input", "locked")]].concat());
+    let known = look_with_input("main", locked.clone(), &lab(), LIMITS, 1).await;
+    assert_eq!(plain(&known.unwrap_err()), several);
+    let unknown = look_with_input("main", locked, &lab(), LIMITS, 0).await;
+    assert!(unknown.unwrap_err().challenge().is_some());
+
+    // Two runs with one value each give two, which only the graph around them joins.
+    let around = graph(&[("$input", "pass"), ("pass", "gate")]);
+    let lab = Lab::default().with("pass", each(&[("$input", "$output"), ("$input", "sink")]));
+    look_with_input("main", around.clone(), &lab, LIMITS, 1)
+        .await
+        .unwrap();
+    let report = look_with_input("main", around, &lab, LIMITS, 2).await;
+    assert_eq!(plain(&report.unwrap_err()), several);
+
+    // What can end well is not refused: each run has one value for a step that takes one.
+    let lab = Lab::of(&[("gate", does(&["7"]))]).with("pass", pass);
+    let order = each(&[("$input", "pass"), ("pass", "gate"), ("gate", "$output")]);
+    let nest = look_with_input("main", order, &lab, LIMITS, 2)
+        .await
+        .unwrap();
+    let ran = ran_in(&nest, &["1", "2"], &lab, 5).await;
+    ran.end.unwrap();
+    assert_eq!(ran.out, ["7", "7"]);
 }
 
 #[tokio::test(start_paused = true)]

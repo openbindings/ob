@@ -16,7 +16,7 @@ use std::{
 
 use crate::kinds::{
     CallEnd, Carried, Content, Diagnosed, Exchange, Explanation, Hop, LeadsTo, LeftTask, Planned,
-    Provider, Registry, RunsFor, RunsPrograms, Shown,
+    Provider, Registry, RunsFor, RunsPrograms, Shown, Unused,
 };
 use crate::task_fixture::{self, KIND, RECORDED_KIND};
 use crate::{network::address::HandedOut, service::handed_out};
@@ -161,7 +161,45 @@ pub(super) fn registry() -> Registry {
                 .with_carrier(Rc::new(move |error| carrier.carried(error))),
         );
     }
+    if let Ok(job) = std::env::var(ELSEWHERE) {
+        elsewhere(&mut registry, openbindings_openapi::KIND_32, &job);
+    }
     registry
+}
+/// The job that somebody else's provider comes first for.
+pub(super) const ELSEWHERE: &str = "OB_SERVICE_FIXTURE_ELSEWHERE";
+/// Lets a delegate come before ob's own support of `kind` for this one job.
+pub(crate) fn elsewhere(registry: &mut Registry, kind: &'static str, job: &str) {
+    let provider = Provider::new(kind, "d_else", Rc::new(Description(kind)));
+    let fixture = Rc::new(Fixture(kind, Default::default()));
+    registry.register(match job {
+        "pull" => provider.with_puller(fixture, 9),
+        _ => provider.with_invoker(fixture, 9),
+    });
+}
+/// Support that comes with ob for a kind, and says no more than what of an input it uses.
+pub(crate) fn uses(registry: &mut Registry, kind: &'static str, unused: Option<Unused>) {
+    let fixture = Rc::new(Fixture(kind, Default::default()));
+    let provider = Provider::new(kind, "built-in", Rc::new(Description(kind)))
+        .with_invoker(fixture, 0)
+        .with_unused_input(Rc::new(move |_| unused));
+    registry.register(provider);
+}
+impl openbindings_source_pull::SourcePuller for Fixture {
+    type Error = std::io::Error;
+    type Pull<'a> = Ready<
+        Result<
+            openbindings_source_pull::PullOutcome,
+            openbindings_source_pull::PullFailure<std::io::Error>,
+        >,
+    >;
+    fn handle_pull_source(
+        &self,
+        _: openbindings_source_pull::PullRequest,
+        _: CancellationToken,
+    ) -> Self::Pull<'_> {
+        panic!("no test of a call pulls")
+    }
 }
 /// What [EITHER_KIND] tells of its programs and of its other calls.
 pub(crate) fn either_programs() -> RunsPrograms {
@@ -946,7 +984,12 @@ impl BindingInvoker for Fixture {
                         all.push(value.text().into_owned());
                     }
                     std::fs::write("gathered", "").unwrap();
-                    io.send(output(&format!("[{}]", all.join(",")))).await?;
+                    // It can be longer than any one of them.
+                    let mut limits = openbindings::JsonLimits::default();
+                    limits.max_bytes = usize::MAX;
+                    let all = format!("[{}]", all.join(",")).into_bytes();
+                    let all = JsonValue::parse_owned_with_limits(all, limits).unwrap();
+                    io.send(all).await?;
                 }
                 // Failures whose errors carry nothing: what the kind's
                 // transport recorded says what happened.

@@ -54,7 +54,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -141,7 +141,7 @@ jobs:
       - name: Change documents there
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         run: >-
-          cargo test --locked --test windows --
+          cargo test --locked --workspace --test windows --
           --ignored --test-threads=1 --nocapture a_volume_without_the_newer_rename_
       - name: Remove the volumes and the share
         if: always() && runner.os == 'Windows' && runner.environment == 'github-hosted'

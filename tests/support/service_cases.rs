@@ -4,7 +4,7 @@ use crate::{command_id, commands, loopback::programs, service, syntax, task_fixt
 mod context;
 #[path = "service_kind.rs"]
 mod kinds;
-pub(crate) use kinds::either_programs;
+pub(crate) use kinds::{either_programs, elsewhere, uses};
 use std::{
     fs,
     io::Write,
@@ -5942,4 +5942,181 @@ fn a_step_can_take_several_values() {
         "{}",
         run.err
     );
+}
+
+/// What a step gives can be longer than what ob reads from the caller. The next step takes
+/// it all the same, alone and as one of several.
+#[test]
+fn a_step_can_take_a_longer_value_than_the_caller_may_give() {
+    use serde_json::json;
+    let d = Dir::new();
+    let steps = [
+        ("left", "echo"),
+        ("right", "echo"),
+        ("small", "discard-input"),
+        ("join", "gather"),
+        ("alone", "echo"),
+        ("last", "gather"),
+    ];
+    let mut document = json!({
+        "openbindings": "0.2.0",
+        "operations": {"all": {}},
+        "sources": {
+            "echo": {"kind": "fixture.echo"},
+            "graph": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {"all.graph": {"operation": "all", "source": "graph", "data": {
+            "nodes": {},
+            "edges": [["$input", "left"], ["$input", "right"], ["$input", "small"],
+                ["left", "join"], ["right", "join"], ["join", "alone"],
+                ["alone", "last"], ["small", "last"], ["last", "$output"]]
+        }}}
+    });
+    for (step, does) in steps {
+        document["operations"][step] = json!({});
+        document["bindings"][format!("{step}.echo")] =
+            json!({"operation": step, "source": "echo", "data": does});
+        document["bindings"]["all.graph"]["data"]["nodes"][step] = json!(step);
+    }
+    fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+    let call = |bytes: usize| {
+        let text = "a".repeat(bytes - 2);
+        fs::write(d.path("long.json"), format!("\"{text}\"")).unwrap();
+        let words = ["invoke", "graph.obi.json", "all", "--input", "@long.json"];
+        let run = d.run(&words, "");
+        let err: String = run.err.chars().take(2000).collect();
+        (run.code, run.out.len(), err)
+    };
+    // Two of these are more than the caller's 32 MiB.
+    let bytes = 17 << 20;
+    let (code, out, err) = call(bytes);
+    assert_eq!((code, out), (0, 2 * bytes + "[[,],1]\n".len()), "{err}");
+    let (code, out, err) = call((32 << 20) + 1);
+    assert_eq!((code, out), (2, 0), "{err}");
+    assert!(err.contains("32 MiB"), "{err}");
+}
+
+/// Another provider can come first for a pull, or for a call. What ob says of the steps
+/// of a graph, and what it stores for calls, follows the one that makes the call.
+#[test]
+fn what_is_said_of_a_call_comes_from_the_provider_that_makes_it() {
+    use serde_json::json;
+    let d = Dir::new();
+    let json = json!({"200": {"description": "d", "content": {"application/json": {}}}});
+    let document = json!({
+        "openbindings": "0.2.0",
+        "operations": {"both": {}, "read": {}},
+        "sources": {
+            "api": {"kind": openbindings_openapi::KIND_32, "data": {"document": {
+                "openapi": "3.2.0", "info": {"title": "t", "version": "1"},
+                "servers": [{"url": "https://a.test"}],
+                "paths": {"/read": {"get": {"responses": json}}}}}},
+            "graph": {"kind": "local.operation-graph.r1"}
+        },
+        "bindings": {
+            "read.api": {"operation": "read", "source": "api",
+                "data": {"path": "/read", "method": "get"}},
+            "both.graph": {"operation": "both", "source": "graph", "data": {
+                "nodes": {"left": "read", "right": "read", "join": "read"},
+                "edges": [["$input", "left"], ["$input", "right"], ["left", "join"], ["right", "join"]]
+            }}
+        }
+    });
+    fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
+    let document = openbindings::validate_document(document.to_string().as_bytes());
+    let document = document.unwrap().conformant().unwrap();
+    let binding = document.binding("both.graph").unwrap();
+    // ob's own support says that one value goes in and one comes out. The other says nothing.
+    for (job, own) in [("", true), ("pull", true), ("invoke", false)] {
+        let mut registry = kinds::registry();
+        let run = |args: &[&str], input: &str| {
+            let mut command = d.command(args);
+            if !job.is_empty() {
+                command.env(kinds::ELSEWHERE, job);
+            }
+            let mut child = command.spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).unwrap();
+            drop(stdin);
+            Run::from_output(child.wait_with_output().unwrap())
+        };
+        if !job.is_empty() {
+            elsewhere(&mut registry, openbindings_openapi::KIND_32, job);
+        }
+        let data = binding.value().get("data").unwrap();
+        let unknown = service::unknowns(&binding, data, &registry);
+        assert_eq!(unknown.is_empty(), own, "{job}: {unknown:?}");
+        let met = service::meetings(&binding, data, &registry, &mut service::TakeOne::new());
+        assert_eq!(met.is_empty(), !own, "{job}: {met:?}");
+
+        let choice = r#"{"server":{"url":"https://a.test"}}"#;
+        let set = [
+            "context",
+            "set",
+            "graph.obi.json",
+            "api",
+            "--all-operations",
+            "--dry-run",
+            "-",
+        ];
+        let stored = run(&set, choice);
+        assert_eq!(
+            stored.code,
+            if own { 0 } else { 2 },
+            "{job}: {}",
+            stored.err
+        );
+        let none = "names no choice ob stores for an operation";
+        assert_eq!(stored.err.contains(none), !own, "{job}: {}", stored.err);
+
+        // What the call itself goes by.
+        let looked = run(
+            &[
+                "invoke",
+                "graph.obi.json",
+                "both",
+                "--input",
+                "1",
+                "--preflight",
+            ],
+            "",
+        );
+        assert_eq!(looked.code, 0, "{job}: {}", looked.err);
+        let named = "ob does not know how many values some steps take or give";
+        assert_eq!(looked.err.contains(named), !own, "{job}: {}", looked.err);
+    }
+}
+
+/// A binding that uses nothing of its input takes any number of values, whatever else its
+/// kind says or leaves out.
+#[test]
+fn how_many_values_go_in_follows_from_what_a_binding_does_not_use() {
+    use crate::kinds::Unused;
+    let document = r#"{"openbindings":"0.2.0","operations":{"say":{},"all":{}},
+        "sources":{"some":{"kind":"fixture.uses"},"graph":{"kind":"local.operation-graph.r1"}},
+        "bindings":{"say.some":{"operation":"say","source":"some"},
+            "all.graph":{"operation":"all","source":"graph","data":{
+                "nodes":{"a":"say","b":"say"},
+                "edges":[["$input","a"],["$input","b"],["a","b"]]}}}}"#;
+    let document = openbindings::validate_document(document.as_bytes());
+    let document = document.unwrap().conformant().unwrap();
+    let binding = document.binding("all.graph").unwrap();
+    let data = binding.value().get("data").unwrap();
+    for (unused, unknown) in [
+        (Some(Unused::Any), "gives"),
+        (Some(Unused::Objects), "gives"),
+        (None, "takes or gives"),
+    ] {
+        let mut registry = crate::kinds::Registry::default();
+        uses(&mut registry, "fixture.uses", unused);
+        let said = service::unknowns(&binding, data, &registry);
+        let said: Vec<_> = said.iter().map(|(_, said)| said).collect();
+        let line = |step| format!("ob does not know how many values step \"{step}\" {unknown}. ");
+        assert_eq!(said.len(), 2, "{unused:?}: {said:?}");
+        for (said, step) in said.iter().zip(["a", "b"]) {
+            assert!(said.starts_with(&line(step)), "{unused:?}: {said}");
+        }
+        let met = service::meetings(&binding, data, &registry, &mut service::TakeOne::new());
+        assert!(met.is_empty(), "{unused:?}: {met:?}");
+    }
 }

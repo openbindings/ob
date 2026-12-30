@@ -411,6 +411,7 @@ pub(super) fn run(
                 let may_have = deadline.dispatches.may_have_taken_effect();
                 error.report.may_have_taken_effect = Some(may_have);
             }
+            error.report.call_not_sent = deadline.dispatches.call_not_sent();
             error.report.may_have_taken_effect.get_or_insert(
                 deadline.dispatches.may_have_taken_effect()
                     && !opts.preflight
@@ -1296,7 +1297,7 @@ pub(super) fn steps_tell(steps: impl Fn() -> graph::SoFar + 'static) {
 }
 /// The prepared graph values, capped at two, or the input failure we
 /// already saw while looking for the first value.
-pub(super) fn graph_input() -> std::result::Result<u8, graph::Said> {
+pub(super) fn graph_input() -> std::result::Result<ob_graph::Known, graph::Said> {
     INVOKE_DEADLINE.with(|deadline| deadline.graph_input.borrow().clone())
 }
 /// Ends when the input of the call that this is part of breaks off, and says why.
@@ -1481,12 +1482,23 @@ pub(crate) async fn invocation_checkpoint() {
     }
 }
 
-/// Whether the caller supplied a deadline with --timeout.
+/// Whether the caller supplied a deadline with --timeout, for this call or for the graph
+/// that it is a step of. The graph stops its steps at its own, so a step counts no time.
 pub(crate) fn has_deadline() -> bool {
-    INVOKE_DEADLINE
-        .try_with(|deadline| deadline.end.get().is_some())
-        .unwrap_or(false)
+    let own = INVOKE_DEADLINE.try_with(|deadline| deadline.end.get().is_some());
+    own.unwrap_or(false) || Run::here().step().is_some_and(graph::Step::has_deadline)
 }
+/// How long a server may take to begin its answer. A caller with a deadline waits that long.
+pub(crate) fn answer_limit() -> Option<Duration> {
+    let limit = crate::network::DEADLINE;
+    #[cfg(test)]
+    let limit = std::env::var(TEST_ANSWER_MS).map_or(limit, |ms| {
+        Duration::from_millis(ms.parse().expect("a test gives a number"))
+    });
+    (!has_deadline()).then_some(limit)
+}
+#[cfg(test)]
+pub(super) const TEST_ANSWER_MS: &str = "OB_TEST_ANSWER_MS";
 
 /// The exchange the deadline ended already held its complete response, so the
 /// call finishes with that and no longer runs against the clock. The adapter
@@ -1555,7 +1567,7 @@ struct Deadline {
     /// Tells how far a graph got, in lines.
     steps: RefCell<Option<Steps>>,
     /// What was known about graph input before dispatch.
-    graph_input: RefCell<std::result::Result<u8, graph::Said>>,
+    graph_input: RefCell<std::result::Result<ob_graph::Known, graph::Said>>,
     /// Why the input of a graph broke off.
     input_broke: RefCell<Option<graph::Said>>,
     input_changed: tokio::sync::Notify,
@@ -1812,7 +1824,7 @@ impl Deadline {
             guard: RefCell::default(),
             steps_calls: RefCell::default(),
             steps: RefCell::default(),
-            graph_input: RefCell::new(Ok(0)),
+            graph_input: RefCell::new(Ok(ob_graph::Known::default())),
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
             outlived: RefCell::default(),
@@ -2228,7 +2240,7 @@ async fn execute(
                 hints: error.hint.iter().cloned().collect(),
                 ..graph::Said::default()
             }),
-            None => Ok(input::prepared_count(&inputs)),
+            None => Ok(input::prepared(&inputs)),
         };
         *call.deadline.graph_input.borrow_mut() = prepared;
     }

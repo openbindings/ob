@@ -296,7 +296,11 @@ fn answer(mut stream: TcpStream, got: &Seen, ways: &Mutex<Ways>, goes_on: &Atomi
             if strays.is_some() {
                 thread::sleep(Duration::from_millis(500));
             }
-            json!({"structuredContent": arguments, "content": [{"type": "text", "text": arguments.to_string()}]})
+            let mut result = json!({"content": [{"type": "text", "text": arguments.to_string()}]});
+            if arguments.is_object() {
+                result["structuredContent"] = arguments.clone();
+            }
+            result
         }
         _ => {
             let error = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unknown"}});
@@ -1228,6 +1232,73 @@ fn with_a_graph(document: &mut Value) {
     document["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs",
         "data": {"nodes": {"say": "say"}, "edges": [["$input", "say"], ["say", "$output"]]}});
 }
+/// A step whose server never got the call did nothing, although ob sent what opens a session.
+/// One whose server got it may have.
+#[test]
+fn a_step_whose_server_never_got_the_call_had_no_effect() {
+    let counts = |desk: &Desk, counts: &str| {
+        let mut document: Value = serde_json::from_str(&desk.read(FILE)).unwrap();
+        with_a_graph(&mut document);
+        desk.write(FILE, &document.to_string());
+        let end = desk.run(&[&calls(FILE, "all")[..], &["-F", "json"]].concat());
+        assert_eq!(end.graph()["calls"], json!({"say": {counts: 1}}), "{end:?}");
+        assert_eq!(end.json()["mayHaveTakenEffect"], counts != "noEffect");
+        assert_eq!(end.code, Some(if counts == "noEffect" { 3 } else { 1 }));
+    };
+    let desk = program("sour", &json!({"revisions": [LEGACY]}));
+    counts(&desk, "noEffect");
+    assert_eq!(noted(&desk, "initialize"), 1, "{:?}", desk.log());
+
+    const BROKEN: &str = "500 Internal Server Error";
+    for (request, status, said) in [
+        ("initialize", UNAUTHORIZED, "noEffect"),
+        ("initialize", BROKEN, "noEffect"),
+        ("notifications/initialized", BROKEN, "noEffect"),
+        ("tools/call", BROKEN, "mayHaveActed"),
+    ] {
+        let ways = Ways {
+            refuses: Some((request, status, "Bearer")),
+            ..Ways::default()
+        };
+        let (desk, server) = (Desk::new(), Server::new(ways));
+        let document = interface(&server.url(), LEGACY, &[("say", echo())]);
+        desk.write(FILE, &document.to_string());
+        counts(&desk, said);
+        assert_eq!(server.count(request), 1, "{request}");
+    }
+}
+
+/// So it is where the whole graph is stopped while the session opens.
+#[test]
+fn a_graph_that_is_stopped_before_its_server_got_the_call_had_no_effect() {
+    for (mute, stops, code, acted) in [
+        ("initialize", false, 2, false),
+        ("initialize", true, 130, false),
+        ("notifications/initialized", true, 130, false),
+        ("tools/call", false, 1, true),
+        ("tools/call", true, 130, true),
+    ] {
+        let ways = Ways {
+            mute: Some(mute),
+            ..Ways::default()
+        };
+        let (desk, server) = (Desk::new(), Server::new(ways));
+        let mut document = interface(&server.url(), LEGACY, &[("say", echo())]);
+        with_a_graph(&mut document);
+        desk.write(FILE, &document.to_string());
+        let limit: &[&str] = if stops { &[] } else { &["--timeout", "5s"] };
+        let words = [&calls(FILE, "all")[..], &["-F", "json"], limit].concat();
+        let ob = starts(desk.ob(&words));
+        server.awaits(mute);
+        if stops {
+            presses_ctrl_c(&ob);
+        }
+        let end = End::of(ob.wait_with_output().unwrap());
+        assert_eq!(end.code, Some(code), "{mute} {stops}: {end:?}");
+        assert_eq!(end.json()["mayHaveTakenEffect"], acted, "{mute}: {end:?}");
+    }
+}
+
 /// ob tells what the steps of a graph run before the first one, and knows this program too.
 #[test]
 fn a_program_behind_a_step_of_a_graph_is_known_before_the_first() {
@@ -1250,6 +1321,35 @@ fn a_program_behind_a_step_of_a_graph_is_known_before_the_first() {
     assert_eq!(programs[0]["addedVariables"], json!(["NOTES_TOKEN"]));
     assert!(!look.contains("made-up-token"), "{look}");
     assert_eq!(desk.log(), [""; 0]);
+}
+
+/// A binding that says it has no input takes any value and any number of them, and the
+/// same call goes out for each, alone and as a step.
+#[test]
+fn a_tool_without_input_is_called_once_whatever_comes() {
+    let (desk, server) = (Desk::new(), Server::new(Ways::default()));
+    let bare = json!({"tool": "echo", "input": "none", "output": "text"});
+    let mut document = interface(&server.url(), LEGACY, &[("say", bare)]);
+    with_a_graph(&mut document);
+    desk.write(FILE, &document.to_string());
+    let tools = || {
+        let seen = server.seen();
+        let calls = seen.iter().filter(|seen| seen.name() == "tools/call");
+        let calls: Vec<_> = calls.map(|seen| seen.body["params"].clone()).collect();
+        assert!(calls.iter().all(|call| call["arguments"] == json!({})));
+        calls.len()
+    };
+    for value in ["null", "{}", "[]", "\"o1\""] {
+        for operation in ["say", "all"] {
+            let end = desk.run(&["invoke", FILE, operation, "--input", value]);
+            assert_eq!(end.code, Some(0), "{operation} {value}: {end:?}");
+            assert_eq!(tools(), 1, "{operation} {value}");
+        }
+    }
+    let many = ["--input", "1", "--input", "2", "--input", "3"];
+    let end = desk.run(&[&["invoke", FILE, "all"][..], &many].concat());
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(tools(), 1);
 }
 
 /// The value goes into the header that the source names, and into nothing that ob says.

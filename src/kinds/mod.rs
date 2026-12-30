@@ -60,9 +60,9 @@ pub use diagnosed::{
 
 pub use exchange::{
     Bound, CONNECT_FAILED, Carried, CredentialMask, Dispatches, Exchange, Hop, MaskedRequest,
-    NoStart, ProgramTrouble, RefusedRedirect, Response, Unanswered, dispatch_started,
-    field_display, may_ask, observe_attempt, observe_call, program_starting, server_starting,
-    tell_first, unconnected,
+    NoStart, ProgramTrouble, RefusedRedirect, Response, Unanswered, dispatch_only_opens,
+    dispatch_started, field_display, may_ask, observe_attempt, observe_call, program_starting,
+    server_starting, tell_first, unconnected,
 };
 pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
@@ -86,7 +86,8 @@ pub use provider::{
     AnotherValue, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
     CallHints, Carrier, Ending, Explained, Explanation, InvocationBindingCheck, KindFailure,
     LeftTask, ProtectedChoice, Provider, ProviderError, Rejected, RunsFor, RunsPrograms,
-    ShownChoice, Uncallable, Unchecked, explanation, invocation_error, kind_code, kind_remedy,
+    ShownChoice, Uncallable, Unchecked, Unused, explanation, invocation_error, kind_code,
+    kind_remedy,
 };
 
 pub use usage_r1::{Outlined, Planned, Programs, register as register_usage};

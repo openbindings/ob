@@ -85,7 +85,11 @@ The source has the kind and no `data`. The binding's `data` has these members:
 | `each` | Optional. `true` runs the graph [once for each value](#several-values) |
 
 A step gets exactly the value that the step before it gave. If the two do not
-fit, put the change in a binding's `input` or `output`, not in the graph. A graph
+fit, put the change in a binding's `input` or `output`, not in the graph. A command
+or an HTTP call that needs nothing of the value has `{}` for its `input`, or a map
+with constants alone. One such call takes all that a step before it gives, objects or
+not. A direct call takes only an object there. `ob source pull` writes `{}` for every
+OpenAPI operation without an input. A graph
 holds no conditions and cannot name a binding: each step uses the one binding of
 its operation that `ob` can call. If it passes over another one, it says so before the
 first step, and in `--preflight`.
@@ -152,8 +156,10 @@ branches cannot come together in one step that needs both of their values.
 
 For some bindings `ob` cannot tell before the call how many values they take or
 give. An OpenAPI 3.2 operation can declare JSON and a stream for the same answer, and
-a tool that you installed for another kind has no way to say it. `ob` does not refuse
-such a graph. It holds the values back:
+a tool that you installed for another kind has no way to say it. JSON errors under
+`default` count here too, because `default` also covers every success code that the
+description does not list. Set `responseMedia` in the binding's data to say which type
+the call reads. `ob` does not refuse such a graph. It holds the values back:
 
 - A step begins only once every step before it has ended well, and then gets all the
   values that came. What you give the graph yourself reaches a first step at once.

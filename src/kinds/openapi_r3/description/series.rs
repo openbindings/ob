@@ -1,43 +1,53 @@
-//! Whether an OpenAPI 3.2 binding gives one value or a series. Its answer decides
-//! that by its media type (OA32-034), and what the description declares says before
-//! the call which answers there can be.
+//! Whether an OpenAPI binding gives one value or a series. Its answer decides that by
+//! its media type (OA32-034, and OA31-137 before 3.2), and what the description
+//! declares says before the call which answers there can be.
 use super::bound;
-use dynamic_openapi_client::Cancellation;
+use dynamic_openapi_client::{Cancellation, exact::Value, inspect::Edition};
 use openbindings::{Binding, JsonRef};
 
-/// Whether a call can give several values. None where one value and a series are
-/// both declared, or nothing is.
-pub(crate) fn several_outputs(binding: &Binding) -> Option<bool> {
+/// Whether a call gives a series. None where the answer decides between that and one
+/// value, or nothing is declared.
+pub(crate) fn several_outputs(edition: Edition, binding: &Binding) -> Option<bool> {
     let data = binding.data()?;
-    if let Some(media) = data.get("responseMedia") {
-        // The call fails with an answer of any other type (OA31-117).
-        return is_series(&media.as_str()?);
+    let records = data.get("responseRecords").is_some();
+    // No content comes with an answer to HEAD (OA31-119).
+    let head = data.get("method").and_then(JsonRef::as_str).as_deref() == Some("head");
+    if head || edition != Edition::OpenApi32 && !records {
+        return Some(false);
     }
-    let declared = plainly_declared(binding).or_else(|| declared(binding))?;
-    decide(&declared)
+    let series = match data.get("responseMedia") {
+        // The call fails with a success of any other type (OA31-117).
+        Some(media) => is_series(&media.as_str()?),
+        None => {
+            let plain = (edition != Edition::Swagger20).then(|| plainly_declared(binding));
+            let declared = plain.flatten().or_else(|| declared(edition, binding))?;
+            decide(&declared, records)
+        }
+    };
+    // What `failure` reads gives one value, whatever a success gives (OA31-046).
+    series.filter(|series| !series || data.get("failure").is_none())
 }
 
 /// The status of each response, and the media types that it declares.
 type Declared = Vec<(String, Vec<String>)>;
 
-fn decide(responses: &Declared) -> Option<bool> {
-    let is_success = |status: &str| status.len() == 3 && status.starts_with('2');
-    let mut successes = responses.iter().filter(|(status, _)| is_success(status));
-    let mut media: Vec<_> = (successes.clone())
+fn decide(responses: &Declared, records: bool) -> Option<bool> {
+    let named = |name: &str| responses.iter().find(|(status, _)| status == name);
+    // The code itself comes before its range, and `default` covers the rest (OA31-105).
+    let answers = (200..300).filter_map(|status: u16| {
+        let answer = named(&status.to_string()).or_else(|| named("2XX"));
+        Some((status, &answer.or_else(|| named("default"))?.1))
+    });
+    let mut answers = answers.peekable();
+    answers.peek()?;
+    let mut kinds = answers
         // These have no content (OA31-119).
-        .filter(|(status, _)| !matches!(&**status, "204" | "205"))
+        .filter(|(status, _)| !matches!(status, 204 | 205))
         .flat_map(|(_, media)| media)
-        .collect();
-    if media.is_empty() {
-        let default = responses.iter().find(|(status, _)| status == "default");
-        if successes.next().is_none() && default.is_none() {
-            return None;
-        }
-        media.extend(default.into_iter().flat_map(|(_, media)| media));
-    }
-    let mut kinds = media.into_iter().map(|media| is_series(media));
+        .map(|media| is_series(media));
     let Some(first) = kinds.next() else {
-        return Some(false);
+        // Whoever asks for records expects content that is not declared.
+        return (!records).then_some(false);
     };
     first.filter(|first| kinds.all(|other| other == Some(*first)))
 }
@@ -99,10 +109,30 @@ fn media_of(response: JsonRef<'_>) -> Vec<String> {
         .collect()
 }
 
-fn declared(binding: &Binding) -> Option<Declared> {
-    let (_, operation) = bound(binding)?;
+fn declared(edition: Edition, binding: &Binding) -> Option<Declared> {
+    let (description, operation) = bound(binding)?;
     let described = operation.describe_for_negotiation(&Cancellation::default());
     let responses = described.ok()?.responses.into_iter();
+    if edition == Edition::Swagger20 {
+        // One list for all that has a schema, but a file is one value (OA20-041, OA20-042).
+        let produces = operation.value().get("produces");
+        let produces = produces.or_else(|| description.root().get("produces"));
+        let listed = produces.as_ref().and_then(Value::elements);
+        let listed: Vec<String> = (listed.into_iter().flatten())
+            .filter_map(|media| Some(media.as_str()?.to_owned()))
+            .collect();
+        let responses = responses.map(|(status, response)| {
+            let schema = response.target.get("schema");
+            let is_file = |it: &Value| it.get("type").is_some_and(|it| it.as_str() == Some("file"));
+            let media = match schema {
+                None => vec![],
+                Some(schema) if is_file(&schema) => vec!["application/octet-stream".into()],
+                Some(_) => listed.clone(),
+            };
+            (status, media)
+        });
+        return Some(responses.collect());
+    }
     let responses = responses.map(|(status, response)| {
         let content = response.target.get("content");
         let members = content.as_ref().and_then(|content| content.members());
@@ -116,18 +146,30 @@ fn declared(binding: &Binding) -> Option<Declared> {
 #[test]
 fn what_is_declared_says_whether_a_call_gives_a_series() {
     use serde_json::{Value as Json, json};
-    let says = |responses: &Json, media: Option<&str>, as_text: bool| {
+    let says = |edition, responses: &Json, more: &Json, as_text: bool| {
         let mut document = json!({"openapi": "3.2.0", "info": {"title": "t", "version": "1"},
             "components": {"responses": {
                 "feed": {"description": "d", "content": {"application/jsonl": {}}},
                 "again": {"$ref": "#/components/responses/feed"}}},
-            "paths": {"/log": {"get": {"responses": responses}}}});
+            "paths": {"/log": {"get": {"responses": responses}, "head": {"responses": responses}}}});
+        match edition {
+            Edition::Swagger20 => {
+                document = json!({"swagger": "2.0", "info": {"title": "t", "version": "1"},
+                    "paths": {"/log": {"get": {"responses": responses}}}});
+                if let Some(produces) = more.get("produces") {
+                    document["produces"] = produces.clone();
+                }
+            }
+            Edition::OpenApi30 => document["openapi"] = "3.0.4".into(),
+            Edition::OpenApi31 => document["openapi"] = "3.1.2".into(),
+            _ => {}
+        }
         if as_text {
             document = document.to_string().into();
         }
         let mut data = json!({"path": "/log", "method": "get"});
-        if let Some(media) = media {
-            data["responseMedia"] = media.into();
+        for (name, value) in more.as_object().unwrap() {
+            data[name] = value.clone();
         }
         let obi = json!({"openbindings": "0.2.0", "operations": {"log": {}},
             "sources": {"api": {"kind": "local.test", "data": {"document": document}}},
@@ -136,7 +178,7 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
             .unwrap()
             .conformant()
             .unwrap();
-        several_outputs(&obi.binding("log.api").unwrap())
+        several_outputs(edition, &obi.binding("log.api").unwrap())
     };
     let with = |media: &[&str]| {
         let content: serde_json::Map<_, _> = media
@@ -178,9 +220,35 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
             Some(json),
             Some(false),
         ),
-        // What an error looks like does not count, and neither does what has no content.
+        // `default` also covers a 201, and `2XX` leaves it only errors.
         (
             json!({"200": with(&[events]), "default": with(&[json])}),
+            None,
+            None,
+        ),
+        (
+            json!({"200": with(&[json]), "default": with(&[events])}),
+            None,
+            None,
+        ),
+        (
+            json!({"200": with(&[events]), "2XX": with(&[events]), "default": with(&[json])}),
+            None,
+            Some(true),
+        ),
+        (
+            json!({"200": with(&[json]), "2XX": with(&[json]), "default": with(&[events])}),
+            None,
+            Some(false),
+        ),
+        (
+            json!({"200": with(&[events]), "default": with(&[json])}),
+            Some(events),
+            Some(true),
+        ),
+        // What has no content does not count, and neither does another error.
+        (
+            json!({"200": with(&[events]), "default": none()}),
             None,
             Some(true),
         ),
@@ -210,8 +278,100 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
         ),
     ] {
         for as_text in [false, true] {
-            let found = says(&responses, media, as_text);
+            let more = media.map_or(json!({}), |it| json!({"responseMedia": it}));
+            let found = says(Edition::OpenApi32, &responses, &more, as_text);
             assert_eq!(found, expected, "{responses} {media:?} {as_text}");
         }
+    }
+
+    // Every code from 200 to 299 leaves `default` only errors too.
+    let mut all: serde_json::Map<_, _> = (200..300)
+        .map(|status| (status.to_string(), with(&[events])))
+        .collect();
+    all.insert("default".into(), with(&[json]));
+    let mut most = all.clone();
+    most.remove("299");
+    let v32 = Edition::OpenApi32;
+    assert_eq!(says(v32, &all.into(), &json!({}), false), Some(true));
+    assert_eq!(says(v32, &most.into(), &json!({}), false), None);
+
+    // An answer that `failure` reads is one value, and HEAD has no content.
+    let feed = json!({"200": with(&[events]), "404": with(&[json])});
+    for (more, expected) in [
+        (json!({"failure": ["404"]}), None),
+        (json!({"failure": "$"}), None),
+        (json!({"failure": ["404"], "responseMedia": events}), None),
+        (json!({"method": "head"}), Some(false)),
+    ] {
+        assert_eq!(says(v32, &feed, &more, false), expected, "{more}");
+    }
+    let one = json!({"200": with(&[json])});
+    let more = json!({"failure": ["404"]});
+    assert_eq!(says(v32, &one, &more, false), Some(false));
+
+    // Before 3.2 the binding asks for records, and gets them only in these types.
+    for edition in [Edition::OpenApi30, Edition::OpenApi31] {
+        for (responses, more, expected) in [
+            (&feed, json!({}), Some(false)),
+            (&feed, json!({"responseRecords": true}), Some(true)),
+            (&one, json!({"responseRecords": true}), Some(false)),
+            (
+                &json!({"200": with(&[json, events])}),
+                json!({"responseRecords": true}),
+                None,
+            ),
+            (
+                &json!({"200": with(&[json, events])}),
+                json!({"responseRecords": true, "responseMedia": json}),
+                Some(false),
+            ),
+            (
+                &json!({"200": with(&[json, events])}),
+                json!({"responseRecords": true, "responseMedia": events}),
+                Some(true),
+            ),
+            (
+                &json!({"200": with(&[events]), "default": with(&[json])}),
+                json!({"responseRecords": true}),
+                None,
+            ),
+            // The description says nothing of the content.
+            (
+                &json!({"200": none()}),
+                json!({"responseRecords": true}),
+                None,
+            ),
+            (
+                &feed,
+                json!({"responseRecords": true, "failure": ["404"]}),
+                None,
+            ),
+        ] {
+            for as_text in [false, true] {
+                let found = says(edition, responses, &more, as_text);
+                assert_eq!(found, expected, "{edition:?} {responses} {more} {as_text}");
+            }
+        }
+    }
+
+    // Swagger 2.0 has one list of types for all answers with a schema.
+    let answer = |kind: &str| json!({"description": "d", "schema": {"type": kind}});
+    let text = json!({"200": answer("string")});
+    for (responses, produces, expected) in [
+        (&text, json!([json]), Some(false)),
+        (&text, json!([events]), Some(true)),
+        (&text, json!([json, events]), None),
+        (&text, json!([]), None),
+        (
+            &json!({"200": answer("file")}),
+            json!([events]),
+            Some(false),
+        ),
+        // It has no ranges, so this names no answer.
+        (&json!({"2XX": answer("string")}), json!([events]), None),
+    ] {
+        let more = json!({"responseRecords": true, "produces": produces});
+        let found = says(Edition::Swagger20, responses, &more, true);
+        assert_eq!(found, expected, "{responses} {produces}");
     }
 }

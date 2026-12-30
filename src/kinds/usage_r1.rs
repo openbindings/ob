@@ -5,7 +5,7 @@ mod description;
 
 use super::{
     BindingCheck, BindingProblem, CallData, CallEnd, Destination, Explanation, Held, Provider,
-    Recalled, Registry, RunsFor, RunsPrograms, Uncallable, Unchecked,
+    Recalled, Registry, RunsFor, RunsPrograms, Uncallable, Unchecked, Unused,
 };
 use ob_tool::{Deliver, Limits, NotStarted, Run, Stream, Tail};
 use ob_usage::{Allowance, Class, Cli, Failure, Framing, KIND, Outline, Refusal};
@@ -85,7 +85,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let (plan, look) = (usage.clone(), usage.clone());
     let (reach, recall) = (usage.clone(), usage.clone());
     let (framing, outline) = (usage.clone(), usage.clone());
-    let named = usage.clone();
+    let (named, unused) = (usage.clone(), usage.clone());
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
         .with_description_reader(Rc::new(description::Reader))
@@ -103,6 +103,14 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             };
             let read = used.with_binding(binding.document(), binding.key(), |u| Ok(placed(u)));
             read.ok().flatten()
+        }))
+        // A map takes only an object (US77-037).
+        .with_unused_input(Rc::new(move |binding| {
+            let none = |usage: &ob_usage::Binding<'_>| {
+                Ok(usage.placed().is_some_and(|names| names.is_empty()))
+            };
+            let read = unused.with_binding(binding.document(), binding.key(), none);
+            matches!(read, Ok(true)).then_some(Unused::Objects)
         }))
         .with_several_outputs(Rc::new(move |binding| {
             let by_line = |usage: &ob_usage::Binding<'_>| Ok(usage.framing() == Framing::Jsonl);

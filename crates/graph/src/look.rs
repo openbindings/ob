@@ -27,6 +27,23 @@ pub enum Gives {
     NotSaid,
 }
 
+/// What is known of the caller's values before the first call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Known {
+    /// So many come at least.
+    pub count: u8,
+    /// One of them is no object.
+    pub no_object: bool,
+}
+impl From<u8> for Known {
+    fn from(count: u8) -> Self {
+        Self {
+            count,
+            no_object: false,
+        }
+    }
+}
+
 /// The binding that the host has for an operation.
 #[derive(Debug)]
 pub enum Found {
@@ -117,7 +134,7 @@ pub async fn look<S: Suppliers>(
     look_with_input(binding, graph, suppliers, limits, 0).await
 }
 
-/// As [look], with a lower bound on the values already prepared for
+/// As [look], with what is known of the values already prepared for
 /// this call. Use zero when unknown. Never read more to obtain a count.
 ///
 /// # Errors
@@ -128,7 +145,7 @@ pub async fn look_with_input<S: Suppliers>(
     graph: Graph,
     suppliers: &S,
     limits: Limits,
-    minimum: u8,
+    known: impl Into<Known>,
 ) -> Result<Nest, Box<Report>> {
     let mut walk = Walk {
         suppliers,
@@ -140,8 +157,12 @@ pub async fn look_with_input<S: Suppliers>(
     // First what is wrong with the graph, then what the host does not allow. A
     // missing context comes last, as with it a new run can go on (OG-024).
     nest.flow(false)?;
-    if minimum != 0 {
-        nest.returns(minimum.min(2))?;
+    let known = known.into();
+    if known.count != 0 {
+        nest.returns(Known {
+            count: known.count.min(2),
+            ..known
+        })?;
     }
     let calls = nest.needs(Comes::CALLER).least();
     if calls > limits.calls {
@@ -250,11 +271,14 @@ impl<S: Suppliers> Walk<'_, S> {
 
 impl Nest {
     /// How many values a successful call must pass through when it
-    /// receives at least `input`. Only distinguish zero, one and many.
-    fn returns(&self, input: u8) -> Result<u8, Box<Report>> {
-        if self.graph.each {
-            return Ok(0);
-        }
+    /// receives at least `known`. Only distinguish zero, one and many.
+    fn returns(&self, known: Known) -> Result<Known, Box<Report>> {
+        let (input, no_object) = (known.count, known.no_object);
+        // With `each`, every value has a run of its own, and all of them must succeed.
+        let (input, runs) = match self.graph.each {
+            true => (input.min(1), input),
+            false => (input, 1),
+        };
         // Only a single producer can establish this conflict. Keep a
         // separate total for values this graph must itself return.
         // Neither measure changes the runner's plan or starts a call.
@@ -262,32 +286,46 @@ impl Nest {
         struct Minimum {
             total: u8,
             together: u8,
+            no_object: bool,
         }
         let graph = &self.graph;
         let mut due = vec![Minimum::default(); graph.nodes.len()];
-        let mut answers = if graph.passes { input } else { 0 };
+        let mut answers = Known {
+            count: if graph.passes { input } else { 0 },
+            no_object: graph.passes && no_object,
+        };
         for &at in &graph.first {
             due[at] = Minimum {
                 total: input,
                 together: input,
+                no_object,
             };
         }
         for &at in &graph.order {
-            let Minimum { total, together } = due[at];
+            let Minimum {
+                total,
+                together,
+                no_object,
+            } = due[at];
             if total == 0 {
                 continue;
             }
             let node = &graph.nodes[at];
-            let returned = match &self.suppliers[at] {
+            let given = match &self.suppliers[at] {
                 Supplier::Binding(Takes::One, _) if together > 1 => {
                     return Err(Stop::several().at(Some(&node.name)));
                 }
                 // Even a supplier giving at most one can be silent.
                 Supplier::Binding(..) => continue,
                 Supplier::Graph(inner) => {
-                    inner.returns(together).map_err(|r| r.within(&node.name))?
+                    let known = Known {
+                        count: together,
+                        no_object,
+                    };
+                    inner.returns(known).map_err(|r| r.within(&node.name))?
                 }
             };
+            let returned = given.count;
             if returned == 0 {
                 continue;
             }
@@ -296,13 +334,16 @@ impl Nest {
             // together only when this graph itself returns the values.
             let all = total.max(returned);
             if node.answers {
-                answers = (answers + all).min(2);
+                answers.count = (answers.count + all).min(2);
+                answers.no_object |= given.no_object;
             }
             for &to in &node.feeds {
                 due[to].total = (due[to].total + all).min(2);
                 due[to].together = due[to].together.max(returned);
+                due[to].no_object |= given.no_object;
             }
         }
+        answers.count = (answers.count * runs).min(2);
         Ok(answers)
     }
 
