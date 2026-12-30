@@ -2064,7 +2064,7 @@ async fn a_binding_that_uses_no_input_takes_values_of_any_type() {
     ran(order, &[], &lab).await.end.unwrap();
     assert_eq!(lab.said(), ["feed gets nothing", "restart gets nothing"]);
 
-    let lab = lab.with("pass", graph(&[("$input", "$output")]));
+    let lab = lab.with("pass", graph(&[("$input", "$output"), ("$input", "act")]));
     let edges = [("$input", "pass"), ("pass", "restart")];
     let known = Known {
         count: 1,

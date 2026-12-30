@@ -1724,7 +1724,7 @@ fn a_graph_expects_a_series_only_where_no_other_answer_is_possible() {
         let mut data: Value = serde_json::from_str(more).unwrap();
         data["path"] = json!("/log");
         data["method"] = json!("get");
-        data["input"] = json!("{}");
+        data["input"] = json!({});
         obi["bindings"]["log.api"] = json!({"operation": "log", "source": "api", "data": data});
         let desk = Shop::of(&obi);
 
