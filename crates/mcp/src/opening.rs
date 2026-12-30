@@ -5,7 +5,7 @@
 //! writes the messages, keeps sessions, and does all that belongs to a transport.
 use crate::{
     Revision,
-    data::{Side, closed, is_upstreams},
+    data::{Side, has_only, is_upstreams},
     expose::{Exposed, Exposure},
     json::{self, array, entries, object, quote},
     request::{LISTS, Method, owned, set},
@@ -296,7 +296,7 @@ impl Opening {
     fn has_more(&self) -> bool {
         self.capabilities.iter().any(|(name, value)| match &**name {
             "extensions" | "experimental" => {
-                json::value(value.clone()).is_some_and(|value| !closed(value.view(), &[]))
+                json::value(value.clone()).is_some_and(|value| !has_only(value.view(), &[]))
             }
             name => !is_upstreams(Side::Server, name),
         })

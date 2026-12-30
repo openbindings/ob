@@ -9,6 +9,7 @@ use crate::{
 };
 use openbindings::{JsonObject, JsonRef, JsonValue};
 use std::{
+    fmt,
     rc::Rc,
     sync::Arc,
     task::{Context, Poll, Waker},
@@ -170,6 +171,20 @@ impl Task {
         self.waiting.iter().map(|id| weight(id)).fold(self.size, usize::saturating_add)
     }
 }
+/// For the local host only: a `tasks/result` found no room ([`Room`]) to wait for its outcome. The
+/// server would take any other answer for the outcome (`basic/utilities/tasks`), so it got none,
+/// and the session was ended.
+///
+/// [`Room`]: crate::ask::Room
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoRoom;
+impl fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no room for one more question about a task, so the session was ended")
+    }
+}
+impl std::error::Error for NoRoom {}
+
 /// What an id takes that waits. A short one is not free.
 fn weight(id: &str) -> usize {
     id.len().saturating_add(size_of::<String>())
@@ -207,23 +222,23 @@ impl Kept {
         now: Option<String>,
         free: usize,
         holds: bool,
-    ) -> Option<Vec<Outgoing>> {
+    ) -> Option<Result<Vec<Outgoing>, NoRoom>> {
         let method = request.get("method").and_then(|method| method.as_str())?;
         let is_ours = matches!(&*method, "tasks/get" | "tasks/result" | "tasks/cancel");
         let own = request.get("id").map(|id| id.text().into_owned()).filter(|_| is_ours)?;
         let say = |outcome: Outcome| vec![reply_under(Some(&own), outcome)];
         let id = request.at("/params/taskId").and_then(|id| id.as_str());
         let Some(task) = self.0.iter_mut().find(|task| Some(&*task.id) == id.as_deref()) else {
-            return Some(say(Err(UNUSABLE)));
+            return Some(Ok(say(Err(UNUSABLE))));
         };
-        Some(match (&*method, task.outcome.clone()) {
+        Some(Ok(match (&*method, task.outcome.clone()) {
             ("tasks/get", _) => say(Ok(task.fields())),
             ("tasks/result", Some(outcome)) if !holds => vec![task.result(&own, &outcome)],
             ("tasks/result", _) if weight(&own) <= free => {
                 task.waiting.push(own);
                 Vec::new()
             }
-            ("tasks/result", _) => say(Err(-32603)),
+            ("tasks/result", _) => return Some(Err(NoRoom)),
             (_, Some(_)) => say(Err(UNUSABLE)),
             (_, None) => {
                 let released = task.cancel(now);
@@ -232,7 +247,7 @@ impl Kept {
                 replies.extend(released);
                 replies
             }
-        })
+        }))
     }
 }
 
@@ -444,7 +459,7 @@ impl Keeping {
         request: &JsonValue,
         free: usize,
         holds: bool,
-    ) -> Option<Vec<Outgoing>> {
+    ) -> Option<Result<Vec<Outgoing>, NoRoom>> {
         let replies = self.kept.answer(request, Some(self.keeper.now()), free, holds)?;
         // Nobody has to answer a question whose task was cancelled.
         for running in &mut self.running {
@@ -665,7 +680,7 @@ impl Rest {
 /// invocation. Dropping it closes the session, and [`Keeper::lost`] hears what is lost with it. A
 /// server may then abort what still runs in the session, also a tool that has just taken an answer.
 /// Where a task was handed out, the link leaves the session open at the server
-/// ([`Parting::Leave`]).
+/// ([`Parting::Leave`]), unless a `tasks/result` found no room ([`NoRoom`]).
 ///
 /// [`Parting::Leave`]: crate::link::Parting::Leave
 pub struct Staying {

@@ -33,7 +33,7 @@ use openbindings_mcp::{
     data::Server,
     link::{
         Connector, Declined, Failure, Fields, Link, NotUsed, Obstacle, Outgoing, Parting, Received,
-        Work,
+        Supplied, Work,
     },
     stdio::PipeLink,
     wire::ClientInfo,
@@ -134,13 +134,11 @@ impl Connects {
     fn is_pull(&self) -> bool {
         self.sends.as_ref().is_some_and(McpSends::is_pull)
     }
-}
 
-impl Connector for Connects {
     /// What the address alone shows. A name is judged where it is resolved, and a proxy
     /// setting that ob cannot use where ob connects. A person is asked about a program
     /// where it starts.
-    fn can_ask(&self, server: &Server) -> Result<(), Obstacle> {
+    fn may_ask(&self, server: &Server) -> Result<(), Obstacle> {
         mcp_reachable(server)?;
         if matches!(server, Server::Command { .. }) {
             return match service::bars_programs() {
@@ -161,28 +159,40 @@ impl Connector for Connects {
         }
         Err(Obstacle::Host)
     }
+}
+
+impl Connector for Connects {
+    /// The variables of a program are shown to a person where it starts, and nobody is asked
+    /// here.
+    fn can_ask(&self, server: &Server, _: &[&str], _: &[(String, String)]) -> Result<(), Obstacle> {
+        self.may_ask(server)
+    }
 
     fn connect<'a>(
         &'a self,
         server: &'a Server,
-        context: Vec<(String, String)>,
+        supplied: Supplied,
     ) -> Work<'a, Result<Box<dyn Link>, Declined>> {
         Box::pin(async move {
             // The rule is asked again here, where it counts.
-            self.can_ask(server).map_err(|_| Declined)?;
+            self.may_ask(server).map_err(|_| Declined)?;
             let Some(sends) = &self.sends else {
                 return Err(Declined);
             };
             service::invocation_checkpoint().await;
-            let given = context
-                .iter()
-                .flat_map(|(_, value)| credential_parts(value));
+            // Everyone who has the document can read the fixed values. Masking one would
+            // only hide what a server says.
+            let given = (supplied.context.iter()).flat_map(|(_, value)| credential_parts(value));
             Exchange::withhold(given.map(|part| part.into_owned()).collect::<Vec<_>>());
             if let Some(run) = mcp_run_of(server) {
-                return talk(run, sends, &context).await;
+                let added = ob_tool::Added {
+                    withheld: &supplied.context,
+                    shown: &supplied.fixed,
+                };
+                return talk(run, sends, added).await;
             }
             let url = asked(server).ok_or(Declined)?;
-            let mut line = Line::new(&url, sends, &context);
+            let mut line = Line::new(&url, sends, &supplied.context);
             let answer = service::answer_limit().filter(|_| !self.is_pull());
             let limits = Limits {
                 connect: CONNECT_LIMIT,
@@ -224,8 +234,8 @@ impl Connector for Connects {
             });
             let mut http = HttpConnector::new(reach, resumed, redirects, hears);
             http.waits.farewell = FAREWELL;
-            let Ok(link) = http.connect(server, context).await else {
-                let why = "ob cannot send a value that the source takes from context";
+            let Ok(link) = http.connect(server, supplied).await else {
+                let why = "ob cannot send one of the source's header values";
                 line.ended(None, false, Some(why.into()), None);
                 return Err(Declined);
             };
@@ -299,14 +309,14 @@ impl Connector for Connects {
 async fn talk(
     run: Run,
     sends: &McpSends,
-    context: &[(String, String)],
+    added: ob_tool::Added<'_>,
 ) -> Result<Box<dyn Link>, Declined> {
     let limits = ob_tool::Limits::default();
     let called = Arc::<AtomicBool>::default();
     // Nobody is asked about a program that is not there.
     let started = match programs::is_there(&run) {
         Ok(()) => {
-            let talk = programs::Local.talk(run.clone(), context, called.clone(), &limits);
+            let talk = programs::Local.talk(run.clone(), added, called.clone(), &limits);
             talk.await
         }
         Err(why) => Err(why),
@@ -628,6 +638,7 @@ impl Known {
             from.bars_on(&to, &route)
         });
         Some(RefusedRedirect {
+            request: locked(&self.awaited).method.clone(),
             from: origin(&self.url),
             to: origin(&to),
             barred: barred.map(Barred::message),
@@ -896,7 +907,7 @@ mod tests {
     async fn asks(url: &str) -> bool {
         let connects = Remote::default().connector(Some(McpSends::default()));
         let server = Server::Url(url.into());
-        let Ok(link) = connects.connect(&server, vec![]).await else {
+        let Ok(link) = connects.connect(&server, Supplied::default()).await else {
             return false;
         };
         opens(link).await;
@@ -955,7 +966,7 @@ mod tests {
             let hears = Arc::new(|_: &str, _: &Notice| ());
             let http = HttpConnector::new(reach, Limit::Unlimited, everywhere, hears);
             let server = Server::Url(url.clone());
-            let link = http.connect(&server, vec![]).await;
+            let link = http.connect(&server, Supplied::default()).await;
             opens(link.unwrap_or_else(|_| panic!("no link"))).await;
             assert_eq!(came(&listener).await, goes_out);
         }
@@ -979,7 +990,7 @@ mod tests {
     #[tokio::test]
     async fn a_look_asks_nobody_and_says_what_the_address_shows() {
         let server = Server::Url("http://127.0.0.1:9/mcp".into());
-        let look = || Remote::default().connector(None).can_ask(&server);
+        let look = || Remote::default().connector(None).may_ask(&server);
         in_a_call_from(far(), async {
             assert_eq!(look(), Err(Obstacle::Host));
         })
@@ -990,7 +1001,7 @@ mod tests {
             command: "notes-mcp".into(),
             args: vec![],
         };
-        let look = || Remote::default().connector(None).can_ask(&program);
+        let look = || Remote::default().connector(None).may_ask(&program);
         in_a_call_from(far(), async {
             assert_eq!(look(), Err(Obstacle::Host));
         })
@@ -1092,7 +1103,9 @@ mod tests {
                 let told = watched.deliver(Outgoing::new(message.into(), vec![])).await;
                 assert!(told.is_err());
                 let refused = Exchange::current().unwrap().refused_redirect;
-                assert_eq!(refused.is_some(), is_led);
+                let request = refused.map(|refused| refused.request);
+                let led = is_led.then(|| Some("notifications/initialized".into()));
+                assert_eq!(request, led);
             }
         });
         in_a_call(call).await;

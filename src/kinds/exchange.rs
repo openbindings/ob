@@ -1187,6 +1187,8 @@ pub struct NoStart {
 /// A redirect that ob did not follow to another origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedRedirect {
+    /// The method of the message that was redirected.
+    pub request: Option<String>,
     pub from: String,
     pub to: String,
     /// Where the address rule says no, after "because". Otherwise nobody has allowed it.
@@ -1596,9 +1598,11 @@ impl Exchange {
         });
     }
 
-    /// How a call ended whose last answer was such a redirect.
-    pub(super) fn refused_redirect_ending(&self) -> Option<super::Ending> {
+    /// How a call or a pull ended whose last answer was such a redirect. It names the message
+    /// that was redirected, unless `what` stands for it.
+    pub(super) fn refused_redirect_ending(&self, what: Option<&str>) -> Option<super::Ending> {
         let refused = self.refused_redirect.as_ref()?;
+        let what = what.or(refused.request.as_deref()).unwrap_or("a request");
         let mask = MessageMask::for_call(None);
         let (from, to) = (
             mask.origin(&refused.from, false),
@@ -1610,7 +1614,7 @@ impl Exchange {
         };
         Some(super::Ending {
             how: format!(
-                "{from} redirects the call to {to}, and ob does not follow it there, {since}"
+                "{from} redirects {what} to {to}, and ob does not follow it there, {since}"
             ),
             why: ". This request was not sent".into(),
         })

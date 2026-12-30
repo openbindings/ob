@@ -104,8 +104,9 @@ impl Method {
             // Under 2026-07-28 they are entries of `inputRequests`.
             (Self::CreateMessage | Self::Elicit | Self::ListRoots, side) => side == Side::Client,
             // Either side may ask the other, and either may keep tasks.
-            (Self::Ping | Self::TaskResult | Self::ListTasks, _) => legacy,
-            (Self::GetTask | Self::CancelTask, Side::Client) => legacy,
+            (Self::Ping, _) => legacy,
+            // Under 2026-07-28 tasks belong to an extension, which a binding would have to name.
+            (Self::GetTask | Self::TaskResult | Self::ListTasks | Self::CancelTask, _) => legacy,
             (_, Side::Client) => false,
             (
                 Self::SetLogLevel | Self::Subscribe | Self::Unsubscribe | Self::Initialize,
@@ -502,13 +503,10 @@ fn meta_holds(params: JsonRef<'_>, sort: fn(&str) -> bool) -> bool {
         .is_some_and(|mut keys| keys.any(|key| key.name.as_str().is_some_and(|key| sort(&key))))
 }
 
-/// A parameter that belongs to the exchange.
+/// A parameter that belongs to the exchange, in a request that a revision itself defines. In the
+/// own request of an extension such a name means what the extension says.
 fn controlled(method: &str, name: &str) -> bool {
-    match name {
-        "requestState" | "task" => true,
-        "inputResponses" => method != "tasks/update",
-        _ => false,
-    }
+    matches!(name, "requestState" | "inputResponses" | "task") && Method::parse(method).is_some()
 }
 
 /// Whether these parameters set nothing that the exchange controls.
@@ -664,9 +662,18 @@ impl Request {
         self.method == Method::Initialize && !self.emit.is_empty()
     }
 
+    /// Whether it waits for the end of an elicitation and sends nothing. A server tells only a
+    /// client that can be asked to open an address (`client/elicitation`).
+    pub fn waits_for_elicitation(&self) -> bool {
+        self.only_waits() && self.emit.iter().any(|emit| emit.notification == ELICITED)
+    }
+
     fn defined_by(&self, described: Side, revision: Revision) -> bool {
+        let hands_over = self.task.as_ref().is_some_and(|task| !task.follow);
         let method = match self.only_waits() {
             true => revision == Revision::Legacy2025,
+            // Only 2025-11-25 has a handle to return.
+            false if hands_over && revision == Revision::Modern2026 => false,
             false => self.method.defined_by(described, revision),
         };
         // A notice that the described side never sends. One that it sends under another revision
@@ -760,13 +767,6 @@ impl Request {
         self.task.is_some() || self.method.is_about_tasks()
     }
 
-    /// Whether this implementation carries the request out for certain under 2025-11-25 only,
-    /// although the tasks extension of 2026-07-28 defines it too. A followed call can go out
-    /// plainly at a server without that extension ([`Self::follows`]).
-    pub fn is_legacy_task(&self) -> bool {
-        self.task.is_some() || matches!(self.method, Method::GetTask | Method::CancelTask)
-    }
-
     /// Whether the call is to be followed to its end, should it become a task.
     pub fn follows(&self) -> bool {
         self.task.as_ref().is_some_and(|task| task.follow)
@@ -831,13 +831,14 @@ pub(crate) const ACKNOWLEDGED: &str = "notifications/subscriptions/acknowledged"
 const ROOTS_CHANGED: &str = "notifications/roots/list_changed";
 const ELICITED: &str = "notifications/elicitation/complete";
 /// The notifications that this implementation delivers as outputs. The kind knows more.
-const DELIVERED: [&str; 9] = [
+const DELIVERED: [&str; 10] = [
     PROGRESS,
     LOG_MESSAGE,
     UPDATED,
     ACKNOWLEDGED,
     TASK_STATE,
     ROOTS_CHANGED,
+    ELICITED,
     LISTS[0].1,
     LISTS[1].1,
     LISTS[2].1,

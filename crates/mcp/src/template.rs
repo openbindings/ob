@@ -5,7 +5,7 @@ use crate::{
     request::Unplaced,
     wire::plain_digits,
 };
-use openbindings::{JsonLimits, JsonRef};
+use openbindings::{JsonKind, JsonLimits, JsonRef};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -77,7 +77,7 @@ fn variable(written: &str) -> Option<Variable> {
     name.split('.').all(is_part).then(|| Variable { name: name.to_owned(), cut })
 }
 
-/// What a variable holds.
+/// What a defined variable holds.
 enum Value {
     Text(String),
     List(Vec<String>),
@@ -85,20 +85,33 @@ enum Value {
 }
 
 /// `None` for what is no text, no list of texts and no object of texts. An integer counts as its
-/// digits.
-fn value(given: JsonRef<'_>) -> Option<Value> {
+/// digits. `Some(None)` for what is undefined: `null`, and a list or an object in which nothing
+/// else stands (RFC 6570, section 2.3).
+fn value(given: JsonRef<'_>) -> Option<Option<Value>> {
     let written = |given| text(given).or_else(|| plain_digits(given));
+    let is_defined = |given: JsonRef<'_>| given.kind() != JsonKind::Null;
+    if !is_defined(given) {
+        return Some(None);
+    }
     if let Some(text) = written(given) {
-        return Some(Value::Text(text));
+        return Some(Some(Value::Text(text)));
     }
     if let Some(items) = given.elements() {
-        return items.map(written).collect::<Option<_>>().map(Value::List);
+        let items = items.filter(|item| is_defined(*item)).map(written);
+        let items: Vec<_> = items.collect::<Option<_>>()?;
+        return Some((!items.is_empty()).then_some(Value::List(items)));
     }
-    let pairs: Option<Vec<_>> =
-        given.members()?.map(|member| Some((text(member.name)?, written(member.value)?))).collect();
-    let pairs = pairs?;
-    let names = pairs.iter().map(|(name, _)| name).collect::<BTreeSet<_>>().len();
-    (names == pairs.len()).then_some(Value::Pairs(pairs))
+    let (mut names, mut pairs) = (BTreeSet::new(), Vec::new());
+    for member in given.members()? {
+        let name = text(member.name)?;
+        if !names.insert(name.clone()) {
+            return None;
+        }
+        if is_defined(member.value) {
+            pairs.push((name, written(member.value)?));
+        }
+    }
+    Some((!pairs.is_empty()).then_some(Value::Pairs(pairs)))
 }
 
 impl Style {
@@ -161,9 +174,6 @@ impl Style {
                     put(&self.pair(&self.encoded(name)?, &self.encoded(text)?))
                 });
             }
-            // Without a member there is nothing, and no name either.
-            (Value::List(items), Cut::Whole) if items.is_empty() => return Ok(()),
-            (Value::Pairs(pairs), Cut::Whole) if pairs.is_empty() => return Ok(()),
             (Value::List(items), Cut::Whole) => {
                 let items: Result<Vec<_>, _> =
                     items.iter().map(|item| self.encoded(item)).collect();
@@ -248,7 +258,7 @@ impl Template {
             };
             let mut before = style.first;
             for variable in variables {
-                let Some(value) = values.get(&variable.name) else {
+                let Some(Some(value)) = values.get(&variable.name) else {
                     continue;
                 };
                 style.items(variable, value, |item| {

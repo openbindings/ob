@@ -3,8 +3,8 @@
 //! roles, and tells a person in ob's words what the kind found. How a server is reached is
 //! the host's ([`Servers`]).
 use super::{
-    Address, AnotherValue, BindingCheck, BindingProblem, CallData, CallEnd, Destination, Ending,
-    Exchange, Explanation, Given, Held, LeadsTo, LeftTask, NoStart, Outlined, Planned,
+    Added, Address, AnotherValue, BindingCheck, BindingProblem, CallData, CallEnd, Destination,
+    Ending, Exchange, Explanation, Given, Held, LeadsTo, LeftTask, NoStart, Outlined, Planned,
     ProgramTrouble, Provider, ProviderError, Reach, Recalled, Registry, RunsFor, RunsPrograms,
     Sent, Uncallable, Unchecked, Unused, exchange::MessageMask, usage_r1::last_lines,
 };
@@ -23,8 +23,11 @@ use openbindings_mcp::{
     RESULT_MISMATCH, SOURCE_DATA, TASK_LEFT, TOOL_ERROR,
     data::{BadData, Server, SourceData, read_source},
     describe::DescribeTrouble,
-    invoke::{HandedOver, ListenEnded, McpTools, NotFollowed, ProtocolError, TaskSaid},
-    link::{Connector, Declined, Link, Obstacle, Work},
+    invoke::{
+        ChangeDropped, Corrected, HandedOver, ListenEnded, McpTools, NotFollowed, ProtocolError,
+        TaskNotice, TaskSaid,
+    },
+    link::{Connector, Declined, Link, Obstacle, Supplied, Work},
     project::PullTrouble,
     request::{Bound, read_request, unknown_method},
 };
@@ -155,7 +158,17 @@ pub fn register<S: Servers + 'static>(registry: &mut Registry, servers: S) {
             CallEnd::Invocation { error, control, .. } => {
                 let binding = hints.and_then(super::CallHints::binding);
                 let source = binding.map(Binding::source);
-                explained(error, control, source.as_ref())
+                let mut explained = explained(error, control, source.as_ref());
+                // ob can add a source only to a document that a pull can write too.
+                if let Some(hints) =
+                    hints.filter(|hints| was_corrected(control) && hints.add_source().is_some())
+                {
+                    let check = hints.check_source();
+                    let hint =
+                        format!("{check} compares the binding with the server's list of tools");
+                    explained.hints.push(hint);
+                }
+                explained
             }
             CallEnd::Preflight(request, _) => {
                 let refused = explain.look(request).err();
@@ -250,14 +263,15 @@ impl<S: Servers> Mcp<S> {
     }
 }
 
-/// The program of a source, and the names of the variables that it gets from context.
-fn starts(source: &openbindings::Source) -> Option<(Run, Vec<String>)> {
+/// The program of a source, and the variables that the source adds.
+fn starts(source: &openbindings::Source) -> Option<(Run, Added)> {
     let data = source_of(source.value().get("data"))?;
     let run = run_of(data.server.as_ref()?)?;
-    Some((
-        run,
-        data.context.into_iter().map(|(name, _)| name).collect(),
-    ))
+    let added = Added {
+        from_context: data.context.into_iter().map(|(name, _)| name).collect(),
+        fixed: data.fixed,
+    };
+    Some((run, added))
 }
 
 /// Why a server did not start, and what a person can do.
@@ -329,13 +343,13 @@ fn look(
 /// For what the kind says without any host.
 struct Unasked;
 impl Connector for Unasked {
-    fn can_ask(&self, server: &Server) -> Result<(), Obstacle> {
+    fn can_ask(&self, server: &Server, _: &[&str], _: &[(String, String)]) -> Result<(), Obstacle> {
         reachable(server)
     }
     fn connect<'a>(
         &'a self,
         _: &'a Server,
-        _: Vec<(String, String)>,
+        _: Supplied,
     ) -> Work<'a, Result<Box<dyn Link>, Declined>> {
         Box::pin(ready(Err(Declined)))
     }
@@ -460,7 +474,8 @@ fn not_pulled(trouble: PullTrouble, source: Option<&openbindings::Source>) -> io
                     "{origin} refused a question with 401: {why}. What can help: {hints}, with --context @FILE"
                 ));
             }
-            let refused = exchange.refused_redirect_ending();
+            // A pull has no call.
+            let refused = exchange.refused_redirect_ending(None);
             (refused.map(|end| end.how + &end.why)).or_else(|| shown(&exchange))
         }),
         _ => None,
@@ -506,6 +521,8 @@ fn is_token(field: &str) -> bool {
 /// it is, so it is the whole of the header field.
 fn with_a_token(source: Option<&openbindings::Source>) -> (Vec<String>, AnotherValue) {
     let takes = takes(source);
+    let data = source.and_then(|source| source_of(source.value().get("data")));
+    let is_fixed = data.is_some_and(|data| data.fixed.iter().any(|(field, _)| is_token(field)));
     let (mut hints, mut value) = (vec![], AnotherValue::Taken);
     let mut file: serde_json::Map<_, _> = (takes.iter())
         .map(|(field, member)| {
@@ -530,15 +547,21 @@ fn with_a_token(source: Option<&openbindings::Source>) -> (Vec<String>, AnotherV
             }
             "get an access token from the service"
         }
-        None if !takes.is_empty() => "check what the service gave you",
+        None if !is_fixed && !takes.is_empty() => "check what the service gave you",
         None => {
             let source = source.map_or_else(
                 || "the source".into(),
                 |source| format!("the source {}", text::visible(source.key())),
             );
-            hints.push(format!(
-                r#"{source} does not say that it takes a token. Add "headers":{{"Authorization":"authorization"}} to its data"#
-            ));
+            const TAKES: &str = r#""headers":{"Authorization":"authorization"}"#;
+            hints.push(match is_fixed {
+                true => format!(
+                    r#"everyone who can read {source} can read the token in its data. In "headers" there, put "Authorization":"authorization" in place of its entry, and the source takes the token from context"#
+                ),
+                false => {
+                    format!("{source} does not say that it takes a token. Add {TAKES} to its data")
+                }
+            });
             file.insert("authorization".into(), "Bearer <token>".into());
             value = AnotherValue::Undeclared;
             "get an access token from the service"
@@ -605,7 +628,9 @@ fn refused(error: &InvocationError) -> Option<String> {
         "host" => "ob did not reach the server",
         "input-value" => "the input does not suit the request",
         "header-mismatch" => "the server says that the header fields do not agree with the message",
-        "capability" => "the server does not say that it has what the binding uses",
+        "capability" => {
+            "the binding uses something that the server does not say it has, or that ob does not have"
+        }
         other => return Some(format!("the reason is {}", text::excerpt(other))),
     };
     Some(words.into())
@@ -811,6 +836,25 @@ fn handed_over(control: &InvocationControl) -> Option<LeftTask> {
     })
 }
 
+/// Said beside the server's refusal of a call. It holds also where no second one went out.
+const CORRECTED: &str = "For a second call ob took the header fields that this tool asks for now from the server's list of tools";
+
+/// Whether the kind took other header fields for a second call.
+fn was_corrected(control: &InvocationControl) -> bool {
+    (control.diagnostic()).is_some_and(|diagnostic| diagnostic.is::<Corrected>())
+}
+type Diagnostic = dyn std::error::Error + Send + Sync;
+/// Whether the kind told this before the request that failed, so that it does not say why
+/// that one did.
+fn is_earlier(diagnostic: &Diagnostic) -> bool {
+    diagnostic.is::<Corrected>()
+        || diagnostic.is::<ChangeDropped>()
+        || matches!(
+            diagnostic.downcast_ref(),
+            Some(TaskNotice::NotOffered | TaskNotice::StateDropped)
+        )
+}
+
 fn explained(
     error: Option<&InvocationError>,
     control: &InvocationControl,
@@ -818,23 +862,26 @@ fn explained(
 ) -> Explanation {
     let exchange = Exchange::current().unwrap_or_default();
     let mut explained = exchange.explanation(error, false, None);
-    let noticed = control.diagnostic().and_then(|diagnostic| {
+    let last = exchange.hops.last();
+    let diagnostic = control.diagnostic();
+    let is_earlier = diagnostic.as_deref().is_some_and(is_earlier);
+    let is_redirect = exchange.refused_redirect.is_some()
+        && (diagnostic.as_deref()).is_some_and(|diagnostic| diagnostic.is::<NotFollowed>());
+    let noticed = diagnostic.and_then(|diagnostic| {
         // The caller has the handle, or ob says that a task may go on. A redirect is told
         // from the exchange, which knows where it led.
-        let told = diagnostic.is::<HandedOver>()
-            || (diagnostic.is::<NotFollowed>() && exchange.refused_redirect.is_some());
+        let told = diagnostic.is::<HandedOver>() || is_redirect;
         (!told).then(|| said(&*diagnostic))
     });
     let Some(error) = error else {
         explained.notes.extend(noticed);
         return explained;
     };
-    let last = exchange.hops.last();
     explained.connection_lost_before_response =
         last.is_some_and(|last| last.dispatched && last.status.is_none() && last.bound.is_none());
     if error.data().is_none() {
         if let Some(refused) = &exchange.refused_redirect {
-            explained.outcome = exchange.refused_redirect_ending();
+            explained.outcome = exchange.refused_redirect_ending(Some("the call"));
             explained.hints.push(refused.hint.clone());
             return explained;
         }
@@ -846,9 +893,20 @@ fn explained(
             return explained;
         }
         // What the kind noticed is nearer to the reason than the status of an answer.
-        explained.words = noticed.or_else(|| shown(&exchange));
+        let (earlier, reason) = match is_earlier {
+            true => (noticed, None),
+            false => (None, noticed),
+        };
+        explained.words = reason.or_else(|| shown(&exchange));
+        explained.details.extend(earlier);
     } else {
         explained.details.extend(noticed);
+        // The error has a reason of its own. This is why the kind could not correct the call.
+        if let Some(refused) = exchange.refused_redirect.as_ref().filter(|_| is_redirect) {
+            let ending = exchange.refused_redirect_ending(None);
+            explained.details.extend(ending.map(|ending| ending.how));
+            explained.hints.push(refused.hint.clone());
+        }
     }
     if error.code() == "ERR_REFUSED" {
         if exchange.unsent().is_some() && reason(error).as_deref() == Some("host") {
@@ -859,6 +917,9 @@ fn explained(
             let (words, hints) = not_started(why, source);
             explained.details.push(words);
             explained.hints.extend(hints);
+        } else if reason(error).as_deref() == Some("host") && was_corrected(control) {
+            // It had answered the first call.
+            (explained.details).push("ob did not reach the server for that second call".into());
         } else {
             explained.details.extend(refused(error));
         }
@@ -907,12 +968,18 @@ fn explained(
 
 /// What the kind noticed beside the end of a call, with the beginning of the server's own
 /// words.
-fn said(diagnostic: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+fn said(diagnostic: &Diagnostic) -> String {
     let mask = Exchange::credential_mask();
     if let Some(error) = diagnostic.downcast_ref::<ProtocolError>()
         && let Some(message) = &error.message
     {
         return format!("{error}: {}", mask.excerpt(message));
+    }
+    if let Some(Corrected { rejection }) = diagnostic.downcast_ref() {
+        return format!("{}. {CORRECTED}", said(rejection));
+    }
+    if let Some(TaskNotice::NotOffered) = diagnostic.downcast_ref() {
+        return "ob makes this call as an ordinary one and not as a task, so it lasts until the tool ends".into();
     }
     if let Some(TaskSaid { status, message }) = diagnostic.downcast_ref() {
         let (status, message) = (status.clone(), mask.excerpt(message));
@@ -927,7 +994,7 @@ fn said(diagnostic: &(dyn std::error::Error + Send + Sync + 'static)) -> String 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::RefusedRedirect, *};
     use serde_json::{Value, json};
 
     struct Nobody;
@@ -945,13 +1012,15 @@ mod tests {
     }
     /// The kind as ob has it, and a binding with this data.
     fn bound(data: &Value) -> (Registry, Binding) {
+        // Not in the order of the alphabet, which `json!` gives them.
+        bound_with(r#"{"X-Key": "a/b", "X-Again": "a/b"}"#, data)
+    }
+    fn bound_with(headers: &str, data: &Value) -> (Registry, Binding) {
         let source = json!({"kind": KIND, "data": {"server": {"url": "https://notes.test/mcp?key=made-up"},
             "headers": "HEADERS"}});
         let document = json!({"openbindings": "0.2.0", "operations": {"o": {}},
             "sources": {"s": source},
             "bindings": {"b": {"operation": "o", "source": "s", "data": data}}});
-        // Not in the order of the alphabet, which `json!` gives them.
-        let headers = r#"{"X-Key": "a/b", "X-Again": "a/b"}"#;
         let document = document.to_string().replace(r#""HEADERS""#, headers);
         let document = openbindings::validate_document(document.as_bytes());
         let document = document.unwrap().conformant().unwrap();
@@ -1015,6 +1084,79 @@ mod tests {
         let sends = sends(source.as_ref(), None);
         let places: Vec<_> = sends.context.iter().map(|(_, at)| at.as_str()).collect();
         assert_eq!(places, ["/a~1b", "/a~1b"]);
+    }
+
+    /// A login that stands in the document belongs in context, and ob says how.
+    #[test]
+    fn a_token_that_everyone_can_read_is_told_to_belong_in_context() {
+        let data = json!({"tool": "t", "input": "none", "output": "none"});
+        let says = |headers: &str| {
+            let (_, binding) = bound_with(headers, &data);
+            with_a_token(Some(&binding.source())).0.remove(0)
+        };
+        let takes = r#""headers":{"Authorization":"authorization"}"#;
+        assert_eq!(
+            says(r#"{"authorization": {"value": "Bearer made-up"}}"#),
+            r#"everyone who can read the source s can read the token in its data. In "headers" there, put "Authorization":"authorization" in place of its entry, and the source takes the token from context"#
+        );
+        // It takes another value from context as well.
+        let headers = r#"{"Authorization": {"value": "Bearer made-up"}, "X-Team": "team"}"#;
+        let (_, binding) = bound_with(headers, &data);
+        let (hints, value) = with_a_token(Some(&binding.source()));
+        assert!(hints[0].starts_with("everyone who can read the source s"));
+        let given = r#"{"authorization":"Bearer <token>","team":"<value>"}"#;
+        assert!(hints[1].ends_with(given), "{hints:?}");
+        assert_eq!(value, AnotherValue::Undeclared);
+        assert_eq!(
+            says(r#"{"X-Team": {"value": "a"}}"#),
+            format!("the source s does not say that it takes a token. Add {takes} to its data")
+        );
+    }
+
+    /// The kind refuses with it also where ob is the one that lacks something.
+    #[test]
+    fn a_capability_that_ob_lacks_is_not_said_to_be_the_servers() {
+        let data = JsonValue::parse(r#"{"reason": "capability"}"#).unwrap();
+        let error = InvocationError::new("ERR_REFUSED", Some(data)).unwrap();
+        let said = refused(&error).unwrap();
+        assert!(said.ends_with("or that ob does not have"), "{said}");
+    }
+
+    /// What the kind tells before the last request is not taken for the reason of its end.
+    #[test]
+    fn what_came_before_the_last_request_is_no_reason() {
+        let rejection = || ProtocolError {
+            code: Some(-32020),
+            message: None,
+            data: None,
+        };
+        let corrected = Corrected {
+            rejection: rejection(),
+        };
+        assert!(is_earlier(&corrected));
+        assert!(is_earlier(&ChangeDropped));
+        assert!(is_earlier(&TaskNotice::NotOffered));
+        assert!(is_earlier(&TaskNotice::StateDropped));
+        assert!(!is_earlier(&TaskNotice::MayExist));
+        assert!(!is_earlier(&rejection()));
+    }
+
+    #[tokio::test]
+    async fn a_pull_names_the_question_that_was_redirected() {
+        Exchange::observe(false, async {
+            Exchange::refuse_redirect(Some(RefusedRedirect {
+                request: Some("tools/list".into()),
+                from: "https://notes.test".into(),
+                to: "https://other.test".into(),
+                barred: None,
+                hint: String::new(),
+            }));
+            assert_eq!(
+                not_pulled(PullTrouble::Lost, None).to_string(),
+                "https://notes.test redirects tools/list to https://other.test, and ob does not follow it there, since nobody has allowed that address. This request was not sent"
+            );
+        })
+        .await;
     }
 
     /// The server chooses where the cut falls. A value that it goes through is masked whole.

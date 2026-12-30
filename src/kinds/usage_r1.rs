@@ -55,9 +55,9 @@ pub struct Planned {
     pub environment: Option<Vec<String>>,
     /// Its standard input, or none if it gets no input.
     pub input: Option<String>,
-    /// The names of what it gets beside those, for a program that ob talks to while it
-    /// runs. None for one that has all of its input from the start.
-    pub talks: Option<Vec<String>>,
+    /// What it gets beside those, for a program that ob talks to while it runs. None for
+    /// one that has all of its input from the start.
+    pub talks: Option<Added>,
     /// Whether the host does it itself, in memory, and else why not.
     pub in_memory: Result<(), String>,
 }
@@ -70,8 +70,18 @@ pub struct Outlined {
     /// The names of all its variables, or none if it gets ob's own.
     pub environment: Option<Vec<String>>,
     /// As in [`Planned`].
-    pub talks: Option<Vec<String>>,
+    pub talks: Option<Added>,
     pub fixed: Outline,
+}
+
+/// The variables that a source adds to those of its program.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Added {
+    /// The names of those whose values are the caller's, and can be secrets.
+    pub from_context: Vec<String>,
+    /// Those whose values stand in the source, by name and value. Everyone who can read
+    /// the document can read them, and they can decide what the program does.
+    pub fixed: Vec<(String, String)>,
 }
 
 /// `programs` tells of each program before it starts ([super::program_starting]).

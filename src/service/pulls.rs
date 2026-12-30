@@ -23,8 +23,8 @@ pub(crate) struct Starts {
     noticed: RefCell<Vec<String>>,
 }
 
-/// All that a person was shown of a program, so another one is not taken for it. Of a
-/// variable they saw only the name, but another value counts as well. The values stay in
+/// All that a person was shown of a program, so another one is not taken for it. Of some
+/// variables they saw only the name, but another value counts as well. The values stay in
 /// memory.
 #[derive(PartialEq, Eq)]
 struct Exactly {
@@ -34,8 +34,9 @@ struct Exactly {
     folder: PathBuf,
     variables: Option<Vec<(String, String)>>,
     input: Option<Vec<u8>>,
-    /// The variables beside those, if ob talks to it.
-    talks: Option<Vec<(String, String)>>,
+    /// The variables beside those, if ob talks to it: those whose values were withheld, and
+    /// those that were shown whole.
+    talks: Option<[Vec<(String, String)>; 2]>,
 }
 impl Exactly {
     fn of(source: &str, start: &Start<'_>) -> Self {
@@ -46,7 +47,7 @@ impl Exactly {
             folder: start.folder.into(),
             variables: start.environment.map(Into::into),
             input: start.input.map(Into::into),
-            talks: start.talks.map(Into::into),
+            talks: (start.talks).map(|added| [added.withheld, added.shown].map(Into::into)),
         }
     }
 }
@@ -175,36 +176,60 @@ pub(super) async fn allow(start: &Start<'_>) -> Option<bool> {
 mod tests {
     use super::*;
 
-    /// A person who allowed one program did not allow what differs in anything shown.
-    #[test]
-    fn another_program_is_not_taken_for_an_allowed_one() {
+    type Named = [(String, String); 1];
+    fn named(name: &str, value: &str) -> Named {
+        [(name.to_owned(), value.to_owned())]
+    }
+    /// A program that ob talks to, as a person allowed it: with a variable from context
+    /// and one that the source sets.
+    fn talks(word: &str, withheld: &Named, shown: &Named) -> Exactly {
+        noter("x", word, Some(ob_tool::Added { withheld, shown }))
+    }
+    fn noter(source: &str, word: &str, talks: Option<ob_tool::Added<'_>>) -> Exactly {
         let run = ob_tool::Run {
             tool: ob_tool::Tool {
                 name: "noter".into(),
                 program: None,
             },
-            words: vec!["one".into()],
+            words: vec![word.into()],
             input: None,
             folder: None,
             environment: None,
         };
-        let start = || Start::of(&run, "noter".as_ref(), "/".as_ref());
-        let named = |name: &str, value: &str| [(name.to_owned(), value.to_owned())];
-        let (a, value, b) = (named("A", "1"), named("A", "2"), named("B", "1"));
-        let talks = |added| {
-            let mut start = start();
-            start.talks = Some(added);
-            Exactly::of("x", &start)
-        };
-        assert!(talks(&a[..]) == talks(&a[..]));
-        assert!(talks(&a[..]) != talks(&value[..]));
-        assert!(talks(&a[..]) != talks(&b[..]));
-        assert!(talks(&a[..0]) != Exactly::of("x", &start()));
-        assert!(Exactly::of("x", &start()) == Exactly::of("x", &start()));
-        assert!(Exactly::of("x", &start()) != Exactly::of("y", &start()));
-        let two = ["two".to_owned()];
-        let mut other = start();
-        other.words = &two;
-        assert!(Exactly::of("x", &start()) != Exactly::of("x", &other));
+        let mut start = Start::of(&run, "noter".as_ref(), "/".as_ref());
+        start.talks = talks;
+        Exactly::of(source, &start)
+    }
+
+    /// A person who allowed one program did not allow what differs in anything shown.
+    #[test]
+    fn another_program_is_not_taken_for_an_allowed_one() {
+        let (token, level) = (named("TOKEN", "1"), named("LEVEL", "1"));
+        let allowed = || talks("one", &token, &level);
+        assert!(allowed() == allowed());
+        assert!(allowed() != talks("two", &token, &level));
+        // A person saw the value of one and not of the other.
+        assert!(allowed() != talks("one", &level, &token));
+        assert!(noter("x", "one", None) == noter("x", "one", None));
+        assert!(noter("x", "one", None) != noter("y", "one", None));
+        assert!(noter("x", "one", None) != allowed());
+    }
+
+    /// Only the value that the source sets is another.
+    #[test]
+    fn another_fixed_value_is_not_taken_for_the_allowed_one() {
+        let token = named("TOKEN", "1");
+        let allowed = talks("one", &token, &named("LEVEL", "1"));
+        assert!(allowed != talks("one", &token, &named("LEVEL", "2")));
+    }
+
+    /// Only the name of the variable that gets a value from context is another.
+    #[test]
+    fn another_name_is_not_taken_for_the_allowed_one() {
+        let level = named("LEVEL", "1");
+        let allowed = talks("one", &named("TOKEN", "1"), &level);
+        assert!(allowed != talks("one", &named("NODE_OPTIONS", "1"), &level));
+        // Its value is withheld and counts too.
+        assert!(allowed != talks("one", &named("TOKEN", "2"), &level));
     }
 }

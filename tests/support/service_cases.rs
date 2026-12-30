@@ -255,9 +255,9 @@ fn a_program_that_ob_talks_to_is_asked_about_at_its_start_alone() {
     fs::write(d.path("echo"), document.to_string()).unwrap();
     let bought = d.registered("bought");
     let served = || fs::read_to_string(d.path("served")).unwrap_or_default();
-    // The value of the variable is not shown.
+    // Only the value that the source sets is shown.
     let shown = format!(
-        "using binding b\ninterface:bought from {ECHO_URL} runs a program on this computer:\n  {} server.py\n  in {}\n  with all of ob's environment variables, and values from context for NOTES_TOKEN\n  and ob talks to it while it runs\n",
+        "using binding b\ninterface:bought from {ECHO_URL} runs a program on this computer:\n  {} server.py\n  in {}\n  with all of ob's environment variables, and values from context for \"NOTES_TOKEN\"\n  and with these, which the source sets: 'NOTES_LEVEL=very loud'\n  and ob talks to it while it runs\n",
         programs::python().display(),
         programs::real(d.dir.path()).display()
     );

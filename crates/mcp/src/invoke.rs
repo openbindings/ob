@@ -7,21 +7,22 @@ use crate::{
     agree::{Agreement, NoAgreement, settle, wants_authorization},
     ask::{self, Entry, Offers},
     common::Common,
-    data::{BadData, Output, Server, Side, SourceData, Vote, Votes, lists_needs, read_source},
+    data::{BadData, Output, Server, Side, SourceData, Votes, can_carry, read_source},
     decode::{
         Emitted, Reading, notification_as_evidence, read_answer, read_handle, read_notification,
     },
     json,
+    kept::NoRoom,
     link::{
         Answer, CANCEL_WAIT_MS, Challenge, Connector, Failure, Followed, Joined, Obstacle, Session,
-        Stage, Step, Work, or_never,
+        Stage, Step, Supplied, Work, or_never,
     },
     project::{Cursor, MAX_PAGES},
     request::{
         ACKNOWLEDGED, Bound, LOG_LEVEL, Method, PROGRESS, Read, Request, TASK_STATE, Task,
         Unplaced, grants, read_request,
     },
-    schema::is_object,
+    schema::{is_object, marks},
     wire,
 };
 use openbindings::{ConformantDocument, JsonKind, JsonLimits, JsonObject, JsonRef, JsonValue};
@@ -29,7 +30,12 @@ use openbindings_invocation::{
     BindingInvoker, BindingRequest, CanActOnKind, CancellationToken, Context, ContextChallenge,
     InvocationError, InvocationLimits, ProviderIo,
 };
-use std::{cell::Cell, collections::VecDeque, fmt, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, VecDeque},
+    fmt,
+    sync::Arc,
+};
 
 /// How often one call may be sent: continued, after accounts were linked, or with new
 /// authorization. A limit of this implementation.
@@ -78,15 +84,16 @@ impl fmt::Display for DataOmitted {
 }
 impl std::error::Error for DataOmitted {}
 
-/// The host's limit passed, and the server had not answered this message of the opening. Nothing
-/// was called.
+/// The server did not answer this message of the opening within the host's limit, and nothing was
+/// called. For `tools/list`: no answer came to the listing that was to correct a call whose header
+/// fields the server had rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotAnswered {
     pub method: &'static str,
 }
 impl fmt::Display for NotAnswered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the server did not answer {} in time", self.method)
+        write!(f, "the server did not answer {}", self.method)
     }
 }
 impl std::error::Error for NotAnswered {}
@@ -137,6 +144,25 @@ impl fmt::Display for ProtocolError {
     }
 }
 impl std::error::Error for ProtocolError {}
+
+/// For the local host only: the server rejected the call for its header fields, and now the same
+/// call goes out with those that the tool asks for. **It is no reason for what comes after.** When
+/// it is the last diagnostic, the call succeeded, or it ended in a way that has no diagnostic, such
+/// as a bare status or a lost answer.
+#[derive(Debug)]
+pub struct Corrected {
+    /// What the server said to the first sending. It was reported alone before.
+    pub rejection: ProtocolError,
+}
+impl fmt::Display for Corrected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "the MCP server rejected the header fields of the call, and it was sent again with \
+             those that the tool asks for now",
+        )
+    }
+}
+impl std::error::Error for Corrected {}
 
 /// For the local host only: a change came before the server acknowledged the listen, which it must
 /// not do, and was dropped.
@@ -219,8 +245,8 @@ pub enum TaskNotice {
     OutOfReach,
     /// The answer that may have brought a handle was lost. Work may go on that nobody can name.
     MayExist,
-    /// The server makes no tasks. The call that follows is an ordinary one, so the host's limit for
-    /// it covers the whole work, and a lost connection ends it.
+    /// The server makes no tasks, or its tool runs as none. The call that follows is an ordinary
+    /// one, so the host's limit for it covers the whole work, and a lost connection ends it.
     NotOffered,
 }
 impl fmt::Display for TaskNotice {
@@ -230,7 +256,9 @@ impl fmt::Display for TaskNotice {
             Self::StateDropped => "notices of states that came before the task's id were dropped",
             Self::OutOfReach => "the task cannot be asked for with the new authorization",
             Self::MayExist => "the answer to a call for a task was lost, and a task may exist",
-            Self::NotOffered => "the server makes no tasks, and one call lasts as long as the work",
+            Self::NotOffered => {
+                "the tool runs as no task here, and one call lasts as long as the work"
+            }
         })
     }
 }
@@ -331,31 +359,23 @@ fn reported(io: &ProviderIo, code: &str, data: JsonValue, most: usize) -> Invoca
     bare(code)
 }
 
-/// Resolve the context a source names, or describe all of it. `Err(None)` when it names more than a
-/// challenge can hold.
+/// Resolve the context a source names, or describe all of it. The fixed values stand beside it.
+/// `Err(None)` when it names more than a challenge can hold.
 pub(crate) fn credentials(
     source: &SourceData,
     context: Option<&Context>,
-) -> Result<Vec<(String, String)>, Option<ContextChallenge>> {
-    let is_url = matches!(source.server, Some(Server::Url(_)));
-    let usable = |value: &str| {
-        if is_url {
-            // A legal field value, so nothing can add a field of its own.
-            value.bytes().all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
-                && value.trim_matches([' ', '\t']) == value
-        } else {
-            !value.contains('\0')
-        }
-    };
+) -> Result<Supplied, Option<ContextChallenge>> {
+    let is_field = matches!(source.server, Some(Server::Url(_)));
     let found: Option<Vec<_>> = source
         .context
         .iter()
         .map(|(name, member)| {
             let value = context?.value().value().get(member)?.as_str()?.into_owned();
-            usable(&value).then(|| (name.clone(), value))
+            can_carry(&value, is_field).then(|| (name.clone(), value))
         })
         .collect();
-    found.ok_or_else(|| challenge(source))
+    let context = found.ok_or_else(|| challenge(source))?;
+    Ok(Supplied { context, fixed: source.fixed.clone() })
 }
 
 fn challenge(source: &SourceData) -> Option<ContextChallenge> {
@@ -412,11 +432,7 @@ pub(crate) fn votes(interface: &ConformantDocument, source: &str, permitted: &[R
     let each = bound.map(|bound| {
         let mut defined = permitted.to_vec();
         defined.retain(|revision| bound.defined_by(Side::Server, *revision));
-        let mut here = defined.clone();
-        if matches!(&bound, Bound::Request(asked) if asked.is_legacy_task()) {
-            here.retain(|revision| *revision == Revision::Legacy2025);
-        }
-        Vote { defined, here }
+        defined
     });
     Votes { permitted: permitted.to_vec(), each: each.collect() }
 }
@@ -431,14 +447,12 @@ fn read(request: &BindingRequest) -> Result<(SourceData, Bound), InvocationError
     if source.kind() != KIND {
         return Err(InvocationError::refused());
     }
-    let (stated, needs) = (source.data(), binding.data());
-    let read = (read_source(stated.as_ref()), read_request(needs.as_ref()));
+    let read = (read_source(source.data().as_ref()), read_request(binding.data().as_ref()));
     let (mut source, bound) = match read {
         (Ok(source), Ok(bound)) => (source, bound),
         // Data that the kind does not define is named before a limit of this implementation.
         (Err(BadData::Source), _) => return Err(refused("source-data")),
         (_, Err(BadData::Binding)) => return Err(refused("binding-data")),
-        _ if !lists_needs(stated.as_ref(), needs.as_ref()) => return Err(refused("binding-data")),
         _ => return Err(refused("implementation")),
     };
     // Only a revision that defines the request may be agreed. When none is left, nothing is started
@@ -466,16 +480,10 @@ fn prepare(
     context: Option<&Context>,
     connector: &impl Connector,
     most: usize,
-) -> Result<(Server, Vec<(String, String)>), InvocationError> {
+) -> Result<(Server, Supplied), InvocationError> {
     if asked.follows() {
-        // Under 2026-07-28 the server decides whether the call can go out.
+        // Only under 2025-11-25 can the call become the task that the author asked for.
         source.revisions.sort_by_key(|revision| *revision == Revision::Modern2026);
-    } else if asked.is_legacy_task() {
-        source.narrowed = source.revisions.contains(&Revision::Modern2026);
-        source.revisions.retain(|revision| *revision == Revision::Legacy2025);
-        if source.revisions.is_empty() {
-            return Err(refused("implementation"));
-        }
     }
     let server = source.server.take().or_else(|| connector.server());
     // Under 2026-07-28 a server at an address runs by itself and has no sessions.
@@ -492,7 +500,7 @@ fn prepare(
             return Err(at_fault(false));
         }
     }
-    reachable(connector, server.as_ref())?;
+    reachable(connector, source, server.as_ref())?;
     // The program that this client starts ends with the invocation, and nothing would be left.
     let ends = starts_alone(source, server.as_ref());
     let handle = asked.task.as_ref().is_some_and(|task| !task.follow);
@@ -508,8 +516,13 @@ fn prepare(
 
 /// Refuse a server that this client cannot ask, or that its host does not permit. No context could
 /// help, so nobody is asked for any.
-fn reachable(connector: &impl Connector, server: Option<&Server>) -> Result<(), InvocationError> {
-    server.map_or(Ok(()), |server| connector.can_ask(server)).map_err(|obstacle| {
+fn reachable(
+    connector: &impl Connector,
+    source: &SourceData,
+    server: Option<&Server>,
+) -> Result<(), InvocationError> {
+    let asked = server.map(|server| connector.can_ask(server, &source.names(), &source.fixed));
+    asked.unwrap_or(Ok(())).map_err(|obstacle| {
         refused(match obstacle {
             Obstacle::Client => "implementation",
             Obstacle::Host => "host",
@@ -523,14 +536,14 @@ fn opening(
     server: Option<Server>,
     context: Option<&Context>,
     most: usize,
-) -> Result<(Server, Vec<(String, String)>), InvocationError> {
+) -> Result<(Server, Supplied), InvocationError> {
     source.server = server;
-    let credentials = credentials(source, context).map_err(|challenge| {
+    let supplied = credentials(source, context).map_err(|challenge| {
         // The number and the length of the names are the document's.
         let challenge = challenge.map(InvocationError::challenge);
         challenge.filter(|error| fits(error, most)).unwrap_or_else(|| refused("implementation"))
     })?;
-    Ok((source.server.take().ok_or_else(|| refused("host"))?, credentials))
+    Ok((source.server.take().ok_or_else(|| refused("host"))?, supplied))
 }
 
 /// How far a call had come when an answer failed to arrive.
@@ -540,6 +553,9 @@ enum Reached {
     NotYet,
     /// The call, and nothing before speaks against the server's word that nothing happened.
     First,
+    /// The server wants the same call again after an elicitation (`-32042`). It does not say that
+    /// its tool did nothing before.
+    Asked,
     /// Something of the call may have had effects: a round was answered, progress or a redirect
     /// came, or the call was refused with 403 before.
     Later,
@@ -549,6 +565,17 @@ enum Reached {
 /// of the work which scope it needs.
 fn is_late(failure: &Failure) -> bool {
     matches!(failure, Failure::Unauthorized { status: 403, .. })
+}
+
+/// What a listing says about one tool.
+enum Listed {
+    Tool(JsonValue),
+    Nowhere,
+    /// The server refused, or its answer is no listing.
+    Unreadable,
+    Failed(Failure),
+    /// The tool may stand on a page that this client does not read.
+    Beyond,
 }
 
 /// What becomes of a message that has no answer.
@@ -597,7 +624,7 @@ fn unanswered(
     most: usize,
 ) -> InvocationError {
     match failure {
-        Failure::NotSent if reached != Reached::Later => refused("host"),
+        Failure::NotSent if matches!(reached, Reached::NotYet | Reached::First) => refused("host"),
         // A 401 after the call was accepted. Whoever read `AUTHORIZATION_REQUIRED` would call
         // again, and the tool would run twice.
         Failure::Unauthorized { status, challenges }
@@ -656,9 +683,9 @@ fn unmet(io: &ProviderIo, name: &str, value: Option<&JsonValue>, most: usize) ->
     }
 }
 
-/// Tell the local host what the server's error says.
-fn note(io: &ProviderIo, code: Option<i64>, error: &JsonObject) {
-    io.report_diagnostic(Arc::new(ProtocolError {
+/// What the server's error says.
+fn said(code: Option<i64>, error: &JsonObject) -> ProtocolError {
+    ProtocolError {
         code,
         message: error
             .member("message")
@@ -666,7 +693,12 @@ fn note(io: &ProviderIo, code: Option<i64>, error: &JsonObject) {
             .flatten()
             .and_then(|message| message.view().as_str().map(|text| text.into_owned())),
         data: error.value().get("data").map(|data| data.to_owned()),
-    }));
+    }
+}
+
+/// Tell the local host what the server's error says.
+fn note(io: &ProviderIo, code: Option<i64>, error: &JsonObject) {
+    io.report_diagnostic(Arc::new(said(code, error)));
 }
 
 /// `whole` says that the error is the whole answer to the first request of the call. `most` is as
@@ -843,7 +875,7 @@ impl<C: Connector> McpTools<C> {
                     self.deliver(io, session, asked, &own, &message).await?;
                 }
                 // No notice comes any more.
-                Step::Answer(Answer::Failed(_)) | Step::Idle => {
+                Step::Answer(Answer::Failed(_)) | Step::Idle | Step::NoRoom => {
                     return Err(InvocationError::execution_failed());
                 }
                 Step::Answer(_) | Step::Finished(_) | Step::Authorized(_) => {}
@@ -902,17 +934,21 @@ impl<C: Connector> McpTools<C> {
                         return Ok(Next::Begun);
                     }
                 }
+                // The work is taken back first. Without a task the refusal stands.
+                Step::NoRoom if own.task.is_some() => {
+                    return Err(InvocationError::execution_failed());
+                }
                 // Nothing can be sent any more, whatever the host says.
                 _ if session.is_gone() => return Ok(Next::Over),
-                Step::Answer(_) | Step::Finished(_) | Step::Idle => {}
+                Step::Answer(_) | Step::Finished(_) | Step::Idle | Step::NoRoom => {}
             }
         };
         Ok(if given { Next::Again } else { Next::Over })
     }
 
-    /// Send a 2025-11-25 request that serves the call, and hand over what comes before its answer.
+    /// Send a request that serves the call, and hand over what comes before its answer.
     /// One that is open for too long counts as lost, and one that the server refuses for want of
-    /// authorization is sent again when the host gives it.
+    /// authorization is sent again when the host gives it. `stage` is what the host is told then.
     #[allow(clippy::too_many_arguments)]
     async fn question(
         &self,
@@ -923,8 +959,8 @@ impl<C: Connector> McpTools<C> {
         server: &Server,
         method: Method,
         params: &str,
+        stage: Stage,
     ) -> Result<Answer, InvocationError> {
-        let stage = if method == Method::ListTools { Stage::Before } else { Stage::Taken };
         loop {
             let answer = self.question_once(io, session, asked, own, server, method, params);
             let answer = answer.await?;
@@ -952,7 +988,11 @@ impl<C: Connector> McpTools<C> {
     ) -> Result<Answer, InvocationError> {
         let mut limit = or_never(self.connector.limit(server, method.as_str()));
         let id = session.reserve();
-        let sent = session.send(id, own.revision, method.as_str(), params, Vec::new()).await;
+        let fields = match own.revision {
+            Revision::Modern2026 => wire::modern_fields(method.as_str(), None),
+            Revision::Legacy2025 => Vec::new(),
+        };
+        let sent = session.send(id, own.revision, method.as_str(), params, fields).await;
         if let Err(failure) = sent {
             return Ok(Answer::Failed(failure));
         }
@@ -963,6 +1003,7 @@ impl<C: Connector> McpTools<C> {
                     self.deliver(io, session, asked, own, &message).await?;
                 }
                 Some(Step::Finished(_) | Step::Authorized(_) | Step::Idle) => {}
+                Some(Step::NoRoom) => return Err(InvocationError::execution_failed()),
                 None => {
                     session.abandon(id).await;
                     return Ok(Answer::Failed(Failure::Lost));
@@ -971,24 +1012,19 @@ impl<C: Connector> McpTools<C> {
         }
     }
 
-    /// What must hold before a call is sent as a 2025-11-25 task: the server's word for calls as a
-    /// whole, and its listing for this tool.
+    /// What the server's listing says about this tool. It is read no further than to the tool. An
+    /// error ends the invocation. `stage` is as in [`Self::question`].
     #[allow(clippy::too_many_arguments)]
-    async fn allows_task(
+    async fn look_up(
         &self,
         io: &mut ProviderIo,
         session: &mut Session<'_>,
         asked: &Request,
         own: &Own,
         server: &Server,
-        agreed: &Agreement,
-        tool: Option<JsonRef<'_>>,
-    ) -> Result<(), InvocationError> {
-        let forbidden = || refused("capability");
-        if asked.method != Method::CallTool || !agreed.task_calls() {
-            return Err(forbidden());
-        }
-        let tool = tool.and_then(|tool| tool.as_str()).ok_or_else(forbidden)?;
+        tool: &str,
+        stage: Stage,
+    ) -> Result<Listed, InvocationError> {
         let mut cursor = Cursor::default();
         let mut bytes: usize = 0;
         for _ in 0..MAX_PAGES {
@@ -999,37 +1035,112 @@ impl<C: Connector> McpTools<C> {
                 cursor.next(),
             );
             let method = Method::ListTools;
-            let page = match self.question(io, session, asked, own, server, method, &params).await?
-            {
+            let page = self.question(io, session, asked, own, server, method, &params, stage);
+            let page = match page.await? {
                 Answer::Result(page) => page,
                 Answer::Error { code, error, .. } => {
                     note(io, code, &error);
-                    return Err(forbidden());
+                    return Ok(Listed::Unreadable);
                 }
-                Answer::Failed(failure) => {
-                    return Err(unanswered(io, &failure, Reached::NotYet, self.max_error_bytes));
-                }
+                Answer::Failed(failure) => return Ok(Listed::Failed(failure)),
             };
-            let mut tools = page.get("tools").and_then(|tools| tools.elements());
-            let listed = tools.as_mut().and_then(|tools| {
-                tools.find(|listed| {
-                    listed.get("name").and_then(|name| name.as_str()).as_deref() == Some(&*tool)
-                })
+            let Some(mut tools) = page.get("tools").and_then(|tools| tools.elements()) else {
+                return Ok(Listed::Unreadable);
+            };
+            let listed = tools.find(|listed| {
+                listed.get("name").and_then(|name| name.as_str()).as_deref() == Some(tool)
             });
             if let Some(listed) = listed {
-                let support = listed.at("/execution/taskSupport").and_then(|word| word.as_str());
-                let allowed = matches!(support.as_deref(), Some("optional" | "required"));
-                return if allowed { Ok(()) } else { Err(forbidden()) };
+                return Ok(Listed::Tool(listed.to_owned()));
             }
             bytes = bytes.saturating_add(page.text().len());
             match cursor.advance(&page) {
                 Ok(true) if bytes <= self.max_listing_bytes => {}
                 Ok(true) => break,
-                Ok(false) | Err(()) => return Err(forbidden()),
+                Ok(false) => return Ok(Listed::Nowhere),
+                Err(()) => return Ok(Listed::Unreadable),
             }
         }
-        // The tool may stand on the next page, which this client does not read.
-        Err(refused("implementation"))
+        Ok(Listed::Beyond)
+    }
+
+    /// The fields that the tool asks for now, after the server rejected the call with those that
+    /// were `sent` (`basic/transports/streamable-http`, *Client Behavior*). `None` when that is not
+    /// known, or when the same ones would go out again. The host hears why there was no listing.
+    #[allow(clippy::too_many_arguments)]
+    async fn corrected(
+        &self,
+        io: &mut ProviderIo,
+        session: &mut Session<'_>,
+        asked: &Request,
+        own: &Own,
+        server: &Server,
+        params: &JsonValue,
+        sent: &[(String, String)],
+    ) -> Result<Option<Vec<(String, String)>>, InvocationError> {
+        let Some(tool) = params.get("name").and_then(|name| name.as_str()) else {
+            return Ok(None);
+        };
+        // With new authorization the call may go out again, and the host is asked about that.
+        let found = self.look_up(io, session, asked, own, server, &tool, Stage::Call).await?;
+        let listed = match found {
+            Listed::Tool(listed) => listed,
+            Listed::Failed(failure) => {
+                note_redirect(io, &failure);
+                if matches!(failure, Failure::Lost) {
+                    let method = Method::ListTools.as_str();
+                    io.report_diagnostic(Arc::new(NotAnswered { method }));
+                }
+                return Ok(None);
+            }
+            // An error of the server was reported where it was read.
+            Listed::Nowhere | Listed::Unreadable | Listed::Beyond => return Ok(None),
+        };
+        let marks = listed.get("inputSchema").and_then(|schema| marks(schema).ok());
+        let arguments = params.get("arguments").map(|arguments| arguments.to_owned());
+        let fields =
+            marks.and_then(|marks| wire::parameter_fields(&marks, arguments.as_ref()).ok());
+        let compared = |fields: &[(String, String)]| -> BTreeSet<(String, String)> {
+            fields.iter().map(|(name, value)| (name.to_ascii_lowercase(), value.clone())).collect()
+        };
+        Ok(fields.filter(|fields| compared(fields) != compared(sent)))
+    }
+
+    /// Whether a call may be sent as a 2025-11-25 task: by the server's word for calls as a whole,
+    /// and by its listing for this tool. An error when nobody can know that, and for a handle that
+    /// cannot come.
+    #[allow(clippy::too_many_arguments)]
+    async fn allows_task(
+        &self,
+        io: &mut ProviderIo,
+        session: &mut Session<'_>,
+        asked: &Request,
+        own: &Own,
+        server: &Server,
+        agreed: &Agreement,
+        tool: Option<JsonRef<'_>>,
+    ) -> Result<bool, InvocationError> {
+        let forbidden = || refused("capability");
+        let without = || if asked.follows() { Ok(false) } else { Err(forbidden()) };
+        if asked.method != Method::CallTool || !agreed.task_calls() {
+            return without();
+        }
+        let tool = tool.and_then(|tool| tool.as_str()).ok_or_else(forbidden)?;
+        match self.look_up(io, session, asked, own, server, &tool, Stage::Before).await? {
+            Listed::Tool(listed) => {
+                let support = listed.at("/execution/taskSupport").and_then(|word| word.as_str());
+                match support.as_deref() {
+                    Some("optional" | "required") => Ok(true),
+                    _ => without(),
+                }
+            }
+            Listed::Nowhere => without(),
+            Listed::Unreadable => Err(forbidden()),
+            Listed::Failed(failure) => {
+                Err(unanswered(io, &failure, Reached::NotYet, self.max_error_bytes))
+            }
+            Listed::Beyond => Err(refused("implementation")),
+        }
     }
 
     /// Wait before the next question about a task, and hand over what arrives meanwhile. What
@@ -1048,6 +1159,7 @@ impl<C: Connector> McpTools<C> {
                 Some(Step::Notification(message)) => {
                     self.deliver(io, session, asked, own, &message).await?;
                 }
+                Some(Step::NoRoom) => return Err(InvocationError::execution_failed()),
                 Some(_) if session.is_behind() => return Ok(()),
                 Some(_) => {}
             }
@@ -1176,7 +1288,10 @@ impl<C: Connector> McpTools<C> {
             }
             pausing = true;
             let method = if state_next { Method::GetTask } else { Method::TaskResult };
-            match self.question(io, session, asked, own, server, method, &params).await? {
+            match self
+                .question(io, session, asked, own, server, method, &params, Stage::Taken)
+                .await?
+            {
                 Answer::Result(task) if state_next => {
                     session.task_is(&task);
                     interval = wire::poll_interval(task.view());
@@ -1292,13 +1407,13 @@ impl<C: Connector> McpTools<C> {
         &self,
         server: &Server,
         shared: bool,
-        credentials: Vec<(String, String)>,
+        supplied: Supplied,
     ) -> Result<Joined, InvocationError> {
         let joined = if shared {
-            let joining = self.connector.join(server, credentials);
+            let joining = self.connector.join(server, supplied);
             joining.ok_or_else(|| refused("exchange"))?.await
         } else {
-            let link = self.connector.connect(server, credentials).await;
+            let link = self.connector.connect(server, supplied).await;
             link.map(|link| {
                 let (common, offers) = (Arc::new(Common::default()), Offers::default());
                 Joined { link, common, offers }
@@ -1317,11 +1432,10 @@ impl<C: Connector> McpTools<C> {
     ) -> Result<Agreement, InvocationError> {
         let silence = || self.connector.silence(server);
         let limit = |method: &str| or_never(self.connector.limit(server, method));
-        let order_of = |by_text| match &source.votes {
-            Some(votes) => votes.order(server, by_text),
+        let order = match &source.votes {
+            Some(votes) => votes.order(server),
             None => source.revisions.clone(),
         };
-        let order = order_of(false);
         let settled = settle(session, &order, silence, limit).await;
         if settled.is_err()
             && let Some((code, error)) = session.refusal()
@@ -1333,11 +1447,8 @@ impl<C: Connector> McpTools<C> {
             // This binding cannot use what the shared session has.
             Ok(agreed) => {
                 io.report_diagnostic(Arc::new(OtherRevision { revision: agreed.revision }));
-                let is_own_limit =
-                    source.narrowed || (agreed.had_choice && order_of(true) != order);
                 return Err(refused(match session.common().has_order(&order) {
                     // Every binding of this source comes to this revision.
-                    true if is_own_limit => "implementation",
                     true => "revision",
                     false => "exchange",
                 }));
@@ -1345,8 +1456,6 @@ impl<C: Connector> McpTools<C> {
             Err(failure) => failure,
         };
         Err(match failure {
-            // Another client may do it under the revision that this server has.
-            NoAgreement::Refused if source.narrowed => refused("implementation"),
             NoAgreement::Refused => refused("revision"),
             // Some other fault, which is not the caller's to look for in the revisions.
             NoAgreement::Unopened | NoAgreement::Elsewhere => refused("exchange"),
@@ -1396,7 +1505,7 @@ impl<C: Connector> McpTools<C> {
         context: Option<&Context>,
         mut io: ProviderIo,
     ) -> Result<(), InvocationError> {
-        let (server, credentials) =
+        let (server, supplied) =
             prepare(&mut source, &asked, context, &self.connector, self.max_error_bytes)?;
         let value = match asked.input {
             None => None,
@@ -1427,8 +1536,9 @@ impl<C: Connector> McpTools<C> {
         }
 
         let Joined { mut link, common, offers } =
-            self.open(&server, source.shared, credentials).await?;
+            self.open(&server, source.shared, supplied).await?;
         let mut session = Session::new(&mut *link, common);
+        session.deviation = self.deviation;
         session.declared_by_keeper(offers);
         if let Some(answerer) = self.connector.answerer(&server) {
             session.answered_by(answerer, answerer.offers(), &server, source.shared);
@@ -1440,6 +1550,9 @@ impl<C: Connector> McpTools<C> {
             let (io, session) = (&mut io, &mut session);
             self.converse(io, session, &source, &asked, &server, &params, parameter_fields).await
         };
+        if session.is_stopped() {
+            io.report_diagnostic(Arc::new(NoRoom));
+        }
         let rest = session.rest();
         drop(session);
         if let Some(rest) = rest {
@@ -1463,28 +1576,17 @@ impl<C: Connector> McpTools<C> {
     ) -> Result<(), InvocationError> {
         let agreed = self.agree(io, session, server, source).await?;
         let revision = agreed.revision;
-        // A server without the extension never makes a task of a call, so this one goes out as an
-        // ordinary one. With the extension its own text would hold, which this implementation does
-        // not carry out.
-        let plain;
-        let goes_plainly = revision == Revision::Modern2026 && asked.follows();
-        let asked = match goes_plainly {
-            true => {
-                if !agreed.lacks_tasks() {
-                    return Err(refused("implementation"));
-                }
-                plain = Request { task: None, ..asked.clone() };
-                &plain
-            }
-            false => asked,
-        };
+        // This implementation does not declare the extension for tasks. A server that has it does
+        // without, or rejects the call (`basic/versioning`, *Extension Negotiation*).
+        let mut goes_plainly = revision == Revision::Modern2026 && asked.follows();
         let method = asked.method;
         let needs = asked.needs(params.view());
         let missing = needs.iter().filter(|needed| !agreed.declares(needed)).count();
         // An author who reads the acknowledgement of a listen accepts a part of it.
         let reads_acknowledgement = asked.emit.iter().any(|emit| emit.notification == ACKNOWLEDGED);
         let in_part = reads_acknowledgement && missing < needs.len();
-        if missing != 0 && !in_part {
+        let is_untold = asked.waits_for_elicitation() && !session.declares().url;
+        if (missing != 0 && !in_part) || is_untold {
             return Err(refused("capability"));
         }
         // A cursor is good only in the session that gave it. The cursors of a server at an address
@@ -1499,15 +1601,18 @@ impl<C: Connector> McpTools<C> {
             io.report_diagnostic(Arc::new(CursorNotKnown));
             return Err(refused("exchange"));
         }
-        let fields = match (revision, parameter_fields) {
+        let (fields, mut marked) = match (revision, parameter_fields) {
             (Revision::Modern2026, marked) => {
                 let name = method.name_member().and_then(|member| params.get(member)?.as_str());
-                let mut fields = wire::modern_fields(method.as_str(), name.as_deref());
-                fields.extend(marked.transpose()?.unwrap_or_default());
-                fields
+                let fields = wire::modern_fields(method.as_str(), name.as_deref());
+                (fields, marked.transpose()?.unwrap_or_default())
             }
-            (Revision::Legacy2025, _) => Vec::new(),
+            (Revision::Legacy2025, _) => (Vec::new(), Vec::new()),
         };
+        // Only a tool has marks, and only over HTTP do they become fields.
+        let mut can_correct = revision == Revision::Modern2026
+            && method == Method::CallTool
+            && matches!(server, Server::Url(_));
 
         // Under 2026-07-28 a server has log messages only for a request that asks for them. Over
         // stdio they name no request. An invocation with a connection of its own is alone with such
@@ -1539,18 +1644,26 @@ impl<C: Connector> McpTools<C> {
         }
         let filter = params.get("notifications").map(|filter| filter.to_owned());
         let address = params.get("uri").map(|address| address.to_owned());
-        if asked.task.is_some() {
+        if asked.task.is_some() && !goes_plainly {
             let tool = params.get("name");
-            self.allows_task(io, session, asked, &own, server, &agreed, tool).await?;
+            goes_plainly =
+                !self.allows_task(io, session, asked, &own, server, &agreed, tool).await?;
         }
         if let (Method::Subscribe, Some(address)) = (method, &address) {
             session.subscribing(address, source.shared);
         }
 
-        // Before the host is asked for the limit of this call.
-        if goes_plainly {
-            io.report_diagnostic(Arc::new(TaskNotice::NotOffered));
-        }
+        // No task can come of this call, so it goes out as an ordinary one. The host hears that
+        // before it is asked for the limit of the call.
+        let plain;
+        let asked = match goes_plainly {
+            true => {
+                io.report_diagnostic(Arc::new(TaskNotice::NotOffered));
+                plain = Request { task: None, ..asked.clone() };
+                &plain
+            }
+            false => asked,
+        };
         // Notices of a state that came before the handle, which says whether they are this task's.
         let mut early = VecDeque::new();
         let mut next = wire::Round::default();
@@ -1573,7 +1686,7 @@ impl<C: Connector> McpTools<C> {
                 session.expect_task(id, agreed.declares("/tasks/cancel"));
             }
             let offers = session.offers(revision);
-            let params = wire::request_params(
+            let message = wire::request_params(
                 revision,
                 &offers,
                 session.introduction(),
@@ -1586,11 +1699,16 @@ impl<C: Connector> McpTools<C> {
             if let (Method::Unsubscribe, Some(address)) = (method, &address)
                 && !session.may_unsubscribe(address)
             {
-                // The server counts no subscriptions, so the other one would lose its own.
-                return Err(refused("exchange"));
+                // The server counts no subscriptions, so the other one would lose its own. A refusal
+                // promises that nothing happened, which nobody knows of an earlier sending.
+                return Err(match reached {
+                    Reached::NotYet | Reached::First => refused("exchange"),
+                    Reached::Asked | Reached::Later => InvocationError::execution_failed(),
+                });
             }
             session.answers(next.asker.clone());
-            let sent = session.send(id, revision, method.as_str(), &params, fields.clone()).await;
+            let all = [&fields[..], &marked].concat();
+            let sent = session.send(id, revision, method.as_str(), &message, all).await;
             own = Own { id, open: true, ..own };
             let mut limit = or_never(self.connector.limit(server, method.as_str()));
             let answer = loop {
@@ -1605,7 +1723,7 @@ impl<C: Connector> McpTools<C> {
                     }
                     Some(Step::Notification(message)) => message,
                     // Dropping the link cancels the request.
-                    None => return Err(InvocationError::execution_failed()),
+                    Some(Step::NoRoom) | None => return Err(InvocationError::execution_failed()),
                 };
                 match own.acknowledged(&message) {
                     None => {}
@@ -1623,7 +1741,7 @@ impl<C: Connector> McpTools<C> {
                     }
                 }
                 let method = message.value().get("method").and_then(|name| name.as_str());
-                if own.follows && method.as_deref() == Some(TASK_STATE) {
+                if own.follows && task.is_some() && method.as_deref() == Some(TASK_STATE) {
                     if early.len() == MAX_EARLY {
                         early.pop_front();
                         io.report_diagnostic(Arc::new(TaskNotice::StateDropped));
@@ -1726,6 +1844,10 @@ impl<C: Connector> McpTools<C> {
                     attempt = 0;
                     if session.begun() || strayed {
                         reached = Reached::Later;
+                    } else if reached == Reached::First
+                        && self.deviation != Deviation::ElicitationProvesNothingRan
+                    {
+                        reached = Reached::Asked;
                     }
                     continue;
                 }
@@ -1741,14 +1863,35 @@ impl<C: Connector> McpTools<C> {
                         Server::Url(_) => status == Some(400),
                         Server::Command { .. } => true,
                     };
+                    let whole = reached == Reached::First
+                        && alone
+                        && !session.heard()
+                        && !session.begun()
+                        && !session.redirected();
+                    if can_correct && whole && !last && code == Some(-32020) {
+                        can_correct = false;
+                        own.open = false;
+                        // Before the host can be asked for authorization of the listing.
+                        note(io, code, &error);
+                        let corrected =
+                            self.corrected(io, session, asked, &own, server, params, &marked);
+                        let corrected = corrected.await?;
+                        if session.begun() {
+                            // The tool runs after all.
+                            return Err(InvocationError::execution_failed());
+                        }
+                        let Some(corrected) = corrected else {
+                            return Err(refused("header-mismatch"));
+                        };
+                        let rejection = said(code, &error);
+                        io.report_diagnostic(Arc::new(Corrected { rejection }));
+                        (marked, attempt) = (corrected, 0);
+                        continue;
+                    }
                     return Err(protocol_error(
                         io,
                         revision,
-                        reached == Reached::First
-                            && alone
-                            && !session.heard()
-                            && !session.begun()
-                            && !session.redirected(),
+                        whole,
                         asked.include_errors,
                         code,
                         &error,

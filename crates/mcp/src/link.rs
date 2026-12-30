@@ -1,13 +1,13 @@
 //! The seam between MCP and a transport. The host supplies the [`Connector`], and with it the
 //! decision to start a program or reach an address.
 use crate::{
-    Revision,
+    Deviation, Revision,
     agree::wants_authorization,
     ask::{self, Answerer, Completed, Need, Offers, Question, Room, Served},
     common::Common,
     data::Server,
     json,
-    kept::{Keeping, Kept, Open, Questions, Rest},
+    kept::{Keeping, Kept, NoRoom, Open, Questions, Rest},
     request::PROGRESS,
     wire::{self, ClientInfo, Extensions, Introduction},
 };
@@ -240,6 +240,10 @@ pub enum Stage {
     Before,
     /// The call itself. **With new authorization it is sent again.** The server says that it
     /// refused it. Upstream does not promise that nothing had happened, least of all for a 403.
+    ///
+    /// Also a `tools/list` after the server rejected the call for its header fields.
+    /// [`Demand::method`] tells the two apart. With new authorization the listing is sent again,
+    /// and after it the call, if the tool asks for other fields now.
     Call,
     /// A later round of the call under 2026-07-28, with a state or with answers. The server took
     /// the rounds before, and the tool may do its real work in this one. **With new authorization
@@ -391,7 +395,9 @@ impl Awaited {
         if self.offers.tasks.any()
             && let Some(replies) = self.kept.answer(message, None, 0, false)
         {
-            return Heard { reply: replies.into_iter().next(), over: false };
+            // Every task here has ended, so no question waits and none needs room.
+            let reply = replies.ok().and_then(|replies| replies.into_iter().next());
+            return Heard { reply, over: false };
         }
         if let Some(reply) = ask::decline(message, &self.offers) {
             return Heard { reply: Some(reply), over: false };
@@ -521,6 +527,16 @@ pub trait Link {
     fn take_place(&mut self, _address: &str) {}
 }
 
+/// The environment variables or HTTP fields of a connection, each a name with its value.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Supplied {
+    /// These came from the caller's context and are nobody's to show, log or store. That is why
+    /// there is no `Debug`.
+    pub context: Vec<(String, String)>,
+    /// These stand in the document, where everybody who can read it can read them.
+    pub fixed: Vec<(String, String)>,
+}
+
 /// Host-supplied access to servers.
 pub trait Connector {
     /// Whether this client has the transport for this server and can ask for its address as it is
@@ -534,22 +550,33 @@ pub trait Connector {
     /// has still to be asked, nothing stands in the way, and it says `Ok`. The question belongs to
     /// [`Self::connect`].
     ///
+    /// `names` are the variables or fields whose values will come from the caller's context, which
+    /// nobody has asked for yet, and `fixed` those with a value from the document. A fixed variable
+    /// can decide which code a program runs, so a host that permitted a command has not permitted
+    /// it with every variable.
+    ///
     /// There is no default: whoever wraps a connector has to pass this on.
     ///
     /// # Errors
     /// What stands in the way.
-    fn can_ask(&self, server: &Server) -> Result<(), Obstacle>;
+    fn can_ask(
+        &self,
+        server: &Server,
+        names: &[&str],
+        fixed: &[(String, String)],
+    ) -> Result<(), Obstacle>;
     /// Open the connection. **This is the place to ask a person whether the server may be used**.
     /// It is called once for each call or pull, so nobody is asked twice: after a no the call ends
     /// with the reason `host` and tries nothing else. What [`Self::can_ask`] looks up may have
     /// changed since, so a connector looks there again first. The caller may leave meanwhile, which
     /// drops the work.
     ///
-    /// `context` holds environment variables or HTTP fields with their values.
+    /// All of `supplied` goes to the server. Whoever is asked sees the fixed ones and the names of
+    /// the others.
     fn connect<'a>(
         &'a self,
         server: &'a Server,
-        context: Vec<(String, String)>,
+        supplied: Supplied,
     ) -> Work<'a, Result<Box<dyn Link>, Declined>>;
     /// Completes once a server that has not answered the trial counts as silent. Asked only when
     /// there is an older revision to fall back to, and [`Self::limit`] holds beside it. The host
@@ -562,12 +589,12 @@ pub trait Connector {
     /// time that no server can mean. The kind also takes from it the [`CANCEL_WAIT_MS`], when
     /// [`Self::limit`] names nothing for `tasks/cancel`.
     fn wait<'a>(&'a self, server: &'a Server, least_ms: Option<u64>) -> Work<'a, ()>;
-    /// Completes when a request with this method was open for too long. The time begins with the
-    /// first poll. Upstream says that a sender should have such a limit for every request
-    /// (`basic/lifecycle`), and names no times. `subscriptions/listen` waits for something that may
-    /// never happen. `None`, the default, names no limit: a server that never answers is waited for
-    /// until the caller cancels. The one exception is `tasks/cancel`, for whose answer the kind
-    /// then waits [`CANCEL_WAIT_MS`]. A limit that the host names holds, however long.
+    /// Completes when a request or a notification with this method was open for too long. The time
+    /// begins with the first poll. Upstream says that a sender should have such a limit for every
+    /// request (`basic/lifecycle`), and names no times. `subscriptions/listen` waits for something
+    /// that may never happen. `None`, the default, names no limit: a server that never answers is
+    /// waited for until the caller cancels. The one exception is `tasks/cancel`, for whose answer
+    /// the kind then waits [`CANCEL_WAIT_MS`]. A limit that the host names holds, however long.
     fn limit<'a>(&'a self, _server: &'a Server, _method: &str) -> Option<Work<'a, ()>> {
         None
     }
@@ -660,13 +687,13 @@ pub trait Connector {
     /// Take part in a session that other invocations use too, for a source with `"session":
     /// "shared"`: a 2025-11-25 session, or a started program that goes on under 2026-07-28. Which
     /// invocations belong together, and for how long, is the host's to say. It never joins those
-    /// with different `context`, credentials or users. `None` means that this host shares no
-    /// sessions, and the invocation is refused. Where a person has to be asked, it is done here, as
-    /// in [`Self::connect`].
+    /// with different values in `supplied`, credentials or users. `None` means that this host
+    /// shares no sessions, and the invocation is refused. Where a person has to be asked, it is
+    /// done here, as in [`Self::connect`].
     fn join<'a>(
         &'a self,
         _server: &'a Server,
-        _context: Vec<(String, String)>,
+        _supplied: Supplied,
     ) -> Option<Work<'a, Result<Joined, Declined>>> {
         None
     }
@@ -832,6 +859,11 @@ pub struct Session<'a> {
     leaves: bool,
     /// Whether the client takes the work back. Then no question is answered any more.
     takes_back: bool,
+    /// Whether a question about a task found no room. The session ends then, and that question gets
+    /// no answer.
+    crowded: bool,
+    /// Whether the invocation ended because of that.
+    stopped: bool,
     /// What is said after all when the work could not be taken back and the session stays.
     unsaid: Vec<Outgoing>,
     /// What the client says of itself.
@@ -893,6 +925,8 @@ pub struct Session<'a> {
     held: Option<Option<Parting>>,
     followed: Option<Followed>,
     subscribed: Option<Subscription>,
+    /// Always `Deviation::None` outside a sensitivity check.
+    pub(crate) deviation: Deviation,
 }
 
 /// The address that this invocation subscribes to.
@@ -955,6 +989,8 @@ impl<'a> Session<'a> {
             deaf: false,
             gone: false,
             behind: false,
+            crowded: false,
+            stopped: false,
             stays: false,
             leaves: false,
             takes_back: false,
@@ -989,6 +1025,7 @@ impl<'a> Session<'a> {
             listens: false,
             held: None,
             followed: None,
+            deviation: Deviation::None,
             subscribed: None,
         }
     }
@@ -1092,7 +1129,7 @@ impl<'a> Session<'a> {
     /// What is left for this session once the invocation is over. `None` when no task is left, or
     /// when the client took the work back.
     pub(crate) fn rest(&mut self) -> Option<Rest> {
-        if self.open || self.held.is_some() || self.takes_back {
+        if self.open || self.held.is_some() || self.takes_back || self.crowded {
             return None;
         }
         let answering = self.answering.as_ref()?;
@@ -1133,7 +1170,7 @@ impl<'a> Session<'a> {
         let mut never: Work<'_, ()> = Box::pin(std::future::pending());
         // No request has the id 0.
         while let Some(step) = session.next_until(0, &mut never).await {
-            if let Step::Answer(Answer::Failed(_)) = step {
+            if let Step::Answer(Answer::Failed(_)) | Step::NoRoom = step {
                 break;
             }
         }
@@ -1470,7 +1507,16 @@ impl<'a> Session<'a> {
         if let Some(keeping) = &mut self.keeping
             && let Some(replies) = keeping.answer(&request, free, self.takes_back)
         {
-            return self.say_or_hold(replies);
+            return match replies {
+                Ok(replies) => self.say_or_hold(replies),
+                Err(NoRoom) if self.deviation == Deviation::TaskResultIsRefused => {
+                    vec![ask::reply(&request, Err(-32603))]
+                }
+                Err(NoRoom) => {
+                    self.has_no_room();
+                    Vec::new()
+                }
+            };
         }
         let refused = || ask::decline(&request, &offers).into_iter().collect();
         let (need, as_task) = match ask::serve(&request, &offers) {
@@ -1503,6 +1549,20 @@ impl<'a> Session<'a> {
         }
         keeping.put(request, question);
         Vec::new()
+    }
+
+    /// A question about a task cannot wait. The session does not stay for anything any more, not
+    /// even for work that was handed out: with that question open it would wait for ever.
+    fn has_no_room(&mut self) {
+        (self.crowded, self.leaves) = (true, false);
+        if !self.open {
+            self.link.on_drop(self.parting());
+        }
+    }
+
+    /// Whether the invocation ended because a question about a task found no room.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped
     }
 
     /// How much may wait at once.
@@ -1596,7 +1656,7 @@ impl<'a> Session<'a> {
     /// task goes on in this session, unless the server called it cancelled.
     pub(crate) fn give_task_up(&mut self) -> Option<Followed> {
         let left = self.tell_left();
-        self.leaves = left.as_ref().is_some_and(|task| !task.is_cancelled());
+        self.leaves = !self.crowded && left.as_ref().is_some_and(|task| !task.is_cancelled());
         self.leave_task();
         left
     }
@@ -1980,7 +2040,14 @@ impl<'a> Session<'a> {
                 {
                     self.heard = true;
                 }
-                (Some(_), Some(_)) => self.serve(message).await,
+                (Some(_), Some(_)) => {
+                    self.serve(message).await;
+                    // Whoever takes the work back still waits for what becomes of it.
+                    if self.crowded && !self.takes_back {
+                        (self.stopped, self.gone) = (true, true);
+                        return Some(Step::NoRoom);
+                    }
+                }
                 (None, answered) => {
                     let ours = match answered.filter(|value| value.kind() != JsonKind::Null) {
                         Some(value) => {
@@ -2109,6 +2176,8 @@ pub enum Step {
     Authorized(bool),
     /// No message can arrive before something is sent.
     Idle,
+    /// A question about a task found no room, and the session ends.
+    NoRoom,
 }
 
 fn read_answer(message: &JsonObject, status: Option<u16>) -> Answer {

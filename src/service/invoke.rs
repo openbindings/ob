@@ -4592,9 +4592,7 @@ impl Call<'_> {
                     "environment": planned.environment,
                     "stdin": planned.input,
                 });
-                if let Some(added) = &planned.talks {
-                    run["addedVariables"] = serde_json::json!(added);
-                }
+                crate::programs::tell_added(&mut run, planned.talks.as_ref());
                 let inside = planned.in_memory.as_ref().map_err(String::as_str);
                 (run.as_object_mut().expect("an object")).extend(delivery_members(inside));
                 format!(",\"run\":{run}")

@@ -1,5 +1,5 @@
 //! A tool that something talks to while it runs.
-use ob_tool::{DEPTH, Limits, NotStarted, Process, Run, Start, Status, Tool, talk::Talk};
+use ob_tool::{Added, DEPTH, Limits, NotStarted, Process, Run, Start, Status, Tool, talk::Talk};
 use std::{
     cell::Cell,
     fs,
@@ -26,9 +26,8 @@ fn run(record: &Path, act: &[&str]) -> Run {
         environment: Some(vec![("OB_A".into(), "own".into())]),
     }
 }
-fn added() -> Vec<(String, String)> {
-    let depth = (DEPTH.to_owned(), "7".to_owned());
-    vec![("OB_B".into(), "added".into()), depth]
+fn variable(name: &str, value: &str) -> [(String, String); 1] {
+    [(name.to_owned(), value.to_owned())]
 }
 async fn talk(
     run: Run,
@@ -39,7 +38,11 @@ async fn talk(
         allow,
         outlived: || {},
     };
-    process.talk(run, &added(), &Limits::default()).await
+    let (withheld, shown) = (&variable("OB_B", "added"), &variable("OB_C", "in sight"));
+    let depth = variable(DEPTH, "7");
+    let withheld = &[&withheld[..], &depth].concat();
+    let added = Added { withheld, shown };
+    process.talk(run, added, &Limits::default()).await
 }
 
 /// Waits for the end of the tool, for as long as a slow computer may need.
@@ -62,7 +65,9 @@ async fn a_tool_that_is_allowed_answers_until_its_input_ends() {
         asked.set(asked.get() + 1);
         assert_eq!(start.file, PathBuf::from(WITNESS));
         assert_eq!(start.words[1..], ["answer", "3"]);
-        assert_eq!(start.talks, Some(&added()[..]));
+        let added = start.talks.unwrap();
+        assert_eq!(added.withheld[0], variable("OB_B", "added")[0]);
+        assert_eq!(added.shown, variable("OB_C", "in sight"));
         assert!(start.input.is_none());
         // Code in this process has all of its input from the start.
         assert!(start.needs_a_process().is_some());
@@ -106,7 +111,12 @@ async fn a_tool_gets_the_added_variables_and_the_mark() {
     ends_by_itself(talk.output);
     assert_eq!(talk.ending.end().status, Status::Exit(0));
     let saw = fs::read_to_string(record.path().join("saw")).unwrap();
-    for (name, value) in [("OB_A", "own"), ("OB_B", "added"), (DEPTH, "1")] {
+    for (name, value) in [
+        ("OB_A", "own"),
+        ("OB_B", "added"),
+        ("OB_C", "in sight"),
+        (DEPTH, "1"),
+    ] {
         assert!(saw.contains(&format!("({name:?}, {value:?})")), "{saw}");
     }
     assert_eq!(saw.matches(DEPTH).count(), 1, "{saw}");

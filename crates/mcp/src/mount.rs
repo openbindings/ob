@@ -5,7 +5,7 @@
 //! permits the others.
 use crate::{
     KIND, Revision,
-    data::{BadData, Input, Output, Server, Side, SourceData, closed, read_source, text},
+    data::{BadData, Input, Output, Server, Side, SourceData, has_only, read_source, text},
     expose::{Exposed, Exposure, Refusal, Taken, TaskSupport, Values, expected, nothing},
     json,
     request::{Bound, Method, Place, Read, Request, at, owned, read_request},
@@ -150,7 +150,7 @@ fn turned(
         None => return Err(Beyond("a tool name that the caller supplies")),
         Some(name) => text(name).filter(|name| !name.is_empty()).ok_or(Undefined)?,
     };
-    if !closed(params, &["name", "arguments"]) {
+    if !has_only(params, &["name", "arguments"]) {
         return Err(Beyond("parameters beside the arguments"));
     }
     let is_free = fixed.is_none_or(|fixed| fixed.is_empty() == Some(true));
@@ -235,7 +235,8 @@ fn agreed(
     }
     let support = declaration.at("/execution/taskSupport").map(|support| support.as_str());
     match (support.as_ref().map(|support| support.as_deref()), request.follows()) {
-        (None | Some(Some("forbidden")), false) => Ok(None),
+        // Such a tool gets an ordinary call, also from whoever would follow a task.
+        (None | Some(Some("forbidden")), _) => Ok(None),
         (Some(Some("optional")), false) => Ok(Some(TaskSupport::Optional)),
         (Some(Some("optional")), true) => Ok(Some(TaskSupport::Followed)),
         (Some(Some("required")), true) => Ok(Some(TaskSupport::Required)),

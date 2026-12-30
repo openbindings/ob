@@ -24,14 +24,21 @@ address (url), or as a program by its command and args. Each call starts
 the program, talks to it on its standard input and output, and ends it.
 So does a pull, which asks first, also for a file of yours. The command
 is a name that ob looks for in PATH, or the full path of a file. The
-program gets ob's variables and those that the source takes from context
-(env), which --preflight names in addedVariables. The program, folder
-and environment that context can give for a tool have no effect on a
-server. The program must write only MCP messages to standard output, each
-on one line. ob stops reading at a line that is not JSON. On Windows, npx
-and others are scripts of the shell, which ob does not start. It then
-says what to write instead. ob reads no message over 16 MiB from any
-server.
+program, folder and environment that context can give for a tool have no
+effect on a server. The program must write only MCP messages to standard
+output, each on one line. ob stops reading at a line that is not JSON. On
+Windows, npx and others are scripts of the shell, which ob does not
+start. It then says what to write instead. ob reads no message over
+16 MiB from any server.
+
+The program gets ob's variables and those that the source sets in env.
+There, "NOTES_TOKEN":"token" takes the value from the member token of the
+context, and "NOTES_LEVEL":{"value":"debug"} is a fixed value. For an
+address, headers does the same for header fields. Everyone who can read
+the OBI can read a fixed value, so a login belongs in context. Where ob
+asks before it starts a program, it shows the fixed variables with their
+values, and of the others the names. --preflight has these names in
+addedVariables, and the fixed ones in fixedVariables.
 
 In a call, each request to an address has 10 seconds to connect and 30
 until its response begins. --timeout replaces the 30, for the whole call.
@@ -52,9 +59,10 @@ a server on to a person or a model, shares no session between calls and
 cannot call an MCP client.
 
 ob does not sign in to MCP servers yet. If you have an access token
-for a server at an address, let the source take it from context, with "headers":
-{"Authorization":"authorization"} in its data. The context then holds
-the whole value, {"authorization":"Bearer <token>"} (ob context --help).
+for a server at an address, let the source take it from context, with
+"headers":{"Authorization":"authorization"} in its data. The context then
+holds the whole value, {"authorization":"Bearer <token>"} (ob context
+--help).
 
   ob source add notes.obi.json notes --kind local.mcp.r1 \
     --data '{"server":{"command":"notes-mcp","args":["--read-only"]}}'

@@ -780,7 +780,7 @@ fn programs_help_distinguishes_a_local_merge_from_a_fetched_one() {
         "changes to their operation name, binding data or source data",
         "Changing only the source key does not trigger this warning",
         "merge from a file or standard input or copy a source from a file, you get no such warning",
-        "Use --preflight to check the program, arguments and working folder",
+        "Use --preflight to check the program, arguments, working folder and fixed variables",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }

@@ -11,12 +11,12 @@ use crate::{
     KIND, Revision,
     agree::{Agreement, NoAgreement, settle},
     common::Common,
-    data::{BadData, Server, Side, SourceData, lists_needs, read_binding, read_source},
+    data::{BadData, Server, Side, SourceData, is_ignored, read_binding, read_source},
     draft07,
     invoke::{McpTools, credentials, votes},
     json,
     link::{Answer, Connector, Failure, Obstacle, Session, Stage, Work, or_never},
-    request::{named_tool, read_request},
+    request::{named_tool, owned, read_request},
     schema::{
         Unmovable, fits_document, fragment_token, is_object, marks, pointer_token, root_type_is,
         transplant,
@@ -368,8 +368,25 @@ fn same(left: Option<JsonRef<'_>>, right: Option<&str>) -> Option<bool> {
     }
 }
 
+/// The data of a binding for a tool as far as it means something, and its members that do not.
+fn sort_out(data: &JsonValue) -> Option<(JsonValue, Vec<(String, String)>)> {
+    let members = owned(data.view())?.into_iter();
+    let (ignored, mut meant): (Vec<_>, Vec<_>) = members.partition(|(name, _)| is_ignored(name));
+    for (name, value) in &mut meant {
+        // `parameterHeaders` is a map, where every name counts.
+        if ["input", "output", "task"].contains(&&**name)
+            && let Some(mut inside) = data.get(name).and_then(owned)
+        {
+            inside.retain(|(name, _)| !is_ignored(name));
+            *value = json::entries(&inside);
+        }
+    }
+    Some((json::value(json::entries(&meant))?, ignored))
+}
+
 /// Judge one existing binding of the pulled source.
 fn judge(binding_key: &str, operation: &Operation, data: &JsonValue, written: &Written) -> String {
+    let (data, ignored) = sort_out(data).unwrap_or_else(|| (data.clone(), Vec::new()));
     // Whatever is said below rests on the translation, so the report names it here too.
     let translated = ["input-schema-translated", "output-schema-translated"];
     let mut notices: Vec<&Finding> =
@@ -428,7 +445,10 @@ fn judge(binding_key: &str, operation: &Operation, data: &JsonValue, written: &W
     }
     let mut proposal = Vec::new();
     if !data_same {
-        proposal.push(("data", written.data.clone()));
+        // It replaces the old data, and what the author wrote beside that stays.
+        let proposed = new.as_ref().and_then(|new| owned(new.view()));
+        let proposed = proposed.map(|proposed| json::entries(&[proposed, ignored].concat()));
+        proposal.push(("data", proposed.unwrap_or_else(|| written.data.clone())));
     }
     // `None` cannot differ here: a stated input beside it was unassessed above.
     if let (Some(input), false) = (&written.input, input_same) {
@@ -563,8 +583,7 @@ pub fn project(
                     && asked.defined_by(Side::Server, Revision::Modern2026);
                 source.shared && !asked.defined_by(Side::Server, listing.revision) && !goes_alone
             });
-            let invalid = matches!(asked, Err(BadData::Binding))
-                || !lists_needs(binding.source().data().as_ref(), data.as_ref());
+            let invalid = matches!(asked, Err(BadData::Binding));
             existing.push(if invalid {
                 unassessed("binding-data", "The binding data cannot be read.")
             } else if is_left_out {
@@ -871,13 +890,14 @@ impl<C: Connector> McpTools<C> {
         };
         let server = source.server.clone().or_else(|| self.connector.server());
         if let Some(server) = &server {
-            self.connector.can_ask(server).map_err(|obstacle| match obstacle {
+            let asked = self.connector.can_ask(server, &source.names(), &source.fixed);
+            asked.map_err(|obstacle| match obstacle {
                 Obstacle::Client => PullTrouble::Unsupported,
                 Obstacle::Host => PullTrouble::Host,
             })?;
         }
-        let context = match credentials(&source, request.context()) {
-            Ok(context) => context,
+        let supplied = match credentials(&source, request.context()) {
+            Ok(supplied) => supplied,
             Err(None) => return Err(PullTrouble::Unsupported),
             Err(Some(challenge)) => {
                 return ContextChallengeResult::new(challenge)
@@ -890,7 +910,7 @@ impl<C: Connector> McpTools<C> {
         // A listing changes no state, so it needs no part in a shared session. What a server lists
         // only after a login is then not seen.
         let mut link =
-            self.connector.connect(&server, context).await.map_err(|_| PullTrouble::Host)?;
+            self.connector.connect(&server, supplied).await.map_err(|_| PullTrouble::Host)?;
         let mut session = Session::new(&mut *link, Arc::new(Common::default()));
         // A server may show other tools to a client that cannot answer, so this one declares what
         // its calls will. It keeps no question as a task.
@@ -902,8 +922,7 @@ impl<C: Connector> McpTools<C> {
         let limit = |method: &str| or_never(self.connector.limit(&server, method));
         // Under the revision that the calls will have.
         let order = match source.shared {
-            true => votes(request.interface(), request.source(), &source.revisions)
-                .order(&server, false),
+            true => votes(request.interface(), request.source(), &source.revisions).order(&server),
             false => source.revisions.clone(),
         };
         let agreed = settle(&mut session, &order, silence, limit).await;
