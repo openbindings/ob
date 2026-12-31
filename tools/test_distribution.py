@@ -611,6 +611,17 @@ class IndependentInstallation(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'member|directory'):
                     consumer.unpack(path, 'wrong-top', name)
 
+    def test_literal_answer_preserves_one_exact_array(self):
+        with tempfile.TemporaryDirectory() as home:
+            def run(*args):
+                return answer
+            answer = '[9007199254740993,null,9007199254740993]'
+            self.assertEqual(consumer.literal(Path(home), run), [9007199254740993, None, 9007199254740993])
+            for answer in ('[9007199254740992,null,9007199254740992]', '[9007199254740993,null]',
+                           '9007199254740993', '[9007199254740993,null,9007199254740993]\n[]'):
+                with self.assertRaises(ValueError):
+                    consumer.literal(Path(home), run)
+
     def test_answer_alone_cannot_replace_receiver_evidence(self):
         with tempfile.TemporaryDirectory() as home:
             with self.assertRaisesRegex(ValueError, 'receiver'):
