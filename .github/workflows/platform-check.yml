@@ -1,0 +1,42 @@
+name: Platform check
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      build: ${{ steps.select.outputs.build }}
+    steps:
+      - name: Check for a successful scheduled run of this exact commit
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/platform-check.yml/runs"
+            previous=$(gh api "$runs?event=schedule&head_sha=$GITHUB_SHA&status=success&per_page=1" \
+              --jq '.workflow_runs[0].html_url // empty')
+            if [ -n "$previous" ]; then
+              echo "Already checked $GITHUB_SHA in $previous" >> "$GITHUB_STEP_SUMMARY"
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  platforms:
+    needs: select
+    if: needs.select.outputs.build == 'true'
+    uses: ./.github/workflows/distribution-check.yml

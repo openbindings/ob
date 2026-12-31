@@ -20,6 +20,7 @@ import distribution as d
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github' / 'workflows' / 'distribution-check.yml'
+PLATFORMS = WORKFLOW.with_name('platform-check.yml')
 CI = ROOT / '.github' / 'workflows' / 'ci.yml'
 UPLOAD = 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2'
 # The GitHub-hosted runner each target qualifies on.
@@ -598,15 +599,33 @@ class Workflow(unittest.TestCase):
     def setUpClass(cls):
         cls.text = WORKFLOW.read_text(encoding='utf-8')
 
-    def test_only_source_pull_requests_on_named_paths_trigger_it(self):
+    def test_only_named_pull_request_paths_and_workflow_calls_trigger_it(self):
         events = re.search(r'^on:\n((?:  .*\n)+)', self.text, re.M)[1]
-        self.assertEqual(re.findall(r'^  (\w[\w-]*):', events, re.M), ['pull_request'])
+        self.assertEqual(re.findall(r'^  (\w[\w-]*):', events, re.M), ['workflow_call', 'pull_request'])
+        self.assertIn('    branches: [release/0.2]', events)
         self.assertIn('    paths:\n', events)
         self.assertNotIn('tags', events)
 
+    def test_platform_check_calls_the_same_workflow_without_publishing_or_writes(self):
+        text = PLATFORMS.read_text(encoding='utf-8')
+        self.assertIn("    - cron: '23 */3 * * *'", text)
+        self.assertIn('  workflow_dispatch:\n', text)
+        self.assertIn("    if: github.ref_type == 'branch'", text)
+        self.assertIn("    if: needs.select.outputs.build == 'true'", text)
+        self.assertEqual(re.findall(r'uses: (.+)', text), ['./.github/workflows/distribution-check.yml'])
+        self.assertEqual(re.findall(r'(?m)^ +([\w-]+): (read|write)$', text),
+                         [('contents', 'read'), ('actions', 'read')])
+        self.assertNotIn('secrets:', text)
+        self.assertIn('event=schedule&head_sha=$GITHUB_SHA&status=success', text)
+
+    def test_only_a_pull_request_supplies_a_head_commit(self):
+        self.assertIn('HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}', self.text)
+        self.assertIn('if [ -n "$HEAD_COMMIT" ]; then head_args=(--head-commit "$HEAD_COMMIT"); fi', self.text)
+        self.assertIn('--commit "$COMMIT" "${head_args[@]}"', self.text)
+
     def test_the_paths_cover_what_the_tests_read(self):
         paths = re.findall(r'(?m)^      - (\S+)$', re.search(r'(?m)^    paths:\n((?:      - .*\n)+)', self.text)[1])
-        for path in (WORKFLOW, CI, ROOT / 'tools' / 'distribution.py', Path(__file__).resolve()):
+        for path in (WORKFLOW, PLATFORMS, CI, ROOT / 'tools' / 'distribution.py', Path(__file__).resolve()):
             self.assertIn(path.relative_to(ROOT).as_posix(), paths)
 
     def test_each_target_reports_its_own_result(self):
