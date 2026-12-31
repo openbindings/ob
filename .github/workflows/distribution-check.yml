@@ -19,6 +19,7 @@ on:
       - .github/workflows/platform-check.yml
       - .github/workflows/ci.yml
       - tools/distribution.py
+      - tools/exercise_archive.py
       - tools/test_distribution.py
       - tools/legacy_transition.py
       - tools/test_legacy_transition.py
@@ -177,6 +178,16 @@ jobs:
             --predecessor "../predecessor/$binary" \
             --work "$RUNNER_TEMP/ob-distribution" --built-here --require-native \
             --commit "$COMMIT" "${head_args[@]}"
+      - name: Independently install and call the archived program
+        shell: bash
+        timeout-minutes: 5
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          binary="target/$TARGET/release/ob"
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          python -I -B tools/exercise_archive.py --binary "$binary" --target "$TARGET" \
+            --work "$RUNNER_TEMP/ob-distribution"
       # Three texts that say what was built and checked. No program or archive.
       - name: Keep the report
         if: ${{ !cancelled() }}
