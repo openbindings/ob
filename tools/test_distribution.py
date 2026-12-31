@@ -17,6 +17,7 @@ from unittest import mock
 import zipfile
 
 import distribution as d
+import exercise_archive as consumer
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github' / 'workflows' / 'distribution-check.yml'
@@ -594,6 +595,28 @@ class Isolation(Scratch):
         self.assertEqual(d.compare(before['project'], d.snapshot(roots['project'])), (['notes.txt'], []))
 
 
+class IndependentInstallation(unittest.TestCase):
+    def test_permissions_and_contents_in_both_formats(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for write, name in [(d.write_zip, 'ob.exe'), (d.write_tar, 'ob')]:
+                for mode in [0o755, 0o644]:
+                    path = Path(folder) / f'{name}-{mode}'
+                    files = [(name, b'bytes', mode), ('LICENSE', b'terms', 0o644)]
+                    write(path, 'top', files, d.DEFAULT_EPOCH)
+                    if mode == 0o755:
+                        self.assertEqual(consumer.unpack(path, 'top', name), {name: b'bytes', 'LICENSE': b'terms'})
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'permission'):
+                            consumer.unpack(path, 'top', name)
+                with self.assertRaisesRegex(ValueError, 'member|directory'):
+                    consumer.unpack(path, 'wrong-top', name)
+
+    def test_answer_alone_cannot_replace_receiver_evidence(self):
+        with tempfile.TemporaryDirectory() as home:
+            with self.assertRaisesRegex(ValueError, 'receiver'):
+                consumer.invoke(Path(home), lambda *args: '9007199254740993')
+
+
 class Workflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -625,8 +648,18 @@ class Workflow(unittest.TestCase):
 
     def test_the_paths_cover_what_the_tests_read(self):
         paths = re.findall(r'(?m)^      - (\S+)$', re.search(r'(?m)^    paths:\n((?:      - .*\n)+)', self.text)[1])
-        for path in (WORKFLOW, PLATFORMS, CI, ROOT / 'tools' / 'distribution.py', Path(__file__).resolve()):
+        for path in (WORKFLOW, PLATFORMS, CI, ROOT / 'tools' / 'distribution.py',
+                     ROOT / 'tools' / 'exercise_archive.py', Path(__file__).resolve()):
             self.assertIn(path.relative_to(ROOT).as_posix(), paths)
+
+    def test_independent_installation_precedes_the_report(self):
+        consumer_step = self.text.index('      - name: Independently install and call the archived program')
+        self.assertLess(self.text.index('python -B tools/distribution.py'), consumer_step)
+        self.assertLess(consumer_step, self.text.index('      - name: Keep the report'))
+        body = self.text[consumer_step:self.text.index('      # Three texts')]
+        self.assertIn('python -I -B tools/exercise_archive.py --binary "$binary" --target "$TARGET"', body)
+        self.assertNotIn('continue-on-error:', body)
+        self.assertNotIn('if:', body)
 
     def test_each_target_reports_its_own_result(self):
         self.assertEqual(re.findall(r'(?m)^  (\w[\w-]*):\n', self.text.split('\njobs:\n', 1)[1]), ['rehearse'])
