@@ -1,14 +1,15 @@
 # ob-expose
 
-Gives a program one command for each operation of an OpenBindings interface document
-(OBI). From the one document, this crate gives
+Use this crate to turn each operation in an OpenBindings interface document
+(OBI) into a command. It handles two sides of the same command line.
 
-- **a description:** an OBI for callers, with a small Usage file and one binding for each
-  command, of the kind `local.usage-7.7.r1`, and
-- **the reading of words:** which operation a command line is for, the input that it says,
-  and what a help page and completion need.
+- **Describe the commands.** Produce an OBI with a Usage file and a
+  `local.usage-7.7.r1` binding for each command.
+- **Read a command line.** Identify the operation and its input, and supply
+  the information needed for help and completion.
 
-Each works without the other. `ob runtime expose` and `ob runtime describe` are made with it.
+Each part works independently. The CLI uses this crate for `ob runtime expose`
+and `ob runtime describe`.
 
 ```rust
 use ob_expose::{Exposure, Input, Mount, Read};
