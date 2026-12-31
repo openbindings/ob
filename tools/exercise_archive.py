@@ -53,6 +53,20 @@ def unpack(path, top, executable):
     return files
 
 
+def literal(home, run):
+    # A single exact array, including a duplicate value, must survive installation.
+    value = [9007199254740993, None, 9007199254740993]
+    doc = {'openbindings': '0.2.0', 'operations': {'answer': {}},
+           'sources': {'fixed': {'kind': 'local.json-literal.r1'}},
+           'bindings': {'constant': {'operation': 'answer', 'source': 'fixed', 'data': value}}}
+    (home / 'fixed.obi.json').write_text(json.dumps(doc), encoding='utf-8')
+    run('validate', 'fixed.obi.json', '--kinds')
+    output = run('invoke', 'fixed.obi.json', 'answer', '--no-input', '-F', 'json', '--timeout', '10s')
+    actual = json.loads(output)
+    require(json.dumps(actual) == json.dumps(value), 'unexpected literal answer')
+    return actual
+
+
 def invoke(home, run):
     calls = []
     value = '9007199254740993'
@@ -164,6 +178,7 @@ def exercise(work, source, binary, target):
         kinds = run('kind').splitlines()
         require(len(kinds) > 1 and all('invoke' in row for row in kinds[1:]), 'missing invocation support')
         result = invoke(home, run)
+        fixed = literal(home, run)
         installed = digest(program.read_bytes())
         require(installed == built, 'installed executable changed')
     return dict(commands=commands, installer=install, prelaunch=before, installed_path='ob-0.2/' + name,
@@ -171,7 +186,7 @@ def exercise(work, source, binary, target):
                          for k, v in files.items()},
                 version=line, kind=kinds, target=target, system=platform.system(), machine=platform.machine(),
                 source=record['source']['commit'], lock=lock, archive=checksum, built=built, installed=installed,
-                notices={k:digest(files[k]) for k in notices}, invocation=result,
+                notices={k:digest(files[k]) for k in notices}, invocation=result, literal=fixed,
                 sums=digest(sums), provenance=digest(provenance), run=os.environ.get('GITHUB_RUN_ID'),
                 attempt=os.environ.get('GITHUB_RUN_ATTEMPT'),
                 cargo=subprocess.check_output(['cargo', '--version'], cwd=source, text=True).strip())
