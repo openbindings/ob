@@ -106,9 +106,16 @@ builds as expected. The limits below list what they leave untested.
 
 ## In CI
 
-The `Distribution check` workflow runs on pull requests to `release/0.2`
+`Platform check` checks the latest default-branch commit every three hours
+at 23 minutes past the hour (UTC). A successful scheduled run for the same
+commit skips the builds. Choose **Run workflow** on a branch to force a
+fresh check. These runs use the same six parallel jobs as pull requests.
+They record the checked-out commit and leave the pull request head empty.
+Only the selection job reads Actions run history. It checks out no code.
+
+The `Distribution check` workflow also runs on pull requests to `release/0.2`
 that change `src/`, `crates/`, the Cargo manifest or lock file, the toolchain pin,
-`LICENSE`, `THIRD-PARTY-NOTICES.txt`, the tool, its tests, the workflow or `ci.yml`, whose action pins
+`LICENSE`, `THIRD-PARTY-NOTICES.txt`, the tool, its tests, either workflow or `ci.yml`, whose action pins
 the tests compare. It reads the repository with read-only permissions, uses
 no secrets and pins its actions to fixed commits. Each target builds in-tree
 with `cargo build --locked --release --target <target>` on its own runner and runs the rehearsal with
@@ -132,7 +139,7 @@ fail before it installs another toolchain. A later pin that cannot build the
 fixed commit fails the job. The predecessor's staged provenance names the
 version it prints and its SHA-256 and leaves its source, lock file, declared
 license and build unrecorded. The checkout log and the confirming step name
-its commit. Each build has a 20 minute limit and uses the runner's Cargo home
+its commit. Each build has a 35 minute limit and uses the runner's Cargo home
 and the pinned toolchain the job installs.
 
 Each target reports its own job result. The four required targets run as

@@ -11,10 +11,12 @@ name: Distribution check
 # The programs and archives stay on the runner. Only the report, the provenance
 # and the checksums of the candidate are kept.
 on:
+  workflow_call:
   pull_request:
     branches: [release/0.2]
     paths:
       - .github/workflows/distribution-check.yml
+      - .github/workflows/platform-check.yml
       - .github/workflows/ci.yml
       - tools/distribution.py
       - tools/test_distribution.py
@@ -33,8 +35,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: distribution-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rehearse:
@@ -169,10 +171,12 @@ jobs:
         run: |
           binary="target/$TARGET/release/ob"
           if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          head_args=()
+          if [ -n "$HEAD_COMMIT" ]; then head_args=(--head-commit "$HEAD_COMMIT"); fi
           python -B tools/distribution.py --binary "$binary" --target "$TARGET" \
             --predecessor "../predecessor/$binary" \
             --work "$RUNNER_TEMP/ob-distribution" --built-here --require-native \
-            --commit "$COMMIT" --head-commit "$HEAD_COMMIT"
+            --commit "$COMMIT" "${head_args[@]}"
       # Three texts that say what was built and checked. No program or archive.
       - name: Keep the report
         if: ${{ !cancelled() }}
