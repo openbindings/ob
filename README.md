@@ -1,38 +1,14 @@
 # OpenBindings CLI (`ob`)
 
-This Rust build checks, compares, pulls into and invokes OpenBindings interface documents (OBIs). It includes eight built-in previews. Four of them, `local.openapi-3.2.r4`, `local.openapi-3.1.r3`, `local.openapi-3.0.r3` and `local.openapi-2.0.r3`, are for their respective OpenAPI and Swagger 2.0 descriptions and the HTTP APIs they describe. A fifth, `local.usage-7.7.r1`, runs [command-line programs](docs/command-line-programs.md) on this computer. A sixth, `local.mcp.r1`, calls MCP servers at an address or as programs on this computer. A seventh, `local.operation-graph.r1`, makes [one operation out of others](docs/operation-graphs.md) of the same document. An eighth, `local.json-literal.r1`, answers with a fixed value written in the binding. Other tools can be registered for jobs with `ob delegate add`. A 3.2 description gets `local.openapi-3.2.r4` automatically, which gives one value per record of an NDJSON or other sequence response. A 3.0 or 3.1 binding can ask for the same. [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md) explains it and how to move old development files from the retired `local.openapi-3.2.r3`. `ob --version` prints the build's version with the OpenBindings release and revision it applies, and `ob kind` lists the kinds this installation supports.
+Turn a service description into commands you can inspect and run. With
+[`ob`](docs/getting-started.md), you can pull operations from a source, save
+them in an OpenBindings interface document (OBI), check the document and
+call an operation by name.
 
-ob does what needs OpenBindings, and you edit the file. `ob source add`, `ob source pull` and `ob merge` bring parts into a document. For any other change, such as an operation of your own or a rename, use your editor, or change it from a script with `jq`, and `ob validate` checks the result, naming each reference left behind with its line and column. `ob help obi` shows the smallest operation, example, binding and dependency, and how to rename a part by hand.
-
-The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
-
-A binding names its body's media type in `media` where the type decides what the request does and the description leaves it open. Examples are a PATCH that declares a sole `*/*` or JSON Patch beside JSON Merge Patch, a POST that declares JSON Patch beside text, and in OpenAPI 3.2 a QUERY that declares two types. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
-
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
-
-`ob validate` checks conformance. With `--examples` it also checks the examples, and with `--operation` the values you give against that operation's schemas. With `--kinds`, it checks source and binding data against the schemas of their kinds. A kind that `ob` finds no schemas for gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full. `ob get <address> [<file>]` saves a published document exactly as it was served, and says which servers and programs its calls lead to.
-
-`ob invoke` routes the supplied JSON values and prints each output as it arrives. It does not check the values against the operation's schemas. A binding can still refuse an input it cannot map or send. A completed call does not establish that a value meets the declared contract.
-
-To require a passing check, validate the exact values you plan to use. For example, given a file containing one request and a binding that returns at least one value, a shell script can check the input, invoke, and check the output in sequence.
-
-```sh
-ob validate tasks.obi.json --operation createTask --input @request.json &&
-  ob invoke tasks.obi.json createTask --input @request.json > response.json &&
-  ob validate tasks.obi.json --operation createTask --output @response.json
-```
-
-Keep the OBI and request file unchanged between steps. Inspect the validation report for a missing schema or an inconclusive result. A failed output check cannot undo a request. A failed call may already have produced some outputs.
-
-`ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
-
-Ordinary validation and `--native` use the same
-[0.2 rules](https://github.com/openbindings/spec/tree/424df1ab89a2092d27be92c62ec532baa7e278ae).
-Names can be any nonempty string. An identifier can repeat on one operation.
-Local reference fragments need no flags. Use `ob validate file.json --native -F json`
-for completeness, contradictions and reference chains or to register external
-resources. An unavailable resource can leave validation undetermined (exit 4).
-See `ob help native` for registration and command limits.
+**This branch builds the unreleased Rust CLI for 0.2.** To try it without
+contacting a service, [build the binary](#build-and-try-it) and
+[import the Tasks example](#explore-a-source-with-pull). The result is a
+local file you can open in an editor or [use as a command](#use-a-document-as-a-command).
 
 ## Build and try it
 
@@ -68,7 +44,8 @@ practice API's description:
 ./target/release/ob source pull preview.obi.json api --check -F json
 ```
 
-The first pull adds callable bindings to the preview. Read its report
+Look for `listTasks` and `createTask` in the resulting file. The first pull
+adds callable bindings to the preview. Read its report
 for skipped items and for details that the preview cannot hold. The
 check compares the result with the stored description without editing
 the file. Keep the preview or discard it after inspection.
@@ -140,6 +117,67 @@ shortcut. In that case `ob` stops before either runs. Use the full path or
 address directly. Add a shortcut under a free word, verify it, then remove
 the conflicting shortcut. See the [practice example](docs/getting-started.md#give-it-a-shortcut).
 
+## What this build supports
+
+Use `ob --version` to see the build and the specification revision it applies.
+Run `ob kind` to list the kinds available locally. The eight built-in previews are:
+
+| Source | Kind | What you can do |
+| --- | --- | --- |
+| Swagger and OpenAPI | `local.openapi-2.0.r3`, `local.openapi-3.0.r3`, `local.openapi-3.1.r3`, `local.openapi-3.2.r4` | Import an API description and call HTTP operations. |
+| Usage | `local.usage-7.7.r1` | Run [command-line programs](docs/command-line-programs.md) on this machine. |
+| MCP | `local.mcp.r1` | Call an MCP server at an address or start it locally. |
+| Operation graph | `local.operation-graph.r1` | [Combine operations](docs/operation-graphs.md) from the same document. |
+| JSON literal | `local.json-literal.r1` | Return a fixed value stored in the binding. |
+
+Register other tools with `ob delegate add`. Importing a 3.2 description
+selects `local.openapi-3.2.r4` automatically. It returns one value per record
+for NDJSON and other sequence responses. A 3.0 or 3.1 binding can request
+the same behavior. See [sequence responses and migration from the retired
+`local.openapi-3.2.r3`](docs/openapi-3.2-r4.md).
+
+## Editing and checking a document
+
+Use `ob source add`, `ob source pull` and `ob merge` to bring content into a
+document. For additions or renames, edit the JSON directly or use a script
+such as `jq`. Run `ob validate` to locate broken references by line and column.
+`ob help obi` shows how to write an operation, example, binding or dependency
+and how to rename a part by hand.
+
+### Request and response mapping
+
+The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
+
+A binding names its body's media type in `media` where the type decides what the request does and the description leaves it open. Examples are a PATCH that declares a sole `*/*` or JSON Patch beside JSON Merge Patch, a POST that declares JSON Patch beside text, and in OpenAPI 3.2 a QUERY that declares two types. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
+
+The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+
+### Validation and invocation
+
+`ob validate` checks conformance. With `--examples` it also checks the examples, and with `--operation` the values you give against that operation's schemas. With `--kinds`, it checks source and binding data against the schemas of their kinds. A kind that `ob` finds no schemas for gives no verdict. `ob show <obi> [<part>]` shows a document, or one part of it in full. `ob get <address> [<file>]` saves a published document exactly as it was served, and says which servers and programs its calls lead to.
+
+`ob invoke` routes the supplied JSON values and prints each output as it arrives. It does not check the values against the operation's schemas. A binding can still refuse an input it cannot map or send. A completed call does not establish that a value meets the declared contract.
+
+To require a passing check, validate the exact values you plan to use. For example, given a file containing one request and a binding that returns at least one value, a shell script can check the input, invoke, and check the output in sequence.
+
+```sh
+ob validate tasks.obi.json --operation createTask --input @request.json &&
+  ob invoke tasks.obi.json createTask --input @request.json > response.json &&
+  ob validate tasks.obi.json --operation createTask --output @response.json
+```
+
+Keep the OBI and request file unchanged between steps. Inspect the validation report for a missing schema or an inconclusive result. A failed output check cannot undo a request. A failed call may already have produced some outputs.
+
+`ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
+
+Ordinary validation and `--native` use the same
+[0.2 rules](https://github.com/openbindings/spec/tree/424df1ab89a2092d27be92c62ec532baa7e278ae).
+Names can be any nonempty string. An identifier can repeat on one operation.
+Local reference fragments need no flags. Use `ob validate file.json --native -F json`
+for completeness, contradictions and reference chains or to register external
+resources. An unavailable resource can leave validation undetermined (exit 4).
+See `ob help native` for registration and command limits.
+
 ## Command families
 
 | Area | Commands |
@@ -154,6 +192,14 @@ Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,
 examples and exit status. Removed commands such as `ob operation add`,
 `ob patch` and `ob schema bundle` print a hint naming their replacement.
+
+## Reading the test cases
+
+The [CLI journeys](tests/journeys/README.md) follow complete workflows.
+The [refusal catalog](tests/refusals/README.md) checks what the caller sees
+when a command cannot proceed. For the copied [operation graph cases](crates/graph/tests/cases-2/),
+read the [original cases and related rules](https://github.com/openbindings/spec/blob/f95291b86c5a0326961862a146fa5cab2c42f30c/binding-specs/operation-graph/cases-2/README.md)
+together. Relative links in the copied README refer to that specification tree.
 
 ## Development
 
