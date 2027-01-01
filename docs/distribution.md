@@ -123,6 +123,12 @@ with `cargo build --locked --release --target <target>` on its own runner and ru
 candidate's `provenance.json` and `SHA256SUMS`, as an artifact of the run. The
 programs and archives stay on the runner.
 
+The archive consumer uses locked Cargo metadata for the target to find the Usage
+reader and JSONata evaluator. It checks that the executable contains the module
+bytes from both sources and records package names, lengths and SHA-256 digests
+in `consumer.modules`. This checks inclusion. Reproducing the modules from source
+and testing their behavior are separate checks.
+
 Each job checks out the candidate into `candidate` and the public commit
 `788a0d87dadb7085ecf1c0d76d5b6fb61299093a` into `predecessor` beside it,
 both without kept credentials, and the second without tags. A step then

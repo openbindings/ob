@@ -82,6 +82,33 @@ class Scratch(unittest.TestCase):
         return out
 
 
+class Embedded(Scratch):
+    def test_match_both_archived_inputs(self):
+        packages = []
+        modules = []
+        for crate in ('ob-usage-reader', 'openbindings-jsonata'):
+            root = self.source / crate
+            (root / 'src').mkdir(parents=True)
+            module = b'\0asm\x01\0\0\0' + crate.encode()
+            (root / 'src/guest.wasm').write_bytes(module)
+            modules.append(module)
+            packages.append(dict(name=crate, manifest_path=str(root / 'Cargo.toml')))
+        binary = b'prefix' + b'--'.join(modules)
+        report = consumer.embedded_modules(packages, binary)
+        for i, key in enumerate(('usage', 'jsonata')):
+            self.assertEqual(report[key], dict(size=len(modules[i]), package=packages[i]['name'],
+                                               sha256=consumer.digest(modules[i])))
+            with self.assertRaisesRegex(ValueError, 'missing .* module bytes'):
+                consumer.embedded_modules(packages, binary.replace(modules[i], modules[i][:-1] + b'?'))
+            for invalid in ([packages[i]], packages + [packages[i]]):
+                with self.assertRaisesRegex(ValueError, 'expected one'):
+                    consumer.embedded_modules(invalid, binary)
+        for invalid in (b'', modules[0][:8], b'not a module'):
+            (self.source / packages[0]['name'] / 'src/guest.wasm').write_bytes(invalid)
+            with self.assertRaisesRegex(ValueError, 'module header'):
+                consumer.embedded_modules(packages, binary + invalid)
+
+
 class Targets(unittest.TestCase):
     def test_four_targets_are_required_and_two_optional(self):
         required = {target for target, (_, _, needed) in d.TARGETS.items() if needed}
