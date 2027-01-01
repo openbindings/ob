@@ -23,6 +23,19 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def embedded_modules(packages, executable):
+    """Check the two inputs to include_bytes! against the archived executable."""
+    found = {}
+    for role, crate in [('usage', 'ob-usage-reader'), ('jsonata', 'openbindings-jsonata')]:
+        manifests = [Path(p['manifest_path']) for p in packages if p['name'] == crate]
+        require(len(manifests) == 1, f'expected one {crate} package')
+        data = (manifests[0].parent / 'src' / 'guest.wasm').read_bytes()
+        require(data.startswith(b'\0asm\x01\0\0\0') and len(data) > 8, f'invalid {role} module header')
+        require(data in executable, f'missing {role} module bytes')
+        found[role] = dict(package=crate, size=len(data), sha256=digest(data))
+    return found
+
+
 def unpack(path, top, executable):
     """Read by exact names. Never unpack paths supplied by the archive."""
     files = {}
@@ -135,6 +148,9 @@ def exercise(work, source, binary, target):
             'different executable')
     lock = digest((source / 'Cargo.lock').read_bytes())
     require(lock == record['source']['cargo_lock_sha256'], 'changed lock')
+    metadata = subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--locked',
+                                        '--filter-platform', target], cwd=source)
+    modules = embedded_modules(json.loads(metadata)['packages'], files[name])
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         prefix = home / 'ob-0.2'
@@ -181,7 +197,7 @@ def exercise(work, source, binary, target):
         fixed = literal(home, run)
         installed = digest(program.read_bytes())
         require(installed == built, 'installed executable changed')
-    return dict(commands=commands, installer=install, prelaunch=before, installed_path='ob-0.2/' + name,
+    return dict(modules=modules, commands=commands, installer=install, prelaunch=before, installed_path='ob-0.2/' + name,
                 entries={k: {'size': len(v), 'mode': '0755' if k == name else '0644', 'sha256': digest(v)}
                          for k, v in files.items()},
                 version=line, kind=kinds, target=target, system=platform.system(), machine=platform.machine(),
