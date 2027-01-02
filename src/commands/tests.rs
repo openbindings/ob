@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 30);
+    assert_eq!(count, 21);
 }
 
 /// What a completion script says of an argument is its row in its page: each
@@ -207,7 +207,7 @@ fn every_frozen_description_is_its_pages() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 35);
+    assert_eq!(count, 25);
 }
 
 #[test]
@@ -288,11 +288,11 @@ fn repetition_and_opaque_values_are_preserved() {
 #[test]
 fn missing_required_flags_invalid_types_and_repeated_singletons_refuse() {
     for args in [
-        vec!["ob", "delegate", "add", "x"],
+        vec!["ob", "provider", "add", "x"],
         vec!["ob", "show", "x", "-F", "yaml"],
         vec!["ob", "show", "x", "-F", "json", "-F", "text"],
-        vec!["ob", "kind", "local.openapi-3.1.r3", "local.openapi-3.0.r3"],
-        vec!["ob", "delegate", "add", "x", "--job", "inspect"],
+        vec!["ob", "kind", "local.openapi-3.1.r4", "local.openapi-3.0.r4"],
+        vec!["ob", "provider", "add", "x", "--job", "inspect"],
         vec!["ob", "show", "x", "createTask", "extra"],
         vec!["ob", "bundle"],
         vec!["ob", "bundle", "x", "--dry-run=maybe"],
@@ -621,7 +621,7 @@ fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
                             .any(|(_, built_in)| built_in == word)
                     {
                         assert!(
-                            comment.contains("delegate"),
+                            comment.contains("provider"),
                             "{path}: {word} is not built in: {comment}"
                         );
                     }
@@ -629,7 +629,7 @@ fn every_help_example_is_commented_parses_and_names_a_kind_this_build_has() {
                 checked += 1;
             }
             assert!(
-                !comment.contains("mcp") || comment.contains("delegate"),
+                !comment.contains("mcp") || comment.contains("provider"),
                 "{path}: {comment}"
             );
         }
@@ -738,7 +738,7 @@ fn command_pages_use_plain_words_and_stay_short() {
         "dependencies that consume it",
     ];
     for (path, page) in full_help_pages() {
-        let about_interfaces = path.starts_with("ob delegate");
+        let about_interfaces = path.starts_with("ob provider");
         for word in jargon {
             assert!(
                 about_interfaces || !page.contains(word),
@@ -914,6 +914,7 @@ fn pages_describe_the_round_four_service_behaviour() {
     let list = words(&["context", "list"]);
     assert!(list.contains("STALE is yes when the document or source is gone"));
     assert!(list.contains("no when the record still matches"));
+    assert!(list.contains("(staleChoices in JSON)"));
     assert!(list.contains("not checked for a URL"));
 }
 
@@ -941,7 +942,7 @@ fn the_context_pages_say_what_each_command_prints_when_it_stops() {
 
 /// The pages describe what the round-three safety, kinds and sources
 /// seats changed: edits and fmt refuse a file that declares no version,
-/// the built-in kind is marked a preview, and source pull reports in one
+/// the built-in kind is identified, and source pull reports in one
 /// shape, fails --check on a conflict and moves context on rename.
 #[test]
 fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {

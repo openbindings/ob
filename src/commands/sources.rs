@@ -36,9 +36,9 @@ directly, with proposals for what it would change and a report of what it
 left out. ob show <obi> sources/<key> shows one source. To rename or
 remove a source, edit the document, with the bindings that name it, and
 run ob validate, which finds a binding left naming a source that is gone.
-Changing a source's key, kind or data detaches its stored context.
-Editing its description or pull settings keeps that context available
-(ob context --help).
+Changing a source's key or kind detaches its stored context. After a
+change of its data, a call uses the sign-ins that the source still uses
+as before (ob help sign-ins).
 
 What a source's data means, and what the kind consults to read it, is the
 kind's definition. ob never interprets it: it shows the kind's schemas,
@@ -197,6 +197,8 @@ pub(super) fn cmd_source_pull() -> Command {
     .arg(boolean("yes"))
     .arg(optional_value("apply", "entry"))
     .arg(boolean("prune"))
+    .arg(boolean("describe-service"))
+    .arg(text("callback-use").value_name("selection"))
     .arg(boolean("check"))
     .arg(boolean("quiet").short('q'))
     .arg(text("context").value_name("@FILE|-"))
@@ -240,6 +242,13 @@ Options:
       --apply[=<entry>]        Apply the proposals, or the named one:
                                bindings/<key>, schemas/<key> or
                                sources/<key> (repeatable)
+      --callback-use <selection>  Add only this callback pair this time.
+                               Copy from --describe-service --dry-run.
+                               Preview again after any edit. The parent
+                               pull still applies.
+      --describe-service       Describe one OpenAPI service. Add callback
+                               operations and named dependencies. Review
+                               with --dry-run. No --check. No callback is sent.
       --prune                  Remove unmatched bindings after a full read
                                with no unsupported omissions
       --check                  Write nothing; exit 1 when the check fails
@@ -262,9 +271,6 @@ Examples:
   ob source pull tasks.obi.json httpApi --apply=bindings/createTask.httpApi \
       --apply=schemas/Task
 
-  # Remove the bindings the source no longer offers
-  ob source pull tasks.obi.json httpApi --prune
-
   # In CI: fail when the document no longer matches its sources
   ob source pull tasks.obi.json --check
 
@@ -286,9 +292,11 @@ Exit status:
        source cannot be pulled, or pruning requires a more complete pull
   4    no failure, but a source was skipped, the pull reached a limit on
        comparing, or --check found an unassessed entry without a passing
-       note or an unmatched entry in a partial pull
+       note or an unmatched entry in a partial pull.
+       With --describe-service a callback use may need review or a name
+       may be taken. Other changes can be saved even on exit 4. Inspect
+       the file before retrying. With -F json check applied and the patch.
 
-  For example, OpenAPI can report an unmatched target-absent row for
-  POST /notes while another Path Item is unread. For that row --check
-  gives exit 4.
+  With another Path Item unread, for an unmatched target-absent row
+  such as POST /notes, --check gives exit 4.
   See 'ob help exit-codes'."####;

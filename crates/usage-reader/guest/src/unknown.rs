@@ -11,7 +11,7 @@ use usage::Spec;
 use usage::error::UsageErr;
 use usage::kdl::{KdlDocument, KdlEntry, KdlNode};
 
-/// Nodes that take only plain values, among those the kind uses or refuses. Usage does not look
+/// Nodes that take only plain values, among those the reader uses or refuses. Usage does not look
 /// at what else is in most of them.
 const SHORT: [&str; 40] = [
     "action",
@@ -56,7 +56,7 @@ const SHORT: [&str; 40] = [
     "var_max",
 ];
 
-/// Nodes that the kind does not use, whatever they hold. `schema` may name another file, which
+/// Nodes that the reader does not use, whatever they hold. `schema` may name another file, which
 /// Usage would open.
 fn unused(parent: &str, name: &str) -> bool {
     matches!(
@@ -67,6 +67,7 @@ fn unused(parent: &str, name: &str) -> bool {
             | ("config", "file")
             | ("prop", "choices" | "example")
             | ("output", "schema")
+            | ("" | "cmd" | "flag" | "arg", "effect")
     )
 }
 
@@ -97,6 +98,8 @@ fn once(parent: &str, name: &str) -> bool {
 pub struct Unknown {
     /// What reaches commands, in the order of the file.
     pub notes: Vec<Note>,
+    /// Command paths at which the upstream selector pass appended a flag.
+    pub materialized: HashSet<Vec<String>>,
     /// Whether one is in `config`.
     pub setting: bool,
 }
@@ -104,7 +107,7 @@ pub struct Unknown {
 /// Why a part of the file cannot be read as it stands.
 #[derive(Clone)]
 pub struct Reason {
-    /// `Unusable` if the file has no known meaning there, and `NotSupported` at a limit of ours.
+    /// `Unresolved` if the file has no known meaning there, and `ReaderLimit` at a limit of ours.
     pub class: Class,
     pub says: String,
 }
@@ -112,7 +115,7 @@ pub struct Reason {
 impl Reason {
     fn unknown(word: &str) -> Self {
         Self {
-            class: Class::Unusable,
+            class: Class::Unresolved,
             says: format!("Usage 7.7 has no {word}"),
         }
     }
@@ -174,18 +177,21 @@ pub fn read(text: &str, document: &KdlDocument) -> Result<(Spec, Unknown), Refus
         };
         let word = unknown(document, &error).filter(|word| !words.contains(word));
         let Some(word) = word else {
-            // Usage refuses more files than the kind's rules do, such as one that gives a word a
+            if let Some(spec) = declarations(&rest, false) {
+                break spec;
+            }
+            // Usage refuses more files than the reader's rules do, such as one that gives a word a
             // value it does not know.
             let reason = match error {
                 UsageErr::InvalidInput(message, at, _) => at_line(text, at.offset(), &message),
                 error => error.to_string(),
             };
             let message = format!("Usage's own reader does not accept this file: {reason}");
-            // The page about sets of flags calls these errors too (US77-043).
+            // The page about sets of flags calls these errors too.
             let sets = ["unknown flagset", "flagset cycle", "a flagset "];
             let class = match sets.iter().any(|error| reason.contains(error)) {
-                true => Class::Unusable,
-                false => Class::NotSupported,
+                true => Class::Unresolved,
+                false => Class::ReaderLimit,
             };
             return Err(Refusal::new(class, message));
         };
@@ -194,7 +200,10 @@ pub fn read(text: &str, document: &KdlDocument) -> Result<(Spec, Unknown), Refus
     };
     unclear(document, &mut Vec::new(), &mut found);
     found.sort_by_key(|(start, ..)| *start);
-    let mut unknown = Unknown::default();
+    let mut unknown = Unknown {
+        materialized: inherited_copies(&spec, &rest)?,
+        ..Unknown::default()
+    };
     for (_, around, reason) in found {
         reach(document, &rest, &around, reason, &mut unknown)?;
     }
@@ -240,8 +249,35 @@ fn unknown(document: &KdlDocument, error: &UsageErr) -> Option<Word> {
     }
 }
 
+/// Keep invalid values of these words with their owner.
+/// Leave the other words, including duplicate checks, to Usage itself.
+fn allowed(owner: &str, key: &str, entry: &KdlEntry) -> Option<bool> {
+    use usage::SpecFlagAction::{Help, HelpAll, HelpLong, HelpShort, Set, Version};
+    let value = entry.value();
+    let text = value.as_string();
+    Some(match (owner, key) {
+        ("arg", "double_dash") => {
+            text.is_some_and(|v| v.parse::<usage::SpecDoubleDashChoices>().is_ok())
+        }
+        ("output", "framing") => text.is_some_and(|v| v.parse::<usage::Framing>().is_ok()),
+        ("flag", "count") => value.as_bool().is_some(),
+        // Usage keeps the parser private, and exposes the spelling of each action.
+        ("flag", "action") => [Set, Help, HelpShort, HelpLong, HelpAll, Version]
+            .iter()
+            .any(|a| Some(a.as_str()) == text),
+        _ => return None,
+    })
+}
+
+fn invalid_value(key: &str) -> Reason {
+    Reason {
+        class: Class::Unresolved,
+        says: format!("Usage 7.7 does not allow this value for {key}"),
+    }
+}
+
 /// Blank `word` out of `text` wherever it stands, and keep each place and the nodes around it.
-/// Nodes that the kind does not use go too, and nothing in them counts.
+/// Nodes that the reader does not use go too, and nothing in them counts.
 fn take_out<'a>(
     word: &Word,
     document: &'a KdlDocument,
@@ -275,11 +311,37 @@ fn take_out<'a>(
             found.push((node.span().offset(), around.clone(), Reason::unknown(own)));
             continue;
         }
+        if matches!(word, Word::Short)
+            && matches!(node.entries(), [value] if value.name().is_none() && allowed(parent, own, value) == Some(false))
+        {
+            blank_node(text, node);
+            found.push((node.span().offset(), around.clone(), invalid_value(own)));
+            continue;
+        }
         around.push(node);
-        for entry in node.entries() {
+        let mut seen = HashSet::new();
+        for entry in node.entries().iter().rev() {
             let Some(property) = entry.name().map(|name| name.value()) else {
                 continue;
             };
+            if matches!(word, Word::Short) {
+                // KDL gives the last property its value. Do not let a superseded
+                // property fail the parse or reappear after blanking the last one.
+                let valid = allowed(own, property, entry);
+                let superseded = valid.is_some() && !seen.insert(property);
+                let metadata = matches!((own, property), ("cmd" | "arg" | "flag", "effect"));
+                if superseded || metadata || valid == Some(false) {
+                    blank(text, entry.span().offset(), entry.span().len());
+                    if !superseded && !metadata {
+                        found.push((
+                            entry.span().offset(),
+                            around.clone(),
+                            invalid_value(property),
+                        ));
+                    }
+                    continue;
+                }
+            }
             if parent == "flag" && automatic(own, property, std::slice::from_ref(entry)) {
                 blank(text, entry.span().offset(), entry.span().len());
                 continue;
@@ -315,23 +377,33 @@ fn take_out<'a>(
 }
 
 /// The form of a `flag` or an `arg`, if Usage's pages do not have it and none of Usage's own
-/// tools writes it (US77-041). With it goes the form to write, where one is clear.
+/// tools writes it. With it goes the form to write, where one is clear.
 fn odd_form(own: &str, form: &str) -> Option<String> {
     let plain = form.replace('…', "...");
     let in_brackets = |text: &str| {
-        text.strip_prefix('<').is_some_and(|rest| rest.ends_with('>'))
-            || text.strip_prefix('[').is_some_and(|rest| rest.ends_with(']'))
+        text.strip_prefix('<')
+            .is_some_and(|rest| rest.ends_with('>'))
+            || text
+                .strip_prefix('[')
+                .is_some_and(|rest| rest.ends_with(']'))
     };
     let once = |text| str::strip_suffix(text, "...").unwrap_or(text);
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let usual = if own == "flag" {
-        plain.split_whitespace().all(|part| match part.chars().next() {
-            Some('-') => !part.contains(['=', '<', '[']) && !part.ends_with(',') && !part.contains(",-"),
-            Some('<' | '[') => in_brackets(once(part)),
-            _ => true,
-        })
+        plain
+            .split_whitespace()
+            .all(|part| match part.chars().next() {
+                Some('-') => {
+                    !part.contains(['=', '<', '[']) && !part.ends_with(',') && !part.contains(",-")
+                }
+                Some('<' | '[') => in_brackets(once(part)),
+                _ => true,
+            })
     } else {
-        let names = plain.strip_prefix("-- ").unwrap_or(&plain).split_whitespace();
+        let names = plain
+            .strip_prefix("-- ")
+            .unwrap_or(&plain)
+            .split_whitespace();
         // Several names of which one holds a space cannot be told from one name.
         let between = if plain.starts_with('<') { "> <" } else { "] [" };
         names.clone().count() > 1 && names.clone().all(in_brackets)
@@ -380,7 +452,7 @@ fn unclear<'a>(
                 own.into()
             };
             let reason = Reason {
-                class: Class::Unusable,
+                class: Class::Unresolved,
                 says: format!("the file gives {what} more than once in one place"),
             };
             found.push((at, around.clone(), reason));
@@ -400,7 +472,7 @@ fn unclear<'a>(
         for most in most.filter_map(|e| e.value().as_integer()) {
             if u32::try_from(most).is_err() {
                 let reason = Reason {
-                    class: Class::NotSupported,
+                    class: Class::ReaderLimit,
                     says: format!("this reader cannot hold var_max {most}"),
                 };
                 found.push((at, around.clone(), reason));
@@ -547,4 +619,233 @@ fn uses(document: &KdlDocument, sets: &[&str]) -> bool {
         let mut names = n.entries().iter().filter_map(|e| e.value().as_string());
         names.any(|name| sets.contains(&name))
     })
+}
+
+/// The pinned parser validates selectors for the entire command tree. Its
+/// declaration facts are still useful when one choice is inconsistent.
+/// Parse a second time with only those annotations withheld. Require an
+/// unambiguous location for every restored annotation. Never change a flag,
+/// its arity, a command name, an output name or its framing.
+fn declarations(text: &str, before_resolution: bool) -> Option<Spec> {
+    struct Mark {
+        command: Vec<String>,
+        output: Option<String>,
+        selector: Option<String>,
+    }
+    // One pass to discover leaf flag shapes. Only declarations at these
+    // exact paths may be withheld on the definitive upstream parse.
+    enum Selectors<'a> {
+        Keep,
+        Inspect,
+        // Comparing declaration positions only. No marking is restored
+        // here, so duplicate siblings remain local to their own command.
+        Origins,
+        Local(&'a HashSet<Vec<String>>),
+    }
+    fn visit(
+        doc: &KdlDocument,
+        path: &mut Vec<String>,
+        rest: &mut String,
+        marks: &mut Vec<Mark>,
+        selectors: &Selectors<'_>,
+    ) -> Option<()> {
+        let mut commands = HashSet::new();
+        let mut outputs = HashSet::new();
+        for node in doc.nodes() {
+            match node.name().value() {
+                "cmd" => {
+                    let key = first(node);
+                    if key.is_empty()
+                        || (!commands.insert(key) && !matches!(selectors, Selectors::Origins))
+                    {
+                        return None;
+                    }
+                    if let Some(child) = node.children() {
+                        path.push(key.into());
+                        visit(child, path, rest, marks, selectors)?;
+                        path.pop();
+                    }
+                }
+                "output" => {
+                    let name = first(node);
+                    if name.is_empty()
+                        || (!outputs.insert(name) && !matches!(selectors, Selectors::Origins))
+                    {
+                        return None;
+                    }
+                    let mut defaults = node
+                        .entries()
+                        .iter()
+                        .filter(|e| e.name().is_some_and(|k| k.value() == "default"));
+                    let Some(entry) = defaults.next() else {
+                        continue;
+                    };
+                    if defaults.next().is_some() {
+                        return None;
+                    }
+                    if entry.value().as_bool()? {
+                        blank(rest, entry.span().offset(), entry.span().len());
+                        marks.push(Mark {
+                            command: path.clone(),
+                            output: Some(name.into()),
+                            selector: None,
+                        });
+                    }
+                }
+                "select" => {
+                    match selectors {
+                        Selectors::Keep => continue,
+                        Selectors::Local(paths) if !paths.contains(path) => continue,
+                        _ => {}
+                    }
+                    if node.entries().len() != 1
+                        || node.children().is_some_and(|c| !c.nodes().is_empty())
+                        || first(node).is_empty()
+                    {
+                        return None;
+                    }
+                    blank_node(rest, node);
+                    marks.push(Mark {
+                        command: path.clone(),
+                        output: None,
+                        selector: Some(first(node).into()),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+    let doc = text.parse::<KdlDocument>().ok()?;
+    let mut local = HashSet::new();
+    for pass in 0..3 {
+        if before_resolution && pass != 1 {
+            continue;
+        }
+        let selectors = match pass {
+            0 => Selectors::Keep,
+            1 if before_resolution => Selectors::Origins,
+            1 => Selectors::Inspect,
+            _ => Selectors::Local(&local),
+        };
+        let mut rest = text.to_owned();
+        let mut marks = Vec::new();
+        visit(&doc, &mut Vec::new(), &mut rest, &mut marks, &selectors)?;
+        if !before_resolution
+            && (marks.is_empty() || (pass != 0 && !marks.iter().any(|m| m.selector.is_some())))
+        {
+            continue;
+        }
+        let Ok(mut spec) = rest.parse::<Spec>() else {
+            continue;
+        };
+        if before_resolution {
+            return Some(spec);
+        }
+        for mark in marks {
+            let mut cmd = &mut spec.cmd;
+            for name in &mark.command {
+                cmd = cmd.subcommands.get_mut(name)?;
+            }
+            let (outputs, select) = if mark.command.is_empty() {
+                (&mut spec.outputs, &mut spec.select)
+            } else {
+                (&mut cmd.outputs, &mut cmd.select)
+            };
+            if let Some(name) = mark.output {
+                let output = outputs.iter_mut().find(|o| o.name == name)?;
+                output.default = true;
+            } else if let Some(name) = mark.selector {
+                // Only a local boolean flag on a leaf. Locating a global
+                // or inherited selector also involves upstream narrowing.
+                if !cmd.subcommands.is_empty() || select.is_some() {
+                    if pass == 1 {
+                        continue;
+                    }
+                    return None;
+                }
+                let bare = name.trim_start_matches('-');
+                let mut flags = cmd.flags.iter().filter(|f| {
+                    f.long.iter().any(|l| l == bare)
+                        || f.short.iter().any(|s| s.to_string() == bare)
+                        || f.name == bare
+                });
+                let local_switch = flags.next().is_some_and(|f| f.arg.is_none() && !f.global)
+                    && flags.next().is_none();
+                if pass == 1 {
+                    if local_switch {
+                        local.insert(mark.command);
+                    }
+                    continue;
+                }
+                if !local_switch {
+                    return None;
+                }
+                *select = Some(name);
+            }
+        }
+        if pass != 1 {
+            return Some(spec);
+        }
+    }
+    None
+}
+
+/// Usage 7.7.0 output::materialize appends a narrowed copy of an inherited
+/// selector. It belongs to the original declaration for ordering and required
+/// flags. Compare against the same parser without selector resolution, so a
+/// matching local declaration or flagset expansion stays local.
+fn inherited_copies(spec: &Spec, text: &str) -> Result<HashSet<Vec<String>>, Refusal> {
+    use usage::SpecCommand;
+    fn possible(c: &SpecCommand, inherited: bool) -> bool {
+        c.subcommands.values().any(|sub| {
+            let selects = inherited || sub.select.is_some();
+            selects
+                && sub
+                    .flags
+                    .iter()
+                    .any(|f| f.global && f.arg.as_ref().is_some_and(|a| a.choices.is_some()))
+                || possible(sub, selects)
+        })
+    }
+    let mut copies = HashSet::new();
+    if !possible(&spec.cmd, spec.select.is_some()) {
+        return Ok(copies);
+    }
+    fn compare(
+        a: &SpecCommand,
+        b: &SpecCommand,
+        path: &mut Vec<String>,
+        copies: &mut HashSet<Vec<String>>,
+    ) -> Option<()> {
+        if a.flags.len() != b.flags.len() {
+            if a.flags.len() != b.flags.len() + 1
+                || !a.flags.last()?.global
+                || !a
+                    .flags
+                    .iter()
+                    .map(flag_name)
+                    .take(b.flags.len())
+                    .eq(b.flags.iter().map(flag_name))
+            {
+                return None;
+            }
+            copies.insert(path.clone());
+        }
+        for (key, sub) in &a.subcommands {
+            path.push(sub.name.clone());
+            compare(sub, b.subcommands.get(key)?, path, copies)?;
+            path.pop();
+        }
+        Some(())
+    }
+    let missing = || {
+        Refusal::new(
+            Class::ReaderLimit,
+            "could not locate a selector's original flag declaration".to_owned(),
+        )
+    };
+    let plain = declarations(text, true).ok_or_else(missing)?;
+    compare(&spec.cmd, &plain.cmd, &mut Vec::new(), &mut copies).ok_or_else(missing)?;
+    Ok(copies)
 }

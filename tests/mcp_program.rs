@@ -114,3 +114,74 @@ fn a_call_that_is_stopped_ends_a_server_that_stays() {
     assert!(said.contains("may have taken effect"), "{said}");
     desk.log("stays", &["tools/call", "notifications/cancelled"]);
 }
+
+#[test]
+fn caller_depth_value_reaches_stdio_without_setting_host_depth() {
+    for (enclosing, value, context, can_start) in [
+        ("7", "0", false, false),
+        ("0", "8", true, true),
+        ("7", "8", false, false),
+    ] {
+        let desk = Desk::new("outer");
+        let mut doc: Value = serde_json::from_str(&desk.read(FILE)).unwrap();
+        let data = &mut doc["sources"]["notes"]["data"];
+        let key = if cfg!(windows) && context {
+            "ob_program_depth"
+        } else {
+            "OB_PROGRAM_DEPTH"
+        };
+        if enclosing != "7" || value != "8" {
+            data["env"][key] = if context {
+                json!("number")
+            } else {
+                json!({"value":value})
+            };
+        }
+        data["server"]["args"] = json!(["outer", env!("CARGO_BIN_EXE_ob")]);
+        let root = desk.0.path();
+        fs::write(root.join(FILE), doc.to_string()).unwrap();
+        doc["sources"]["notes"]["data"]["server"]["args"] = json!(["inner"]);
+        fs::write(root.join("inner.json"), doc.to_string()).unwrap();
+        fs::write(
+            root.join("context.json"),
+            json!({"token":"made-up","number":value}).to_string(),
+        )
+        .unwrap();
+        let end = Command::new(env!("CARGO_BIN_EXE_ob"))
+            .env("PATH", root)
+            .env("OB_CONFIG_DIR", root.join("config"))
+            .env("OB_PROGRAM_DEPTH", enclosing)
+            .current_dir(root)
+            .args([
+                "invoke",
+                FILE,
+                "say",
+                "--input",
+                INPUT,
+                "--context",
+                "@context.json",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(end.status.success(), "{end:?}");
+        assert_eq!(
+            desk.read("nested-success"),
+            can_start.to_string(),
+            "{}",
+            desk.read("nested-error")
+        );
+        if !can_start {
+            assert!(
+                desk.read("nested-error").contains("already inside 8"),
+                "{}",
+                desk.read("nested-error")
+            );
+        }
+        let mut visits = format!("outer {value}\n");
+        if can_start {
+            visits.push_str(&format!("inner {value}\n"));
+        }
+        assert_eq!(desk.read("visits"), visits);
+    }
+}

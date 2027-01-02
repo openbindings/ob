@@ -14,7 +14,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"feed": "feed", "payFirst": "payFirst"}, "edges": [["$input", "feed"], ["feed", "payFirst"], ["payFirst", "$output"]]}
+       "data": {"nodes": {"feed": {"operation": "feed"}, "payFirst": {"operation": "payFirst"}}, "edges": [["$input", "feed"], ["feed", "payFirst"], ["payFirst", "$output"]]}
       },
       "feed": {"operation": "feed", "source": "remote", "data": "feed"},
       "payFirst": {"operation": "payFirst", "source": "remote", "data": "payFirst"}
@@ -64,7 +64,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"feed": "feed", "payFirst": "payFirst"}, "edges": [["$input", "feed"], ["feed", "payFirst"], ["payFirst", "$output"]]}
+       "data": {"nodes": {"feed": {"operation": "feed"}, "payFirst": {"operation": "payFirst"}}, "edges": [["$input", "feed"], ["feed", "payFirst"], ["payFirst", "$output"]]}
       },
       "feed": {"operation": "feed", "source": "remote", "data": "feed"},
       "payFirst": {"operation": "payFirst", "source": "remote", "data": "payFirst"}

@@ -314,12 +314,21 @@ impl<S: LocalService> Journey<S> {
                 .map(|p| fs::read_to_string(p).unwrap())
                 .collect();
             outputs.extend(documents.iter().map(String::as_str));
-            for secret in &self.secrets {
-                assert!(
-                    !outputs.iter().any(|s| s.contains(secret)),
-                    "{}: secret in OBI or output",
-                    self.name
-                );
+            for (index, secret) in self.secrets.iter().enumerate() {
+                if let Some(found) = outputs.iter().position(|s| s.contains(secret)) {
+                    let channel = match found {
+                        0 => "stdout",
+                        1 => "stderr",
+                        _ => "saved OBI",
+                    };
+                    panic!(
+                        "{}: protected value {} in {channel} after {} prior checked requests (exit {:?}, expected {code})",
+                        self.name,
+                        index + 1,
+                        self.checked.borrow().len(),
+                        status.code()
+                    );
+                }
             }
         }
         assert_eq!(

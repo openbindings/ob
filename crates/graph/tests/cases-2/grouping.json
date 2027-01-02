@@ -1,0 +1,2825 @@
+{
+ "cases": [
+  {
+   "id": "empty-entry-independent",
+   "about": "Clean empty caller input and equal deliveries with independent distribution.",
+   "rules": [
+    "OG-025",
+    "OG-026",
+    "OG-057"
+   ],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Entry",
+     "operations": {
+      "main": {},
+      "send": {}
+     },
+     "sources": {
+      "graphs": {
+       "kind": "openbindings.operation-graph@1"
+      },
+      "local": {
+       "kind": "example.local@1"
+      }
+     },
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {
+         "send": {
+          "operation": "send",
+          "inputValueDistribution": "independent"
+         }
+        },
+        "edges": [
+         [
+          "$input",
+          "send"
+         ]
+        ]
+       }
+      },
+      "send": {
+       "operation": "send",
+       "source": "local",
+       "data": "send"
+      }
+     }
+    }
+   },
+   "suppliers": {
+    "send": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "give": []
+      }
+     ]
+    }
+   },
+   "runs": [
+    {
+     "name": "caller []",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {},
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [null]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      null
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         null
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [[]]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      []
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         []
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [\"a\", \"a\"]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      "a",
+      "a"
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         "a"
+        ],
+        [
+         "a"
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "empty-entry-corresponding",
+   "about": "Clean empty caller input and equal deliveries with corresponding distribution.",
+   "rules": [
+    "OG-025",
+    "OG-026",
+    "OG-057"
+   ],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Entry",
+     "operations": {
+      "main": {},
+      "send": {}
+     },
+     "sources": {
+      "graphs": {
+       "kind": "openbindings.operation-graph@1"
+      },
+      "local": {
+       "kind": "example.local@1"
+      }
+     },
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {
+         "send": {
+          "operation": "send",
+          "inputValueDistribution": "corresponding"
+         }
+        },
+        "edges": [
+         [
+          "$input",
+          "send"
+         ]
+        ]
+       }
+      },
+      "send": {
+       "operation": "send",
+       "source": "local",
+       "data": "send"
+      }
+     }
+    }
+   },
+   "suppliers": {
+    "send": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "give": []
+      }
+     ]
+    }
+   },
+   "runs": [
+    {
+     "name": "caller []",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        []
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [null]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      null
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         null
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [[]]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      []
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         []
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [\"a\", \"a\"]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      "a",
+      "a"
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         "a",
+         "a"
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "empty-entry-shared",
+   "about": "Clean empty caller input and equal deliveries with shared distribution.",
+   "rules": [
+    "OG-025",
+    "OG-026",
+    "OG-057"
+   ],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Entry",
+     "operations": {
+      "main": {},
+      "send": {}
+     },
+     "sources": {
+      "graphs": {
+       "kind": "openbindings.operation-graph@1"
+      },
+      "local": {
+       "kind": "example.local@1"
+      }
+     },
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {
+         "send": {
+          "operation": "send",
+          "inputValueDistribution": "shared"
+         }
+        },
+        "edges": [
+         [
+          "$input",
+          "send"
+         ]
+        ]
+       }
+      },
+      "send": {
+       "operation": "send",
+       "source": "local",
+       "data": "send"
+      }
+     }
+    }
+   },
+   "suppliers": {
+    "send": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {
+       "give": []
+      }
+     ]
+    }
+   },
+   "runs": [
+    {
+     "name": "caller []",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        []
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [null]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      null
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         null
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [[]]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      []
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         []
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    },
+    {
+     "name": "caller [\"a\", \"a\"]",
+     "run": {
+      "document": "main",
+      "binding": "main"
+     },
+     "input": [
+      "a",
+      "a"
+     ],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {
+       "send": [
+        [
+         "a",
+         "a"
+        ]
+       ]
+      },
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-producers-two-calls",
+   "about": "`east` gives two values and `west` gives one. `total` has a call for each of them, whatever the order in which the values come. `note` behind it is called twice too.",
+   "rules": ["OG-025", "OG-031"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "east": {}, "west": {}, "total": {}, "note": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"east": {"operation": "east"}, "west": {"operation": "west"}, "total": {"operation": "total"}, "note": {"operation": "note"}},
+        "edges": [
+         ["$input", "east"],
+         ["$input", "west"],
+         ["east", "total"],
+         ["west", "total"],
+         ["total", "note"],
+         ["note", "$output"]
+        ]
+       }
+      },
+      "east": {"operation": "east", "source": "local", "data": "east"},
+      "west": {"operation": "west", "source": "local", "data": "west"},
+      "total": {"operation": "total", "source": "local", "data": "total"},
+      "note": {"operation": "note", "source": "local", "data": "note"}
+     }
+    }
+   },
+   "suppliers": {
+    "east": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "west": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [3]}]},
+    "total": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [1, 2], "give": ["3 of 2"]}, {"to": [3], "give": ["3 of 1"]}]
+    },
+    "note": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["3 of 2"], "give": ["A"]}, {"to": ["3 of 1"], "give": ["B"]}]
+    }
+   },
+   "runs": [
+    {
+     "name": "plain",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": {"anyOrder": ["A", "B"]},
+      "calls": {"east": [["x"]], "west": [["x"]], "total": [[1, 2], [3]], "note": [["3 of 2"], ["3 of 1"]]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "slow east",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["east"],
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": {"anyOrder": ["A", "B"]},
+      "calls": {"east": [["x"]], "west": [["x"]], "total": [[1, 2], [3]], "note": [["3 of 2"], ["3 of 1"]]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "each waits for the other",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["west", "east"],
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": {"anyOrder": ["A", "B"]},
+      "calls": {"east": [["x"]], "west": [["x"]], "total": [[1, 2], [3]], "note": [["3 of 2"], ["3 of 1"]]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-producers-one-call",
+   "about": "The same with `shared` at `total`. There is one call, and it gets the values of both. Those of `east` keep their order.",
+   "rules": ["OG-025", "OG-028", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "east": {}, "west": {}, "total": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"east": {"operation": "east"}, "west": {"operation": "west"}, "total": {"operation": "total", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "east"], ["$input", "west"], ["east", "total"], ["west", "total"], ["total", "$output"]]
+       }
+      },
+      "east": {"operation": "east", "source": "local", "data": "east"},
+      "west": {"operation": "west", "source": "local", "data": "west"},
+      "total": {"operation": "total", "source": "local", "data": "total"}
+     }
+    }
+   },
+   "suppliers": {
+    "east": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "west": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [3]}]},
+    "total": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [1, 2, 3], "give": [6]}, {"to": [1, 3, 2], "give": [6]}, {"to": [3, 1, 2], "give": [6]}]
+    }
+   },
+   "runs": [
+    {
+     "name": "plain",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": [6],
+      "calls": {"east": [["x"]], "west": [["x"]], "total": [{"anyOrder": [1, 2, 3]}]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "slow west",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["west"],
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": [6],
+      "calls": {"east": [["x"]], "west": [["x"]], "total": [{"anyOrder": [1, 2, 3]}]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "equal-values-from-two-calls",
+   "about": "Two operations give the same value, an empty list. They are still two values. Without `shared` there are two payments, with it one call gets both.",
+   "rules": ["OG-025"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "pay": {"operation": "pay"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "pay"], ["b", "pay"], ["pay", "$output"]]
+       }
+      },
+      "together": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "pay"], ["b", "pay"], ["pay", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [[]]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [[]]}]},
+    "pay": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [[]], "give": ["one"]}, {"to": [[], []], "give": ["two"]}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "name": "without `shared`",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["one", "one"],
+      "calls": {"a": [["x"]], "b": [["x"]], "pay": [[[]], [[]]]},
+      "effects": {"pay": 2}
+     }
+    },
+    {
+     "name": "with `shared`",
+     "run": {"document": "main", "binding": "together"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["two"],
+      "calls": {"a": [["x"]], "b": [["x"]], "pay": [[[], []]]},
+      "effects": {"pay": 1}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-filters-two-payments",
+   "about": "A warning, not a wish. Two filters both let the refund through, and `pay` takes one value. Without `shared`, each value has a call of its own, and both are paid, with success.",
+   "rules": ["OG-023", "OG-025", "OG-030"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "small": {}, "large": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": {"operation": "small"}, "large": {"operation": "large"}, "pay": {"operation": "pay"}},
+        "edges": [["$input", "small"], ["$input", "large"], ["small", "pay"], ["large", "pay"], ["pay", "$output"]]
+       }
+      },
+      "guarded": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"small": {"operation": "small"}, "large": {"operation": "large"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "small"], ["$input", "large"], ["small", "pay"], ["large", "pay"], ["pay", "$output"]]
+       }
+      },
+      "small": {"operation": "small", "source": "local", "data": "small"},
+      "large": {"operation": "large", "source": "local", "data": "large"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "small": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r100"]}]},
+    "large": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r100"]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "without `shared`",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r100"],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid", "paid"],
+      "calls": {"small": [["r100"]], "large": [["r100"]], "pay": [["r100"], ["r100"]]},
+      "effects": {"pay": 2}
+     }
+    },
+    {
+     "name": "with `shared`",
+     "run": {"document": "main", "binding": "guarded"},
+     "input": ["r100"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"small": [["r100"]], "large": [["r100"]]},
+      "effects": {},
+      "report": {"cause": "several", "node": "pay", "calls": {"small": {"completed": 1}, "large": {"completed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-joins-in-a-row",
+   "about": "Two branches meet at `c`, and two again at `f`. One value of the caller leads to four calls of `f`. With `shared` in both places there is one.",
+   "rules": ["OG-025", "OG-045"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "d": {}, "e": {}, "c": {}, "f": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "c": {"operation": "c"}, "d": {"operation": "d"}, "e": {"operation": "e"}, "f": {"operation": "f"}},
+        "edges": [
+         ["$input", "a"],
+         ["$input", "b"],
+         ["a", "c"],
+         ["b", "c"],
+         ["c", "d"],
+         ["c", "e"],
+         ["d", "f"],
+         ["e", "f"],
+         ["f", "$output"]
+        ]
+       }
+      },
+      "together": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "c": {"operation": "c", "inputValueDistribution": "shared"}, "d": {"operation": "d"}, "e": {"operation": "e"}, "f": {"operation": "f", "inputValueDistribution": "shared"}},
+        "edges": [
+         ["$input", "a"],
+         ["$input", "b"],
+         ["a", "c"],
+         ["b", "c"],
+         ["c", "d"],
+         ["c", "e"],
+         ["d", "f"],
+         ["e", "f"],
+         ["f", "$output"]
+        ]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "d": {"operation": "d", "source": "local", "data": "d"},
+      "e": {"operation": "e", "source": "local", "data": "e"},
+      "c": {"operation": "c", "source": "local", "data": "c"},
+      "f": {"operation": "f", "source": "local", "data": "f"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["a"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["b"]}]},
+    "d": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["d"]}]},
+    "e": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["e"]}]},
+    "c": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["a"], "give": ["c"]}, {"to": ["b"], "give": ["c"]}, {"to": ["a", "b"], "give": ["c"], "anyOrder": true}]
+    },
+    "f": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["d"], "give": ["f"]}, {"to": ["e"], "give": ["f"]}, {"to": ["d", "e"], "give": ["f"], "anyOrder": true}],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "name": "without `shared`",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["f", "f", "f", "f"],
+      "calls": {
+       "a": [["x"]],
+       "b": [["x"]],
+       "c": [["a"], ["b"]],
+       "d": [["c"], ["c"]],
+       "e": [["c"], ["c"]],
+       "f": [["d"], ["d"], ["e"], ["e"]]
+      },
+      "effects": {"f": 4}
+     }
+    },
+    {
+     "name": "with `shared`",
+     "run": {"document": "main", "binding": "together"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["f"],
+      "calls": {
+       "a": [["x"]],
+       "b": [["x"]],
+       "c": [{"anyOrder": ["a", "b"]}],
+       "d": [["c"]],
+       "e": [["c"]],
+       "f": [{"anyOrder": ["d", "e"]}]
+      },
+      "effects": {"f": 1}
+     }
+    },
+    {
+     "name": "a host that makes at most eleven calls",
+     "run": {"document": "main", "binding": "main"},
+     "tests": "pattern",
+     "host": {"callsInAll": 11},
+     "input": ["x"],
+     "expect": [
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true},
+      {
+       "end": "failed",
+       "outputs": [],
+       "callsAtMost": {"a": 1, "b": 1, "c": 2, "d": 2, "e": 2, "f": 3},
+       "effectsAtMost": {"f": 3},
+       "varies": ["a", "b", "c", "d", "e", "f"],
+       "report": {"cause": "host"},
+       "nodeMayBeNamed": true
+      },
+      {
+       "end": "failed",
+       "outputs": ["f"],
+       "callsAtMost": {"a": 1, "b": 1, "c": 2, "d": 2, "e": 2, "f": 3},
+       "effectsAtMost": {"f": 3},
+       "varies": ["a", "b", "c", "d", "e", "f"],
+       "report": {"cause": "host"},
+       "nodeMayBeNamed": true
+      },
+      {
+       "end": "failed",
+       "outputs": ["f", "f"],
+       "callsAtMost": {"a": 1, "b": 1, "c": 2, "d": 2, "e": 2, "f": 3},
+       "effectsAtMost": {"f": 3},
+       "varies": ["a", "b", "c", "d", "e", "f"],
+       "report": {"cause": "host"},
+       "nodeMayBeNamed": true
+      },
+      {
+       "end": "failed",
+       "outputs": ["f", "f", "f"],
+       "callsAtMost": {"a": 1, "b": 1, "c": 2, "d": 2, "e": 2, "f": 3},
+       "effectsAtMost": {"f": 3},
+       "varies": ["a", "b", "c", "d", "e", "f"],
+       "report": {"cause": "host"},
+       "nodeMayBeNamed": true
+      }
+     ]
+    },
+    {
+     "name": "a host that makes at most twelve calls",
+     "run": {"document": "main", "binding": "main"},
+     "tests": "pattern",
+     "host": {"callsInAll": 12},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["f", "f", "f", "f"],
+      "calls": {
+       "a": [["x"]],
+       "b": [["x"]],
+       "c": [["a"], ["b"]],
+       "d": [["c"], ["c"]],
+       "e": [["c"], ["c"]],
+       "f": [["d"], ["d"], ["e"], ["e"]]
+      },
+      "effects": {"f": 4}
+     }
+    }
+   ]
+  },
+  {
+   "id": "a-graph-within-is-one-producer",
+   "about": "`both` is a graph within that calls two operations, and each gives one value. For the outer graph, both values come from the one call of `both`. So `total` is called once.",
+   "rules": ["OG-005", "OG-019", "OG-025"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "both": {}, "a": {}, "b": {}, "total": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"both": {"operation": "both"}, "total": {"operation": "total"}},
+        "edges": [["$input", "both"], ["both", "total"], ["total", "$output"]]
+       }
+      },
+      "both": {
+       "operation": "both",
+       "source": "graphs",
+       "data": {"nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"], ["b", "$output"]]}
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "total": {"operation": "total", "source": "local", "data": "total"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["a"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["b"]}]},
+    "total": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["a", "b"], "give": ["t"], "anyOrder": true}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["t"],
+      "calls": {"a": [["x"]], "b": [["x"]], "total": [{"anyOrder": ["a", "b"]}]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "a-graph-within-called-twice",
+   "about": "Two operations lead to `passOn`, a graph within that gives back what it gets. It is called twice, so what it gives has two producers, and `total` is called twice.",
+   "rules": ["OG-019", "OG-025"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "passOn": {}, "east": {}, "west": {}, "log": {}, "total": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"east": {"operation": "east"}, "west": {"operation": "west"}, "passOn": {"operation": "passOn"}, "total": {"operation": "total"}},
+        "edges": [
+         ["$input", "east"],
+         ["$input", "west"],
+         ["east", "passOn"],
+         ["west", "passOn"],
+         ["passOn", "total"],
+         ["total", "$output"]
+        ]
+       }
+      },
+      "passOn": {
+       "operation": "passOn",
+       "source": "graphs",
+       "data": {"nodes": {"log": {"operation": "log"}}, "edges": [["$input", "log"], ["$input", "$output"]]}
+      },
+      "east": {"operation": "east", "source": "local", "data": "east"},
+      "west": {"operation": "west", "source": "local", "data": "west"},
+      "log": {"operation": "log", "source": "local", "data": "log"},
+      "total": {"operation": "total", "source": "local", "data": "total"}
+     }
+    }
+   },
+   "suppliers": {
+    "east": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "west": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [3]}]},
+    "log": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"give": []}]},
+    "total": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": [1, 2], "give": ["A"]}, {"to": [3], "give": ["B"]}]
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": {"anyOrder": ["A", "B"]},
+      "calls": {"east": [["x"]], "west": [["x"]], "log": [[1, 2], [3]], "total": [[1, 2], [3]]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "closes-while-another-branch-is-at-work",
+   "about": "`east` has ended, and `west` still works. The call of `total` with the value of `east` closes without waiting for `west`, and `total` acts. Then `west` fails. With `shared`, the input of `total` stays open for `west`, and `total` does not act. Whether it has begun by then is open (OG-029).",
+   "rules": ["OG-025", "OG-033", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "east": {}, "west": {}, "total": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"east": {"operation": "east"}, "west": {"operation": "west"}, "total": {"operation": "total"}},
+        "edges": [["$input", "east"], ["$input", "west"], ["east", "total"], ["west", "total"], ["total", "$output"]]
+       }
+      },
+      "together": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"east": {"operation": "east"}, "west": {"operation": "west"}, "total": {"operation": "total", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "east"], ["$input", "west"], ["east", "total"], ["west", "total"], ["total", "$output"]]
+       }
+      },
+      "east": {"operation": "east", "source": "local", "data": "east"},
+      "west": {"operation": "west", "source": "local", "data": "west"},
+      "total": {"operation": "total", "source": "local", "data": "total"}
+     }
+    }
+   },
+   "suppliers": {
+    "east": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["e"]}]},
+    "west": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]},
+    "total": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["e"], "give": ["t"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "without `shared`",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["west"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["t"],
+      "calls": {"east": [["x"]], "west": [["x"]], "total": [["e"]]},
+      "effects": {"total": 1},
+      "report": {
+       "cause": "call",
+       "node": "west",
+       "outcome": "failed",
+       "calls": {"east": {"completed": 1}, "total": {"completed": 1}, "west": {"mayHaveActed": 1}}
+      }
+     }
+    },
+    {
+     "name": "with `shared`",
+     "run": {"document": "main", "binding": "together"},
+     "late": ["west"],
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"east": [["x"]], "west": [["x"]], "total": [["e"]]},
+       "effects": {},
+       "cancelled": ["total"],
+       "report": {
+        "cause": "call",
+        "node": "west",
+        "outcome": "failed",
+        "calls": {"east": {"completed": 1}, "west": {"mayHaveActed": 1}, "total": {"mayHaveActed": 1}}
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"east": [["x"]], "west": [["x"]]},
+       "effects": {},
+       "report": {
+        "cause": "call",
+        "node": "west",
+        "outcome": "failed",
+        "calls": {"east": {"completed": 1}, "west": {"mayHaveActed": 1}}
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "shared-waits-for-a-call-that-has-not-begun",
+   "about": "`quick` has ended. `mid` leads to `total` too, but it has not begun, because `slow` still works. The input of `total` stays open until it is certain that `mid` gives nothing more, or is not called.",
+   "rules": ["OG-026", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "quick": {}, "slow": {}, "mid": {}, "total": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"quick": {"operation": "quick"}, "slow": {"operation": "slow"}, "mid": {"operation": "mid"}, "total": {"operation": "total", "inputValueDistribution": "shared"}},
+        "edges": [
+         ["$input", "quick"],
+         ["$input", "slow"],
+         ["slow", "mid"],
+         ["quick", "total"],
+         ["mid", "total"],
+         ["total", "$output"]
+        ]
+       }
+      },
+      "quick": {"operation": "quick", "source": "local", "data": "quick"},
+      "slow": {"operation": "slow", "source": "local", "data": "slow"},
+      "mid": {"operation": "mid", "source": "local", "data": "mid"},
+      "total": {"operation": "total", "source": "local", "data": "total"}
+     }
+    }
+   },
+   "suppliers": {
+    "quick": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["q"]}]},
+    "slow": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["x"], "give": ["s"]}, {"to": ["none"], "give": []}]
+    },
+    "mid": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["m"]}]},
+    "total": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["q"], "give": ["q"]}, {"to": ["q", "m"], "give": ["q and m"], "anyOrder": true}]
+    }
+   },
+   "runs": [
+    {
+     "name": "`mid` is called",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["slow", "mid"],
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["q and m"],
+      "calls": {"quick": [["x"]], "slow": [["x"]], "mid": [["s"]], "total": [["q", "m"]]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "`mid` is not called",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["slow"],
+     "input": ["none"],
+     "expect": {
+      "end": "success",
+      "outputs": ["q"],
+      "calls": {"quick": [["none"]], "slow": [["none"]], "total": [["q"]]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "closes-while-the-caller-waits",
+   "about": "The caller ends its input only after getting an answer. `lookup` answers the first value and ends. Nothing else can come to `total`, with `shared` or without it. So its input closes although the input of the caller is open, and the answer comes.",
+   "rules": ["OG-025", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "lookup": {}, "total": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"lookup": {"operation": "lookup"}, "total": {"operation": "total"}},
+        "edges": [["$input", "lookup"], ["lookup", "total"], ["total", "$output"]]
+       }
+      },
+      "together": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"lookup": {"operation": "lookup"}, "total": {"operation": "total", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "lookup"], ["lookup", "total"], ["total", "$output"]]
+       }
+      },
+      "lookup": {"operation": "lookup", "source": "local", "data": "lookup"},
+      "total": {"operation": "total", "source": "local", "data": "total"}
+     }
+    }
+   },
+   "suppliers": {
+    "lookup": {"takes": "many", "gives": "one", "acts": "first", "answers": [{"give": ["found"]}]},
+    "total": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["found"], "give": ["t"]}]}
+   },
+   "runs": [
+    {
+     "name": "without `shared`",
+     "run": {"document": "main", "binding": "main"},
+     "caller": {"waitsForAnswer": true},
+     "input": ["x"],
+     "expect": {"end": "success", "outputs": ["t"], "calls": {"lookup": [["x"]], "total": [["found"]]}, "effects": {}}
+    },
+    {
+     "name": "with `shared`",
+     "run": {"document": "main", "binding": "together"},
+     "caller": {"waitsForAnswer": true},
+     "input": ["x"],
+     "expect": {"end": "success", "outputs": ["t"], "calls": {"lookup": [["x"]], "total": [["found"]]}, "effects": {}}
+    }
+   ]
+  },
+  {
+   "id": "a-graph-within-waits-for-the-outer-edges",
+   "about": "`check` has ended well, `audit` still works and then fails. `settle` can be a service that takes one value, or a graph that calls `pay`. The service waits for every edge to its node, so nothing is paid. The graph takes several values and begins with the first one, and without `shared` its input has closed. But `pay` within it waits for the edges to `settle` too. So nothing is paid either.",
+   "rules": ["OG-029", "OG-049", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "settle": {}, "check": {}, "audit": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "audit": {"operation": "audit"}, "settle": {"operation": "settle"}},
+        "edges": [["$input", "check"], ["$input", "audit"], ["check", "settle"], ["audit", "settle"], ["settle", "$output"]]
+       }
+      },
+      "together": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "audit": {"operation": "audit"}, "settle": {"operation": "settle", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "check"], ["$input", "audit"], ["check", "settle"], ["audit", "settle"], ["settle", "$output"]]
+       }
+      },
+      "asGraph": {
+       "operation": "settle",
+       "source": "graphs",
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "local", "data": "check"},
+      "audit": {"operation": "audit", "source": "local", "data": "audit"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"},
+      "asService": {"operation": "settle", "source": "local", "data": "asService"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["ok"]}]},
+    "audit": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true},
+    "asService": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "a service",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"settle": "asService"}},
+     "late": ["audit"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["x"]], "audit": [["x"]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "audit",
+       "outcome": "failed",
+       "calls": {"check": {"completed": 1}, "audit": {"mayHaveActed": 1}}
+      }
+     }
+    },
+    {
+     "name": "a graph",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"settle": "asGraph"}},
+     "late": ["audit"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["x"]], "audit": [["x"]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "audit",
+       "outcome": "failed",
+       "calls": {"check": {"completed": 1}, "audit": {"mayHaveActed": 1}, "settle": {"noEffect": 1}},
+       "within": [{"node": "settle", "report": {"cause": "cancelled"}}]
+      }
+     }
+    },
+    {
+     "name": "a graph, with `shared`",
+     "run": {"document": "main", "binding": "together"},
+     "choices": {"operations": {"settle": "asGraph"}},
+     "late": ["audit"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["x"]], "audit": [["x"]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "audit",
+       "outcome": "failed",
+       "calls": {"check": {"completed": 1}, "audit": {"mayHaveActed": 1}, "settle": {"noEffect": 1}},
+       "within": [{"node": "settle", "report": {"cause": "cancelled"}}]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "a-check-beside-the-value",
+   "about": "`check` fails. `settle` takes several values and answers when its input has closed. If the refund comes to it from the caller, an edge from `check` does not hold it up: that would be a second call. If the refund comes only through `check`, nothing is paid.",
+   "rules": ["OG-025", "OG-033", "OG-049", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "settle": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "settle": {"operation": "settle"}},
+        "edges": [["$input", "check"], ["$input", "settle"], ["check", "settle"], ["settle", "$output"]]
+       }
+      },
+      "through": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "settle": {"operation": "settle"}},
+        "edges": [["$input", "check"], ["check", "settle"], ["settle", "$output"]]
+       }
+      },
+      "check": {"operation": "check", "source": "local", "data": "check"},
+      "settle": {"operation": "settle", "source": "local", "data": "settle"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]},
+    "settle": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["r1"], "give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "beside the check",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["check"],
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid"],
+      "calls": {"check": [["r1"]], "settle": [["r1"]]},
+      "effects": {"settle": 1},
+      "report": {
+       "cause": "call",
+       "node": "check",
+       "outcome": "failed",
+       "calls": {"settle": {"completed": 1}, "check": {"mayHaveActed": 1}}
+      }
+     }
+    },
+    {
+     "name": "through the check",
+     "run": {"document": "main", "binding": "through"},
+     "late": ["check"],
+     "input": ["r1"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["r1"]]},
+      "effects": {},
+      "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"check": {"mayHaveActed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-values-of-one-call-beside-another",
+   "about": "It is not known how many values `a` gives, and it gives two. `b` gives one. `pay` takes one value. The two of `a` go into one call, so the run stops. Neither that call nor the one for `b` begins.",
+   "rules": ["OG-023", "OG-025", "OG-030"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "pay": {"operation": "pay"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "pay"], ["b", "pay"], ["pay", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [3]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "late": ["a"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"a": [["x"]], "b": [["x"]]},
+      "effects": {},
+      "named": ["a"],
+      "report": {"cause": "several", "node": "pay", "calls": {"a": {"completed": 1}, "b": {"completed": 1}}}
+     }
+    }
+   ]
+  },
+  {
+   "id": "two-calls-without-input",
+   "about": "`restart` uses no input. Two operations lead to it, and each gives a value. It is called once for each of them and gets nothing. A third gives nothing, so there is no third call.",
+   "rules": ["OG-025", "OG-026", "OG-052"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "c": {}, "restart": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "c": {"operation": "c"}, "restart": {"operation": "restart"}},
+        "edges": [
+         ["$input", "a"],
+         ["$input", "b"],
+         ["$input", "c"],
+         ["a", "restart"],
+         ["b", "restart"],
+         ["c", "restart"],
+         ["restart", "$output"]
+        ]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "c": {"operation": "c", "source": "local", "data": "c"},
+      "restart": {"operation": "restart", "source": "local", "data": "restart"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["a"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["b"]}]},
+    "c": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": []}]},
+    "restart": {"takes": "none", "gives": "one", "acts": "close", "answers": [{"give": ["done"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": {
+      "end": "success",
+      "outputs": ["done", "done"],
+      "calls": {"a": [["x"]], "b": [["x"]], "c": [["x"]], "restart": [[], []]},
+      "effects": {"restart": 2}
+     }
+    }
+   ]
+  },
+  {
+   "id": "one-of-two-payments-fails",
+   "about": "`pay` has two calls, and the one for `r2` fails. The calls have no order, so the other can have ended before, can end after the stop, or never begins. The report counts both calls of the node.",
+   "rules": ["OG-033", "OG-036", "OG-046"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "pay": {"operation": "pay"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "pay"], ["b", "pay"], ["pay", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r2"]}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": ["r1"], "give": ["paid r1"]},
+      {"to": ["r2"], "give": [], "end": "failed", "identifier": "example.connection"}
+     ],
+     "effect": true
+    }
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": ["paid r1"],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2},
+       "report": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "failed",
+        "identifier": "example.connection",
+        "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1, "mayHaveActed": 1}}
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2},
+       "report": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "failed",
+        "identifier": "example.connection",
+        "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1, "mayHaveActed": 1}}
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r2"]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "failed",
+        "identifier": "example.connection",
+        "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"mayHaveActed": 1}}
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a-stop-between-two-calls-of-one-node",
+   "about": "`use` has two calls. The input of the one for `done` has closed. The one for `live` is open, because `live` does not end. Then `check` fails. The first call is left to end, and the second is cancelled. Nothing closes its input.",
+   "rules": ["OG-033", "OG-036", "OG-053", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "done": {}, "live": {}, "check": {}, "use": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"done": {"operation": "done"}, "live": {"operation": "live"}, "check": {"operation": "check"}, "use": {"operation": "use"}},
+        "edges": [
+         ["$input", "done"],
+         ["$input", "live"],
+         ["$input", "check"],
+         ["done", "use"],
+         ["live", "use"],
+         ["use", "$output"]
+        ]
+       }
+      },
+      "done": {"operation": "done", "source": "local", "data": "done"},
+      "live": {"operation": "live", "source": "local", "data": "live"},
+      "check": {"operation": "check", "source": "local", "data": "check"},
+      "use": {"operation": "use", "source": "local", "data": "use"}
+     }
+    }
+   },
+   "suppliers": {
+    "done": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["d"]}]},
+    "live": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["l"], "end": "never"}]},
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]},
+    "use": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["d"], "give": ["used"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "host": {"waitAfterStop": 1000},
+     "late": ["check", "use"],
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"done": [["x"]], "live": [["x"]], "check": [["x"]], "use": [["d"], ["l"]]},
+       "effects": {"use": 1},
+       "cancelled": ["live", "use"],
+       "report": {
+        "cause": "call",
+        "node": "check",
+        "outcome": "failed",
+        "calls": {
+         "done": {"completed": 1},
+         "live": {"mayHaveActed": 1},
+         "check": {"mayHaveActed": 1},
+         "use": {"completed": 1, "mayHaveActed": 1}
+        }
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": ["used"],
+       "calls": {"done": [["x"]], "live": [["x"]], "check": [["x"]], "use": [["d"], ["l"]]},
+       "effects": {"use": 1},
+       "cancelled": ["live", "use"],
+       "report": {
+        "cause": "call",
+        "node": "check",
+        "outcome": "failed",
+        "calls": {
+         "done": {"completed": 1},
+         "live": {"mayHaveActed": 1},
+         "check": {"mayHaveActed": 1},
+         "use": {"completed": 1, "mayHaveActed": 1}
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "context-for-every-call-of-a-node",
+   "about": "The caller gives a sign-in for the node `pay`. The node has two calls, and both get it. `a` and `b` do not.",
+   "rules": ["OG-041", "OG-042"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "pay": {"operation": "pay"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "pay"], ["b", "pay"], ["pay", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r2"]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "context": {"nodes": {"pay": {"token": "t-1"}}},
+     "expect": {
+      "end": "success",
+      "outputs": ["paid", "paid"],
+      "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+      "effects": {"pay": 2},
+      "gotContext": {"a": [null], "b": [null], "pay": [{"token": "t-1"}, {"token": "t-1"}]}
+     }
+    }
+   ]
+  },
+  {
+   "id": "a-place-for-each-producer",
+   "about": "Two feeds lead to `show`, which takes values as they come. Without `shared`, `show` can have two calls at work, one for each feed, and each of them needs a place beside a feed. With `shared` it has one call. The values of `a` keep their order.",
+   "rules": ["OG-025", "OG-032"],
+   "tests": "pattern",
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "show": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "show": {"operation": "show"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "show"], ["b", "show"], ["show", "$output"]]
+       }
+      },
+      "together": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "show": {"operation": "show", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "show"], ["b", "show"], ["show", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "show": {"operation": "show", "source": "local", "data": "show"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [1, 2]}]},
+    "b": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": [3]}]},
+    "show": {"takes": "many", "gives": "each", "acts": "each", "answers": [{"giveSame": true}]}
+   },
+   "runs": [
+    {
+     "name": "two places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 2},
+     "input": ["x"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "host"}, "nodeMayBeNamed": true}
+    },
+    {
+     "name": "three places",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 3},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "success",
+       "outputs": [1, 2, 3],
+       "calls": {"a": [["x"]], "b": [["x"]], "show": [[1, 2], [3]]},
+       "effects": {},
+       "openAtMost": 3
+      },
+      {
+       "end": "success",
+       "outputs": [1, 3, 2],
+       "calls": {"a": [["x"]], "b": [["x"]], "show": [[1, 2], [3]]},
+       "effects": {},
+       "openAtMost": 3
+      },
+      {
+       "end": "success",
+       "outputs": [3, 1, 2],
+       "calls": {"a": [["x"]], "b": [["x"]], "show": [[1, 2], [3]]},
+       "effects": {},
+       "openAtMost": 3
+      }
+     ]
+    },
+    {
+     "name": "two places, with `shared`",
+     "run": {"document": "main", "binding": "together"},
+     "host": {"callsAtOnce": 2},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "success",
+       "outputs": [1, 2, 3],
+       "calls": {"a": [["x"]], "b": [["x"]], "show": [[1, 2, 3]]},
+       "effects": {},
+       "openAtMost": 2
+      },
+      {
+       "end": "success",
+       "outputs": [1, 3, 2],
+       "calls": {"a": [["x"]], "b": [["x"]], "show": [[1, 3, 2]]},
+       "effects": {},
+       "openAtMost": 2
+      },
+      {
+       "end": "success",
+       "outputs": [3, 1, 2],
+       "calls": {"a": [["x"]], "b": [["x"]], "show": [[3, 1, 2]]},
+       "effects": {},
+       "openAtMost": 2
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a-call-that-is-due-keeps-the-edge-open",
+   "about": "`pay` has two calls, which can run one after the other, and the one for `r2` fails. After the first has ended, the second is still due. So the edge to `note` has not ended, and `note` is never called.",
+   "rules": ["OG-028", "OG-029", "OG-033"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "pay": {}, "note": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "pay": {"operation": "pay"}, "note": {"operation": "note"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "pay"], ["b", "pay"], ["pay", "note"], ["note", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"},
+      "note": {"operation": "note", "source": "local", "data": "note"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r2"]}]},
+    "pay": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": [], "end": "failed"}],
+     "effect": true
+    },
+    "note": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["sent"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "several places",
+     "run": {"document": "main", "binding": "main"},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2},
+       "report": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "failed",
+        "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1, "mayHaveActed": 1}}
+       }
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r2"]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "failed",
+        "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"mayHaveActed": 1}}
+       }
+      }
+     ]
+    },
+    {
+     "name": "one place",
+     "tests": "pattern",
+     "run": {"document": "main", "binding": "main"},
+     "host": {"callsAtOnce": 1},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2},
+       "report": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "failed",
+        "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1, "mayHaveActed": 1}}
+       },
+       "openAtMost": 1
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r2"]]},
+       "effects": {"pay": 1},
+       "report": {
+        "cause": "call",
+        "node": "pay",
+        "outcome": "failed",
+        "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"mayHaveActed": 1}}
+       },
+       "openAtMost": 1
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "shared-waits-for-a-call-without-a-value",
+   "about": "The caller gives no value. `a` and `b` are called all the same, without one. `a` has answered, and `b` has not begun or still works. It can still give a value, so the input of `total` stays open for it.",
+   "rules": ["OG-026", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "total": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "total": {"operation": "total", "inputValueDistribution": "shared"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "total"], ["b", "total"], ["total", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "total": {"operation": "total", "source": "local", "data": "total"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"give": ["a"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["b"]}]},
+    "total": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"to": ["a", "b"], "give": ["t"], "anyOrder": true}]}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "late": ["b"],
+     "input": [],
+     "expect": {
+      "end": "success",
+      "outputs": ["t"],
+      "calls": {"a": [[]], "b": [[]], "total": [{"anyOrder": ["a", "b"]}]},
+      "effects": {}
+     }
+    }
+   ]
+  },
+  {
+   "id": "a-gate-between-the-checks-and-the-payment",
+   "about": "How to pay once, after two checks (section 15 of the text). `gate` has `shared` and gives its value only when its input has closed. Each answer says which check it comes from, and `allAgree` gives a value only if both are there. So a check that answers twice does not count for one that says nothing. `passOn` does not look: it lets the payment through although `audit` said nothing, because a check that gives nothing also ends in success.",
+   "rules": ["OG-025", "OG-033", "OG-034", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "audit": {}, "gate": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "audit": {"operation": "audit"}, "gate": {"operation": "gate", "inputValueDistribution": "shared"}, "pay": {"operation": "pay"}},
+        "edges": [
+         ["$input", "check"],
+         ["$input", "audit"],
+         ["check", "gate"],
+         ["audit", "gate"],
+         ["gate", "pay"],
+         ["pay", "$output"]
+        ]
+       }
+      },
+      "check": {"operation": "check", "source": "local", "data": "check"},
+      "audit": {"operation": "audit", "source": "local", "data": "audit"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"},
+      "allAgree": {"operation": "gate", "source": "local", "data": "allAgree"},
+      "passOn": {"operation": "gate", "source": "local", "data": "passOn"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {
+     "takes": "one",
+     "gives": "many",
+     "acts": "close",
+     "answers": [{"to": ["twice"], "give": ["check: yes", "check: yes"]}, {"give": ["check: yes"]}]
+    },
+    "audit": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [
+      {"to": ["silent"], "give": []},
+      {"to": ["twice"], "give": []},
+      {"to": ["fails"], "give": [], "end": "failed"},
+      {"give": ["audit: yes"]}
+     ]
+    },
+    "allAgree": {
+     "takes": "many",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["check: yes", "audit: yes"], "anyOrder": true, "give": ["go"]}, {"give": []}]
+    },
+    "passOn": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"give": ["go"]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "both say yes",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"gate": "allAgree"}},
+     "late": ["audit"],
+     "input": ["good"],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {
+       "check": [["good"]],
+       "audit": [["good"]],
+       "allAgree": [{"anyOrder": ["check: yes", "audit: yes"]}],
+       "pay": [["go"]]
+      },
+      "effects": {"pay": 1}
+     }
+    },
+    {
+     "name": "one says nothing",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"gate": "allAgree"}},
+     "late": ["audit"],
+     "input": ["silent"],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {"check": [["silent"]], "audit": [["silent"]], "allAgree": [["check: yes"]]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "one says yes twice, and the other nothing",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"gate": "allAgree"}},
+     "late": ["audit"],
+     "input": ["twice"],
+     "expect": {
+      "end": "success",
+      "outputs": [],
+      "calls": {"check": [["twice"]], "audit": [["twice"]], "allAgree": [["check: yes", "check: yes"]]},
+      "effects": {}
+     }
+    },
+    {
+     "name": "one fails",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"gate": "allAgree"}},
+     "late": ["audit"],
+     "input": ["fails"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["fails"]], "audit": [["fails"]]},
+      "effects": {},
+      "varies": ["gate"],
+      "report": {
+       "cause": "call",
+       "node": "audit",
+       "outcome": "failed",
+       "calls": {"check": {"completed": 1}, "audit": {"mayHaveActed": 1}}
+      },
+      "maybeCalls": ["allAgree"]
+     }
+    },
+    {
+     "name": "one says nothing, and the gate does not look",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"gate": "passOn"}},
+     "late": ["audit"],
+     "input": ["silent"],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {"check": [["silent"]], "audit": [["silent"]], "passOn": [["check: yes"]], "pay": [["go"]]},
+      "effects": {"pay": 1}
+     }
+    }
+   ]
+  },
+  {
+   "id": "a-check-that-is-a-graph",
+   "about": "A warning, not a wish. `check` is a graph within. Its `look` gives the refund, and its `audit` then fails, and so does `check`. The refund came to `settle` only through `check`, but a graph counts as something that can give several values. So its value moved on, and `settle`, which takes several, has paid. With `gate` in between, nothing is paid.",
+   "rules": ["OG-019", "OG-031", "OG-049", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "check": {}, "look": {}, "audit": {}, "gate": {}, "settle": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "settle": {"operation": "settle"}},
+        "edges": [["$input", "check"], ["check", "settle"], ["settle", "$output"]]
+       }
+      },
+      "guarded": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "gate": {"operation": "gate"}, "settle": {"operation": "settle"}},
+        "edges": [["$input", "check"], ["check", "gate"], ["gate", "settle"], ["settle", "$output"]]
+       }
+      },
+      "check": {
+       "operation": "check",
+       "source": "graphs",
+       "data": {
+        "nodes": {"look": {"operation": "look"}, "audit": {"operation": "audit"}},
+        "edges": [["$input", "look"], ["$input", "audit"], ["look", "$output"]]
+       }
+      },
+      "look": {"operation": "look", "source": "local", "data": "look"},
+      "audit": {"operation": "audit", "source": "local", "data": "audit"},
+      "gate": {"operation": "gate", "source": "local", "data": "gate"},
+      "settle": {"operation": "settle", "source": "local", "data": "settle"}
+     }
+    }
+   },
+   "suppliers": {
+    "look": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1"]}]},
+    "audit": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]},
+    "gate": {"takes": "many", "gives": "one", "acts": "close", "answers": [{"give": ["r1"]}]},
+    "settle": {"takes": "many", "gives": "one", "acts": "first", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "straight to the payment",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["audit"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": ["paid"],
+      "calls": {"look": [["x"]], "audit": [["x"]], "settle": [["r1"]]},
+      "effects": {"settle": 1},
+      "report": {
+       "cause": "call",
+       "node": "check",
+       "outcome": "failed",
+       "identifier": "openbindings.operation-graph.failed",
+       "data": {
+        "cause": "call",
+        "node": "audit",
+        "outcome": "failed",
+        "calls": {"look": {"completed": 1}, "audit": {"mayHaveActed": 1}}
+       },
+       "calls": {"check": {"mayHaveActed": 1}, "settle": {"completed": 1}}
+      }
+     }
+    },
+    {
+     "name": "an operation in between",
+     "run": {"document": "main", "binding": "guarded"},
+     "late": ["audit"],
+     "input": ["x"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"look": [["x"]], "audit": [["x"]]},
+      "effects": {},
+      "maybeCalls": ["gate"],
+      "varies": ["gate"],
+      "report": {
+       "cause": "call",
+       "node": "check",
+       "outcome": "failed",
+       "identifier": "openbindings.operation-graph.failed",
+       "data": {
+        "cause": "call",
+        "node": "audit",
+        "outcome": "failed",
+        "calls": {"look": {"completed": 1}, "audit": {"mayHaveActed": 1}}
+       },
+       "calls": {"check": {"mayHaveActed": 1}}
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "supplier-replaced-between-two-calls-of-one-node",
+   "about": "`pay` has two calls. While one of them works, the host gets another way to pay. All calls of a node have one supplier. So the other call goes the old way too, or the run stops. It never goes the new way.",
+   "rules": ["OG-017", "OG-018", "OG-025"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "a": {}, "b": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"a": {"operation": "a"}, "b": {"operation": "b"}, "pay": {"operation": "pay"}},
+        "edges": [["$input", "a"], ["$input", "b"], ["a", "pay"], ["b", "pay"], ["pay", "$output"]]
+       }
+      },
+      "a": {"operation": "a", "source": "local", "data": "a"},
+      "b": {"operation": "b", "source": "local", "data": "b"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "a": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r1"]}]},
+    "b": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["r2"]}]},
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true},
+    "payElsewhere": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid elsewhere"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "during": {"script": "pay", "replaceBindingData": {"document": "main", "binding": "pay", "data": "payElsewhere"}},
+     "input": ["x"],
+     "expect": [
+      {
+       "end": "success",
+       "outputs": ["paid", "paid"],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid"],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"]]},
+       "effects": {"pay": 1},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"]]},
+       "effects": {"pay": 1},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid"],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r2"]]},
+       "effects": {"pay": 1},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r2"]]},
+       "effects": {"pay": 1},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 1}}}
+      },
+      {
+       "end": "failed",
+       "outputs": [],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 2}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid"],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 2}}}
+      },
+      {
+       "end": "failed",
+       "outputs": ["paid", "paid"],
+       "calls": {"a": [["x"]], "b": [["x"]], "pay": [["r1"], ["r2"]]},
+       "effects": {"pay": 2},
+       "nodeMayBeNamed": true,
+       "report": {"cause": "host", "calls": {"a": {"completed": 1}, "b": {"completed": 1}, "pay": {"completed": 2}}}
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "the-outer-wait-two-levels-down",
+   "about": "`check` has given its value, and `audit` is still at work. `order` is a graph that holds only the graph `settle`, and that calls `pay`, which takes one value. The inputs of `order` and `settle` have closed. Still `pay` waits for both edges to `order`, two levels up. If `audit` fails, nothing is paid.",
+   "rules": ["OG-029", "OG-033", "OG-057"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "order": {}, "settle": {}, "check": {}, "audit": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {
+        "nodes": {"check": {"operation": "check"}, "audit": {"operation": "audit"}, "order": {"operation": "order"}},
+        "edges": [["$input", "check"], ["$input", "audit"], ["check", "order"], ["audit", "order"], ["order", "$output"]]
+       }
+      },
+      "order": {
+       "operation": "order",
+       "source": "graphs",
+       "data": {"nodes": {"settle": {"operation": "settle"}}, "edges": [["$input", "settle"], ["settle", "$output"]]}
+      },
+      "settle": {
+       "operation": "settle",
+       "source": "graphs",
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+      },
+      "check": {"operation": "check", "source": "local", "data": "check"},
+      "audit": {"operation": "audit", "source": "local", "data": "audit"},
+      "pay": {"operation": "pay", "source": "local", "data": "pay"}
+     }
+    }
+   },
+   "suppliers": {
+    "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["ok"]}]},
+    "audit": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["fails"], "give": [], "end": "failed"}, {"give": []}]
+    },
+    "pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "`audit` fails",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["audit"],
+     "input": ["fails"],
+     "expect": {
+      "end": "failed",
+      "outputs": [],
+      "calls": {"check": [["fails"]], "audit": [["fails"]]},
+      "effects": {},
+      "report": {
+       "cause": "call",
+       "node": "audit",
+       "outcome": "failed",
+       "calls": {"check": {"completed": 1}, "audit": {"mayHaveActed": 1}, "order": {"noEffect": 1}},
+       "within": [
+        {
+         "node": "order",
+         "report": {
+          "cause": "cancelled",
+          "calls": {"settle": {"noEffect": 1}},
+          "within": [{"node": "settle", "report": {"cause": "cancelled"}}]
+         }
+        }
+       ]
+      }
+     }
+    },
+    {
+     "name": "`audit` ends in success and gives nothing",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["audit"],
+     "input": ["fine"],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid"],
+      "calls": {"check": [["fine"]], "audit": [["fine"]], "pay": [["ok"]]},
+      "effects": {"pay": 1}
+     }
+    }
+   ]
+  },
+ {
+  "id": "heartbeat-direct",
+  "about": "Two equal readings and a third share one average. Each arrival makes its own notification call.",
+  "rules": [
+   "OG-023",
+   "OG-025",
+   "OG-029",
+   "OG-030",
+   "OG-031",
+   "OG-057"
+  ],
+  "documents": {
+   "main": {
+    "openbindings": "0.2.0",
+    "name": "Heartbeat",
+    "operations": {
+     "main": {},
+     "subscribeToHeartbeat": {},
+     "calculateRollingAverage": {},
+     "sendNotification": {}
+    },
+    "sources": {
+     "graphs": {
+      "kind": "openbindings.operation-graph@1"
+     },
+     "local": {
+      "kind": "example.local@1"
+     }
+    },
+    "bindings": {
+     "main": {
+      "operation": "main",
+      "source": "graphs",
+      "data": {
+       "nodes": {
+        "heartbeat": {
+         "operation": "subscribeToHeartbeat"
+        },
+        "average": {
+         "operation": "calculateRollingAverage"
+        },
+        "notify": {
+         "operation": "sendNotification",
+         "inputValueDistribution": "independent"
+        }
+       },
+       "edges": [
+        [
+         "$input",
+         "heartbeat"
+        ],
+        [
+         "heartbeat",
+         "average"
+        ],
+        [
+         "heartbeat",
+         "notify"
+        ],
+        [
+         "average",
+         "$output"
+        ]
+       ]
+      }
+     },
+     "heartbeat": {
+      "operation": "subscribeToHeartbeat",
+      "source": "local",
+      "data": "heartbeat"
+     },
+     "average": {
+      "operation": "calculateRollingAverage",
+      "source": "local",
+      "data": "average"
+     },
+     "notify": {
+      "operation": "sendNotification",
+      "source": "local",
+      "data": "notify"
+     }
+    }
+   }
+  },
+  "suppliers": {
+   "heartbeat": {
+    "takes": "one",
+    "gives": "many",
+    "acts": "close",
+    "answers": [
+     {
+      "give": [
+       40,
+       40,
+       70
+      ]
+     }
+    ]
+   },
+   "average": {
+    "takes": "many",
+    "gives": "one",
+    "acts": "close",
+    "answers": [
+     {
+      "to": [
+       40,
+       40,
+       70
+      ],
+      "give": [
+       50
+      ]
+     }
+    ]
+   },
+   "notify": {
+    "takes": "one",
+    "gives": "one",
+    "acts": "close",
+    "effect": true,
+    "answers": [
+     {
+      "to": [
+       40
+      ],
+      "give": []
+     },
+     {
+      "to": [
+       70
+      ],
+      "give": []
+     }
+    ]
+   }
+  },
+  "runs": [
+   {
+    "name": "three arrivals",
+    "run": {
+     "document": "main",
+     "binding": "main"
+    },
+    "input": [
+     "start"
+    ],
+    "expect": {
+     "end": "success",
+     "outputs": [
+      50
+     ],
+     "calls": {
+      "heartbeat": [
+       [
+        "start"
+       ]
+      ],
+      "average": [
+       [
+        40,
+        40,
+        70
+       ]
+      ],
+      "notify": [
+       [
+        40
+       ],
+       [
+        40
+       ],
+       [
+        70
+       ]
+      ]
+     },
+     "effects": {
+      "notify": 3
+     }
+    }
+   }
+  ]
+ },
+ {
+  "id": "heartbeat-graph",
+  "about": "Two equal readings and a third share one average. Each arrival makes its own notification call.",
+  "rules": [
+   "OG-023",
+   "OG-025",
+   "OG-029",
+   "OG-030",
+   "OG-031",
+   "OG-057"
+  ],
+  "documents": {
+   "main": {
+    "openbindings": "0.2.0",
+    "name": "Heartbeat",
+    "operations": {
+     "main": {},
+     "subscribeToHeartbeat": {},
+     "calculateRollingAverage": {},
+     "sendNotification": {},
+     "deliver": {}
+    },
+    "sources": {
+     "graphs": {
+      "kind": "openbindings.operation-graph@1"
+     },
+     "local": {
+      "kind": "example.local@1"
+     }
+    },
+    "bindings": {
+     "main": {
+      "operation": "main",
+      "source": "graphs",
+      "data": {
+       "nodes": {
+        "heartbeat": {
+         "operation": "subscribeToHeartbeat"
+        },
+        "average": {
+         "operation": "calculateRollingAverage",
+         "inputValueDistribution": "corresponding"
+        },
+        "notify": {
+         "operation": "sendNotification",
+         "inputValueDistribution": "independent"
+        }
+       },
+       "edges": [
+        [
+         "$input",
+         "heartbeat"
+        ],
+        [
+         "heartbeat",
+         "average"
+        ],
+        [
+         "heartbeat",
+         "notify"
+        ],
+        [
+         "average",
+         "$output"
+        ]
+       ]
+      }
+     },
+     "heartbeat": {
+      "operation": "subscribeToHeartbeat",
+      "source": "local",
+      "data": "heartbeat"
+     },
+     "average": {
+      "operation": "calculateRollingAverage",
+      "source": "local",
+      "data": "average"
+     },
+     "notify": {
+      "operation": "sendNotification",
+      "source": "graphs",
+      "data": {
+       "nodes": {
+        "deliver": {
+         "operation": "deliver"
+        }
+       },
+       "edges": [
+        [
+         "$input",
+         "deliver"
+        ]
+       ]
+      }
+     },
+     "deliver": {
+      "operation": "deliver",
+      "source": "local",
+      "data": "notify"
+     }
+    }
+   }
+  },
+  "suppliers": {
+   "heartbeat": {
+    "takes": "one",
+    "gives": "many",
+    "acts": "close",
+    "answers": [
+     {
+      "give": [
+       40,
+       40,
+       70
+      ]
+     }
+    ]
+   },
+   "average": {
+    "takes": "many",
+    "gives": "one",
+    "acts": "close",
+    "answers": [
+     {
+      "to": [
+       40,
+       40,
+       70
+      ],
+      "give": [
+       50
+      ]
+     }
+    ]
+   },
+   "notify": {
+    "takes": "one",
+    "gives": "one",
+    "acts": "close",
+    "effect": true,
+    "answers": [
+     {
+      "to": [
+       40
+      ],
+      "give": []
+     },
+     {
+      "to": [
+       70
+      ],
+      "give": []
+     }
+    ]
+   }
+  },
+  "runs": [
+   {
+    "name": "three arrivals",
+    "run": {
+     "document": "main",
+     "binding": "main"
+    },
+    "input": [
+     "start"
+    ],
+    "expect": {
+     "end": "success",
+     "outputs": [
+      50
+     ],
+     "calls": {
+      "heartbeat": [
+       [
+        "start"
+       ]
+      ],
+      "average": [
+       [
+        40,
+        40,
+        70
+       ]
+      ],
+      "notify": [
+       [
+        40
+       ],
+       [
+        40
+       ],
+       [
+        70
+       ]
+      ]
+     },
+     "effects": {
+      "notify": 3
+     }
+    }
+   }
+  ]
+ }
+ ]
+}

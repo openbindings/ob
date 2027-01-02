@@ -23,6 +23,7 @@ pub(crate) fn shipped() -> kinds::Registry {
     kinds::register_mcp(&mut registry, crate::mcp_transport::Remote::default());
     crate::service::register_graphs(&mut registry);
     kinds::register_literal(&mut registry);
+    kinds::register_jsonata(&mut registry);
     registry
 }
 
@@ -39,7 +40,7 @@ pub(crate) fn registry_for(
 }
 /// The registry for a command that consults only the `wanted` kinds: a delegate whose
 /// answer cannot change which provider serves any of them is not asked, so
-/// one that cannot be reached costs nothing there (ob delegate --help
+/// one that cannot be reached costs nothing there (ob provider --help
 /// gives the rule). The registry answers for those kinds alone.
 pub(crate) fn registry_for_kinds(
     job: Option<&'static str>,
@@ -188,7 +189,7 @@ fn installed(
     install::runtime()?.block_on(asked(need, wanted, warnings))
 }
 /// A delegate that cannot be asked is skipped with a warning naming it and
-/// why, whichever command asked (ob delegate --help states the rule).
+/// why, whichever command asked (ob provider --help states the rule).
 async fn asked(
     need: Need,
     wanted: Option<&[String]>,

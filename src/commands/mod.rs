@@ -2,7 +2,6 @@
 // the pages; this module holds the helpers they call and assembles the root.
 mod documents;
 mod help;
-mod runtime;
 mod service;
 mod shortcuts;
 mod sources;
@@ -90,7 +89,6 @@ pub(crate) fn root() -> Command {
         .chain(sources::commands())
         .chain(service::commands())
         .chain(shortcuts::commands())
-        .chain(runtime::commands())
         .collect();
     commands.push(
         page(
@@ -155,7 +153,7 @@ fn value_hints(command: Command) -> Command {
                 return arg;
             }
             let hint = match arg.get_id().as_str() {
-                "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
+                "obi" | "provider-obi" | "before" | "after" | "shared-contract" | "from"
                 | "out" | "file" => ValueHint::FilePath,
                 "folder" => ValueHint::DirPath,
                 _ => ValueHint::Other,

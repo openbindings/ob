@@ -36,6 +36,10 @@ impl<'a> Snapshot<'a> {
                 .ok()?
                 .lookup_for_refresh(path, old_source.as_ref(), &new_source)?
         };
+        // The edit removes what the new entry could have had.
+        if edit.forgotten.iter().any(|it| it == key) {
+            new = None;
+        }
         if let Some((_, keep)) = edit.kept.iter().find(|(k, _)| k == key)
             && let Some(old) = &old
         {
@@ -47,6 +51,8 @@ impl<'a> Snapshot<'a> {
                 context: acquired.clone(),
                 choices,
                 renewal_places: Vec::new(),
+                left: Vec::new(),
+                given: None,
             });
         }
         Some((

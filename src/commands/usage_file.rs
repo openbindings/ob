@@ -365,7 +365,7 @@ fn every_argument_in_the_file_reaches_its_command() {
         for at in 0..leaf.free.len() {
             let with = leaf.needs(1 << at)[0];
             let given: Vec<_> = leaf.needed.iter().chain(leaf.of(with | 1 << at)).collect();
-            let mut data = json!({"command": leaf.path, "input": "$"});
+            let mut data = json!({"command": leaf.path});
             let (mut flags, mut args) = (Map::new(), Map::new());
             for arg in &given {
                 let value = match arg.get_action().takes_values() {
@@ -421,13 +421,11 @@ fn every_argument_in_the_file_reaches_its_command() {
         }
     }
     let several = "takes several words at once: that is not supported";
-    let either = "can be given with or without a value: value_optional is not supported";
     let mut expected = BTreeMap::new();
     for leaf in &leaves {
         for arg in &leaf.free {
             let why = match (arg.get_long(), takes(arg)) {
                 (Some(_), 2) => several,
-                (Some(_), 0) if arg.get_action().takes_values() => either,
                 _ => continue,
             };
             let name = named(arg);

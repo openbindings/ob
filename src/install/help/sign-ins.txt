@@ -1,22 +1,25 @@
-Stored sign-ins for an OBI at a URL
+Stored sign-ins and an OBI that changes
 
-Whoever publishes an OBI can change what it calls. If ob fetched the OBI from a
-URL, a sign-in that you stored for it was given for the calls that it had then.
-So ob keeps a note beside the stored context: what each operation and each of
-its other names called, through each of its bindings.
+Whoever publishes an OBI can change what it calls, and so can each edit of a
+file that you have, by you, a program, ob get or Git. A sign-in that you stored
+was given for the calls that the OBI had then. So ob keeps a note beside the
+stored context: what each operation and each of its other names called, through
+each of its bindings. This holds for an OBI in a file and for one at a URL.
 
 When ob asks
 Before a call sends the sign-in, ob compares that call with the note. It asks if
   - you call a name that was not there, or
-  - the binding of the call is new for that name, or is not what it was.
+  - the binding of the call is new for that name, or is not what it was, or
+  - the source in a file now says something else that can change the call.
 It shows what the call does now, with all that the binding fixes of it, and what
 it did before. The yes is remembered for this call only. ob says nothing of
 other changes in the OBI, and asks about each such call when you make it.
 
 A value of more than 2,000 characters is cut, and so is a long list of members
-that begin with "x-". ob then says that not all of the call is shown. Do not
-look at the URL again to read the rest, since its server can answer with
-something else. Save the OBI to a file, and read and call that file:
+that begin with "x-". ob then says that not all of the call is shown. Read the
+rest in the file, if you have one. Do not look at a URL again for that, since
+its server can answer with something else. Save the OBI to a file, and read and
+call that file:
 
   ob get https://tasks.example.com/obi.json saved.obi.json
   ob show saved.obi.json bindings/listTasks.http
@@ -38,18 +41,15 @@ Without a terminal, or with --no-input, ob does not make the call and exits 3.
 come. The ways out are
   - to make the call at a terminal and agree,
   - to store the sign-in again with ob context set, for the OBI as it is now,
-  - to give one with the call, as --context @FILE, which ob does not ask about,
-  - to register the interface, which then stays as it is until you update it:
+  - to give one with the call, as --context @FILE, after checking the call.
 
-      ob runtime register tasks https://tasks.example.com/obi.json
-      ob context set interface:tasks api @sign-in.json
-      ob invoke interface:tasks listTasks
-
-ob context set asks nothing. It says that the sign-in counts for the OBI as it
-is now, with all its calls, and lists those that are not what they were for the
-sign-in before. ob does not ask about an OBI from a file. The file is yours.
+ob context set asks nothing. The sign-in counts for the OBI as it is now, with
+all its calls, and ob lists those that are not what they were for the sign-in
+before. If you add a sign-in beside another one, ob asks about each call that
+has changed since the first one, for both.
 
 ob makes no call if the stored sign-in was replaced or removed while it asked.
+It does not store an answer over a sign-in that was stored since the call began.
 
 When you call an interface at an address, the same network limits apply to
 authentication and token renewal. On this computer or a private network, ob
@@ -58,14 +58,34 @@ See 'ob help programs'.
 
 What the note does not hold
 It names no secret. It is a private file of its own in the folder that holds the
-stored context, and ob context remove takes it away too. If it is missing or
-cannot be read, ob asks once about each call. That is so for a sign-in that an
-earlier ob stored. A note can take 4 MiB. If a document needs more, ob notes
-only the calls that you agree to, as far as there is room. Storing the sign-in
-again does not help there, but registering the interface does.
+stored context, and ob context remove takes it away too. It is for one sign-in,
+and says nothing of the next one. If it is missing or cannot be read, ob asks
+once about each call. That is so for a sign-in that an earlier ob stored. A note
+can take 4 MiB. If a document needs more, ob notes only the calls that you agree
+to, as far as there is room. After reviewing a call, use --context @FILE
+for that call alone.
 
-If a source changes its key, kind or data, the stored context no longer belongs
-to it, and the call asks for a new one. Any change in a description that the OBI
-embeds does that, and ob then does not say what the call does now. But where the
-data gives only the address of a description, ob does not see a change behind
-that address.
+If a source of an OBI at a URL changes its key, kind or data, the stored context
+no longer belongs to it, and the call asks for a new one. Any change in a
+description that the OBI embeds does that, and ob then does not say what the
+call does now. But where the data gives only the address of a description, ob
+does not see a change behind that address.
+
+When the source in a file changes
+You need not give a sign-in again because a title changed. When the kind or the
+data of a source in a file is another one, however it was edited, ob compares
+how the source uses each stored sign-in now with how it did when you stored it.
+A call does not use a sign-in
+  - that calls would now send to other servers,
+  - that people get at another place now,
+  - that would now be sent in an address, and was not,
+  - if the source has another kind, or
+  - if ob cannot tell whether one of these is so.
+The call then asks for a new one, and says why. If the call does use it, ob may
+still ask first, as above. From an OpenAPI description in the file, ob compares
+all that can change what this call sends, such as a parameter. It leaves out
+words for a reader, other operations and what answers contain. Of another kind
+of source it compares everything, so that each change there makes ob ask once.
+What it does not use stays stored, and a file that is again what it was uses it
+again. If you store another sign-in for the source, that takes its place. ob
+sends a renewal token only to the provider that it is from.

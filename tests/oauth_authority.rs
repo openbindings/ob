@@ -190,7 +190,27 @@ fn grouped_schemes_sharing_one_authorization_server_offer_one_sign_in() {
     });
     let security = json!([{"Oauth2": [], "Oauth2c": [SCOPE]}]);
     let challenge = preflight(&document(schemes, security));
-    for (annotation, reasoned) in annotated(&challenge) {
+    let offered = annotated(&challenge);
+    // Either scheme name can supply the same bearer token. Count actual
+    // browser grants in oauth_renewal::one_grant_for_two_scheme_names.
+    let credentials =
+        &challenge["schema"]["properties"]["credentials"]["properties"]["https://api.example.test"];
+    assert_eq!(credentials["required"], json!([]), "{challenge}");
+    let groups = credentials["allOf"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{challenge}");
+    let alternatives = groups[0]["anyOf"].as_array().unwrap();
+    assert_eq!(alternatives.len(), 2, "{challenge}");
+    for name in ["Oauth2", "Oauth2c"] {
+        assert!(
+            alternatives.contains(&json!({"required": [name]})),
+            "{challenge}"
+        );
+        assert!(
+            credentials["properties"][name]["oauth2"].is_object(),
+            "{challenge}"
+        );
+    }
+    for (annotation, reasoned) in offered {
         assert_eq!(annotation["authorizationUrl"], AUTHORIZE, "{challenge}");
         assert_eq!(annotation["tokenUrl"], TOKEN, "{challenge}");
         assert!(scopes(annotation).contains(SCOPE), "{challenge}");

@@ -46,8 +46,14 @@ fn service_driver() {
     }
     let warnings = crate::output::Warnings::default();
     let status = service::run_using(id, &matches, kinds::registry, &warnings)
-        .or_else(|| crate::install::dispatch(id, &matches, &warnings));
-    std::process::exit(i32::from(status.unwrap().unwrap()));
+        .or_else(|| crate::install::dispatch(id, &matches, &warnings))
+        .or_else(|| {
+            (id == command_id::CommandId::Get)
+                .then(|| crate::documents::run(id, &matches, &warnings))
+        });
+    let status = status.unwrap().unwrap();
+    crate::output::finish().unwrap();
+    std::process::exit(status.into());
 }
 /// Prints the object stored for the document and source the environment
 /// names, for a test that checks what was stored (ob prints none).
@@ -89,12 +95,16 @@ impl Dir {
         fs::write(dir.path("tasks.obi.json"), dir.sample()).unwrap();
         dir
     }
-    /// Registers what is at [ECHO_URL] now. ob asks before that runs something, and
-    /// from the address itself it runs nothing.
-    fn registered(&self, name: &str) -> String {
-        let run = self.run(&["runtime", "register", name, ECHO_URL], "");
+    /// Save the current response using the CLI's document command.
+    fn saved(&self, name: &str) -> String {
+        let file = format!("{name}.obi.json");
+        let run = self.run(&["get", ECHO_URL, &file], "");
         assert_eq!(run.code, 0, "{}", run.err);
-        format!("interface:{name}")
+        assert_eq!(
+            fs::read(self.path(&file)).unwrap(),
+            fs::read(self.path("echo")).unwrap()
+        );
+        file
     }
     fn sample(&self) -> &'static str {
         task_fixture::document(self.kind)
@@ -190,15 +200,6 @@ impl Dir {
 /// fetched.
 const ECHO_URL: &str = "https://test.example/echo";
 
-/// What ob prints before a fixture.exec call through the OBI that `registered` took
-/// from [ECHO_URL].
-fn exec_says() -> String {
-    format!(
-        "using binding b\ninterface:bought from {ECHO_URL} runs something that ob cannot show:\n  fixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n"
-    )
-}
-
-/// A source of [kinds::EITHER_KIND] with this data, and what its two bindings do.
 fn either(source: &serde_json::Value, mode: &str) -> serde_json::Value {
     let binding =
         |operation: &str| serde_json::json!({"operation": operation, "source": "s", "data": mode});
@@ -244,29 +245,17 @@ fn whether_a_call_runs_a_program_is_told_for_its_source() {
     }
 }
 
-/// The kind looks twice before it starts its program, and ob asks once, at the start. A
-/// preflight looks too, asks nobody and starts nothing.
+/// A saved file can start the program. A preflight and the original address cannot.
 #[test]
-fn a_program_that_ob_talks_to_is_asked_about_at_its_start_alone() {
+fn a_talking_program_runs_once_from_a_file_and_never_from_an_address() {
     let d = Dir::new();
     let server = "import os, sys\nopen('served', 'a').write('.')\nfor line in sys.stdin:\n    print(line.strip() + ' ' + os.environ['NOTES_TOKEN'], flush=True)\n";
     fs::write(d.path("server.py"), server).unwrap();
     let document = either(&serde_json::json!({"command": "tool"}), "talk");
     fs::write(d.path("echo"), document.to_string()).unwrap();
-    let bought = d.registered("bought");
+    let bought = d.saved("bought");
     let served = || fs::read_to_string(d.path("served")).unwrap_or_default();
-    // Only the value that the source sets is shown.
-    let shown = format!(
-        "using binding b\ninterface:bought from {ECHO_URL} runs a program on this computer:\n  {} server.py\n  in {}\n  with all of ob's environment variables, and values from context for \"NOTES_TOKEN\"\n  and with these, which the source sets: 'NOTES_LEVEL=very loud'\n  and ob talks to it while it runs\n",
-        programs::python().display(),
-        programs::real(d.dir.path()).display()
-    );
     let call = ["invoke", &bought, "echo"];
-    let refused = d.run(&call, "");
-    assert_eq!((refused.code, &*refused.out), (3, ""), "{}", refused.err);
-    assert!(refused.err.starts_with(&shown), "{}", refused.err);
-    let once = |end: &Run| end.err.matches("runs a program").count() == 1;
-    assert!(once(&refused), "{}", refused.err);
     let preflight = d.run(&[&call[..], &["--preflight"]].concat(), "");
     assert_eq!(preflight.code, 0, "{}", preflight.err);
     assert!(
@@ -277,7 +266,7 @@ fn a_program_that_ob_talks_to_is_asked_about_at_its_start_alone() {
     assert_eq!(served(), "");
 
     let end = d.run(&[&call[..], &["--yes"]].concat(), "");
-    end.exact(0, "\"one secret-1\"\n", &shown);
+    end.exact(0, "\"one secret-1\"\n", "using binding b\n");
     assert_eq!(served(), ".");
     // From a file of the person's own ob asks nothing.
     let end = d.run(&["invoke", "echo", "echo"], "");
@@ -516,7 +505,8 @@ fn a_call_that_leaves_a_task_at_a_server_says_which() {
 
 /// An operation that calls each of these in turn, and its source.
 fn graph(steps: &[&str]) -> (serde_json::Value, serde_json::Value) {
-    let nodes = (steps.iter()).map(|step| ((*step).to_owned(), serde_json::json!(step)));
+    let nodes =
+        (steps.iter()).map(|step| ((*step).to_owned(), serde_json::json!({"operation":step})));
     let nodes: serde_json::Map<_, _> = nodes.collect();
     let places: Vec<_> = (std::iter::once("$input").chain(steps.iter().copied()))
         .chain(["$output"])
@@ -620,9 +610,8 @@ fn the_steps_of_a_graph_are_judged_for_their_sources() {
     let (end, began) = call(ECHO_URL);
     assert_eq!((end.code, began), (0, true), "{}", end.err);
     assert_eq!(end.out, "[1]\n");
-    // ob asks before the programs of an interface that somebody else wrote. Nobody is
-    // here to answer, and these steps start none.
-    let bought = d.registered("bought");
+    // Saving this interface preserves the two network steps.
+    let bought = d.saved("bought");
     let (end, began) = call(&bought);
     assert_eq!((end.code, began), (0, true), "{}", end.err);
     assert!(!end.err.contains("on this computer"), "{}", end.err);
@@ -1149,7 +1138,7 @@ fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
     run(&[]).exact(
         3,
         "",
-        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through delegate d_91c2\nhint: ob invoke two echo --binding b --input '<value>'\nhint: ob invoke two echo --binding b.remote --input '<value>'\n",
+        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through provider d_91c2\nhint: ob invoke two echo --binding b --input '<value>'\nhint: ob invoke two echo --binding b.remote --input '<value>'\n",
     );
     let framed = run(&["--frames"]);
     let frame: serde_json::Value = serde_json::from_str(&framed.out).unwrap();
@@ -1343,6 +1332,31 @@ fn an_answer_that_cannot_be_stored_after_the_call_does_not_hide_the_call() {
     assert_eq!(r.code, 1, "{}", r.err);
 }
 
+/// Whoever reads the output may never take all of it. The answer has served by then, so it
+/// is stored, and ob says what is missing.
+#[cfg(unix)]
+#[test]
+fn an_answer_that_served_is_stored_while_nobody_reads_the_output() {
+    let d = Dir::new();
+    d.echo("region-long", kinds::REPORTING_KIND, "");
+    // The script reads the output only once ob has ended.
+    let r = terminal(
+        &d,
+        &["invoke", "echo", "echo"],
+        &[
+            ("  region: ", "eu-west"),
+            ("[Y/n] ", "y"),
+            ("stored context for ", "<Ctrl-C>"),
+        ],
+    );
+    assert_eq!(r.code, 130, "{}", r.err);
+    assert!(r.out.len() < 1 << 20, "{}", r.out.len());
+    assert!(r.err.contains("so it is incomplete"), "{}", r.err);
+    let again = d.run(&["invoke", "echo", "echo"], "");
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert!(again.out.len() > 1 << 20, "{}", again.out.len());
+}
+
 /// A system's store can ask a person before ob stores an answer. The deadline or
 /// a signal ends that wait, during the call and after it. ob says how the call
 /// ended, and that the answer is not stored.
@@ -1406,6 +1420,8 @@ fn a_stop_while_ob_stores_an_answer_says_what_became_of_both() {
             assert!(format!("{}{}", r.out, r.err).contains(&ends), "{at}");
             let unstored = "warning: the answer for source s was not stored: ";
             assert_eq!(r.err.matches(unstored).count(), 1, "{at}");
+            // The reader has the value.
+            assert!(!r.err.contains("incomplete"), "{at}");
             assert_eq!(fs::read(&record).unwrap(), before, "{at}");
         }
     }
@@ -1446,7 +1462,7 @@ fn an_answer_serves_its_call_where_ob_cannot_look_into_the_store() {
 fn a_delegate_call_without_a_frame_is_unknown_unless_its_carrier_rules_effects_out() {
     let d = Dir::new();
     d.echo("echo", "test.remote@1", "");
-    let binding = "binding openbindings.binding-invoker.invokeBinding of delegate d_0001 (Echo 1)";
+    let binding = "binding openbindings.binding-invoker.invokeBinding of provider d_0001 (Echo 1)";
     for (end, code, error) in [
         (
             "exited",
@@ -1466,8 +1482,8 @@ fn a_delegate_call_without_a_frame_is_unknown_unless_its_carrier_rules_effects_o
         (
             "context",
             3,
-            "delegate d_0001 could not be asked: the API it is reached through needs context, \
-             which ob never sends a delegate: The test bridge needs an answer. (CONTEXT_REQUIRED)"
+            "provider d_0001 could not be asked: the API it is reached through needs context, \
+             which ob never sends a registered provider: The test bridge needs an answer. (CONTEXT_REQUIRED)"
                 .to_owned(),
         ),
     ] {
@@ -1715,7 +1731,7 @@ fn a_declined_answer_is_said_to_be_unstored_with_the_command_that_stores_it() {
         .exact(
             0,
             "",
-            "stored context for echo s; added 1 member: pin; removed 1 member: apiKey\n",
+            "stored context for echo s; added 1 member: pin; removed 1 member: apiKey\nthis sign-in counts for echo as it is now. These calls are not what they were for the one before:\n  \"echo\": the binding \"b\" has data \"pin\", and not \"region\"\n",
         );
     let r = terminal(
         &d,
@@ -1769,7 +1785,11 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
     .unwrap();
     d.run(&args, "")
         .exact(0, "[\"kept\",\"nested\"]\n", "using binding b\n");
-    let earlier = "; replaced the context stored when s had a different kind or data";
+    let earlier = concat!(
+        "stored context for echo s; replaced the context stored when s had a different kind or data\n",
+        "this sign-in counts for echo as it is now. These calls are not what they were for the one before:\n",
+        "  \"echo\": the binding \"b\"; as before, it has data \"context-keys\"; its source is not what it was\n",
+    );
     for data in [
         "null",
         "9007199254740992",
@@ -1785,21 +1805,19 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
         )
         .unwrap();
         d.run(&args, "").exact(0, "[]\n", "using binding b\n");
-        d.run(&set, secret)
-            .exact(0, "", &format!("stored context for echo s{earlier}\n"));
+        d.run(&set, secret).exact(0, "", earlier);
     }
     fs::write(
         d.path("echo"),
         original.replace("fixture.echo", "fixture.delegate"),
     )
     .unwrap();
-    d.run(&set, secret)
-        .exact(0, "", &format!("stored context for echo s{earlier}\n"));
+    d.run(&set, secret).exact(0, "", earlier);
     d.run(&["invoke", "echo", "echo", "--context", "-"], secret)
         .exact(
             0,
             "[]\n",
-            "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
+            "using binding b\nwarning: --context is not sent to provider d_91c2, which acquires its own context\nhint: configure context on provider d_91c2\n",
         );
     d.run(&args, "").exact(0, "[]\n", "using binding b\n");
     #[cfg(unix)]
@@ -1807,10 +1825,23 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
         use std::os::unix::fs::MetadataExt;
         let dir = d.path("config/contexts");
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        for item in fs::read_dir(dir).unwrap() {
-            let f = item.unwrap();
-            assert_eq!(f.metadata().unwrap().mode() & 0o777, 0o600);
-            assert!(!f.file_name().to_string_lossy().contains("private"));
+        let notes = dir.join("covered");
+        assert_eq!(fs::metadata(&notes).unwrap().mode() & 0o777, 0o700);
+        for folder in [&dir, &notes] {
+            for item in fs::read_dir(folder).unwrap() {
+                let f = item.unwrap();
+                if f.path() == notes {
+                    assert!(f.file_type().unwrap().is_dir());
+                    continue;
+                }
+                assert!(f.file_type().unwrap().is_file());
+                assert_eq!(f.metadata().unwrap().mode() & 0o777, 0o600);
+                assert!(!f.file_name().to_string_lossy().contains("private"));
+                if folder == &notes {
+                    let note = fs::read_to_string(f.path()).unwrap();
+                    assert!(!note.contains("private-fixture-key") && !note.contains("hidden"));
+                }
+            }
         }
     }
 }
@@ -1877,13 +1908,16 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
         assert!(r.out.is_empty());
     }
     d.echo("echo", "fixture.exec", "");
-    let bought = d.registered("bought");
-    let denied = d.run(&["invoke", &bought, "echo", "--frames"], "");
+    let bought = d.saved("bought");
+    let denied = d.run(&["invoke", ECHO_URL, "echo", "--frames"], "");
     assert_eq!(denied.code, 3);
-    assert!(denied.err.contains("Runs the executable"));
+    assert!(
+        denied.err.contains("from an address ob starts no program")
+            || denied.out.contains("from an address ob starts no program")
+    );
     assert!(denied.out.contains("ERR_REFUSED"));
     let confirmed = ["invoke", &bought, "echo", "--yes", "--input", "1"];
-    d.run(&confirmed, "").exact(0, "1\n", &exec_says());
+    d.run(&confirmed, "").exact(0, "1\n", "using binding b\n");
     // From the address itself nothing runs, whatever is said.
     for more in ["--yes", "--no-input", "--preflight"] {
         let end = d.run(&["invoke", ECHO_URL, "echo", "--input", "1", more], "");
@@ -1904,7 +1938,7 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     d.echo("late-challenge", "fixture.delegate", "");
     let refused = run(&["--frames"]);
     assert_eq!(refused.code, 3);
-    assert!(refused.err.contains("delegate d_91c2"));
+    assert!(refused.err.contains("provider d_91c2"));
     assert!(refused.err.contains("source s"));
     assert_eq!(
         refused.out,
@@ -2414,6 +2448,33 @@ fn termination_before_dispatch_says_nothing_was_sent() {
     );
 }
 
+/// A binding can close its input before anything goes out.
+#[test]
+fn a_reader_that_leaves_before_the_call_is_sent_leaves_nothing_sent() {
+    use std::io::{BufRead, BufReader};
+    let d = Dir::new();
+    d.echo("close-and-finish", kinds::REPORTING_KIND, "");
+    let call = ["invoke", "echo", "echo", "--frames", "--input", "-"];
+    let mut child = d.command(&call).spawn().unwrap();
+    // The test program itself writes this first.
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("running 1 test\n") {
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+    }
+    drop(reader);
+    child.stdin.take().unwrap().write_all(b"1\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    for part in [
+        "could deliver the result; the call was not sent",
+        "keep the output reader open and invoke again",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+}
+
 #[test]
 fn deadlines_input_closure_and_syntax_have_distinct_outcomes() {
     let d = Dir::new();
@@ -2535,6 +2596,26 @@ fn context_json_reports_validate_against_their_published_schemas() {
         );
 }
 
+/// Repairing a damaged record gives the same context anew. Only the identifier
+/// of that act changes. The separate coverage note must be for this new grant.
+fn check_replacement(record: &Path, whole: &str) {
+    let text = fs::read_to_string(record).unwrap();
+    let old: serde_json::Value = serde_json::from_str(whole).unwrap();
+    let new: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let before = old["given"].as_str().unwrap();
+    let after = new["given"].as_str().unwrap();
+    assert!(!after.is_empty() && after != before);
+    assert_eq!(text.replacen(after, before, 1), whole);
+    let notes = record.parent().unwrap().join("covered");
+    let bytes = fs::read_to_string(notes.join(record.file_name().unwrap())).unwrap();
+    assert!(!bytes.contains("fixture-key"));
+    let note: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    for key in ["document", "source", "entry", "given"] {
+        assert_eq!(note[key], new[key], "{key}");
+    }
+    assert!(note["calls"]["listTasks"]["listTasks.http"].is_object());
+}
+
 /// A record ob cannot read is named with the command that removes it, and
 /// stops only what needs it: listing lists the rest, storing replaces it,
 /// and removing removes it (STYLE S4; R11 I2, B-P17).
@@ -2611,7 +2692,7 @@ fn one_record_ob_cannot_read_is_named_and_stops_nothing_else() {
         assert!(d.stored("other.obi.json", "httpApi").is_some());
         // Storing replaces it; so does removing, then storing.
         set("tasks.obi.json", "{\"apiKey\":\"fixture-key\"}");
-        assert_eq!(fs::read_to_string(&record).unwrap(), whole);
+        check_replacement(&record, &whole);
         fs::write(&record, bytes).unwrap();
         d.run(&["context", "remove", "tasks.obi.json", "httpApi"], "")
             .exact(
@@ -2867,7 +2948,7 @@ fn a_record_open_to_others_or_that_is_no_file_stops_nothing_else() {
             );
             let meta = fs::symlink_metadata(&record).unwrap();
             assert!(meta.is_file() && meta.permissions().mode() & 0o777 == 0o600);
-            assert_eq!(fs::read_to_string(&record).unwrap(), whole);
+            check_replacement(&record, &whole);
             d.invoke(&["listTasks"])
                 .exact(0, LIST, "using binding listTasks.http\n");
             clear();
@@ -3165,7 +3246,7 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     // The delegate's words are its own, and the answer goes to it once.
     assert!(
         run.err.contains(
-            "\nb needs more context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n"
+            "\nb needs more context; provider d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to provider d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  provider d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n"
         ),
         "{}",
         run.err
@@ -3181,7 +3262,7 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     let later = d.run(&["invoke", "echo", "echo", "--frames"], "");
     assert_eq!(later.code, 3);
     assert!(later.out.contains("CONTEXT_REQUIRED"));
-    assert!(later.err.contains("delegate d_91c2"));
+    assert!(later.err.contains("provider d_91c2"));
     let stored = d.stored("echo", "s").unwrap();
     assert!(stored.contains("stored-fixture"));
     assert!(!stored.contains("delegate-fixture"));
@@ -3250,39 +3331,23 @@ fn no_input_asks_nothing_at_a_terminal() {
     assert_eq!(preflight.code, 3);
     assert!(!preflight.err.contains("> "), "{}", preflight.err);
     d.echo("echo", "fixture.exec", "");
-    let bought = d.registered("bought");
-    let args = ["invoke", &bought, "echo", "--input", "1", "--no-input"];
-    let unconfirmed = terminal(&d, &args, &[]);
-    assert_eq!(unconfirmed.code, 3);
-    assert!(
-        unconfirmed.err.ends_with(
-            "error: execution was not confirmed; the call was not sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n"
-        ) && !unconfirmed.err.contains("Run it?"),
-        "{}",
-        unconfirmed.err
-    );
-    let confirmed = terminal(&d, &[&args[..], &["--yes"]].concat(), &[]);
-    assert_eq!((confirmed.code, confirmed.out.as_str()), (0, "1\n"));
+    for arg in ["--no-input", "--yes"] {
+        let denied = terminal(&d, &["invoke", ECHO_URL, "echo", "--input", "1", arg], &[]);
+        assert_eq!(denied.code, 3, "{}", denied.err);
+        assert!(denied.err.contains("from an address ob starts no program"));
+        assert!(!denied.err.contains("Run it?"));
+    }
 }
 
 #[test]
-fn an_execution_prompt_requires_an_affirmative_answer() {
+fn a_terminal_can_run_a_saved_file_without_a_prompt() {
     let d = Dir::new();
     d.echo("echo", "fixture.exec", "");
-    // At a terminal too, an OBI from a file runs without a question.
-    let local = ["invoke", "echo", "echo", "--input", "1"];
-    terminal(&d, &local, &[]).exact(0, "1\n", "using binding b\n");
-    let args = ["invoke", &d.registered("bought"), "echo", "--input", "1"];
-    // The sentence is the kind's, and names whose job of which source it is.
-    let says = exec_says();
-    let yes = terminal(&d, &args, &[("Run it? [y/N] ", "y")]);
-    yes.exact(0, "1\n", &format!("{says}Run it? [y/N] y\n"));
-    let no = terminal(&d, &args, &[("Run it? [y/N] ", "")]);
-    let refused = "error: execution was not confirmed; the call was not sent (ERR_REFUSED)\nhint: give --yes to confirm execution\n";
-    no.exact(3, "", &format!("{says}Run it? [y/N] \n{refused}"));
-    d.run(&args, "").exact(3, "", &format!("{says}{refused}"));
-    d.run(&[&args[..], &["--yes"]].concat(), "")
-        .exact(0, "1\n", &says);
+    for local in ["echo".to_owned(), d.saved("bought")] {
+        let args = ["invoke", &local, "echo", "--input", "1"];
+        terminal(&d, &args, &[]).exact(0, "1\n", "using binding b\n");
+        d.run(&args, "").exact(0, "1\n", "using binding b\n");
+    }
 }
 
 #[test]
@@ -3542,7 +3607,13 @@ fn context_stored_for_an_earlier_entry_says_why_it_is_not_used() {
     .exact(
         0,
         "",
-        "stored context for tasks.obi.json httpApi; replaced the context stored when httpApi had a different kind or data\n",
+        concat!(
+            "stored context for tasks.obi.json httpApi; replaced the context stored when httpApi had a different kind or data\n",
+            "this sign-in counts for tasks.obi.json as it is now. These calls are not what they were for the one before:\n",
+            "  \"acme.tasks.createTask\" and \"createTask\": the binding \"createTask.http\"; as before, it has target \"#/paths/~1tasks/post\"; its source is not what it was\n",
+            "  \"acme.tasks.listTasks\" and \"listTasks\": the binding \"listTasks.http\"; as before, it has target \"#/paths/~1tasks/get\"; its source is not what it was\n",
+            "  \"completeTask\": the binding \"completeTask.http\"; as before, it has target \"#/paths/~1tasks~1{id}~1complete/post\"; its source is not what it was\n",
+        ),
     );
     d.invoke(&["listTasks"])
         .exact(0, LIST, "using binding listTasks.http\n");
@@ -3709,7 +3780,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     .exact(
         0,
         "",
-        "stored context for echo s; added 2 members: extra, pin; removed 2 members: apiKey, region\n",
+        "stored context for echo s; added 2 members: extra, pin; removed 2 members: apiKey, region\nthis sign-in counts for echo as it is now. These calls are not what they were for the one before:\n  \"echo\": the binding \"b\" has data \"pin\", and not \"region\"\n",
     );
     let r = terminal(
         &d,
@@ -3745,7 +3816,7 @@ fn context_stored_at_a_prompt_is_merged_and_says_what_it_kept() {
     terminal(&d, &["invoke", "echo", "echo"], &region).exact(
         0,
         "\"eu-west\"\n",
-        "using binding b\nb needs more context; fixture.echo says: Choose a region.\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts once used? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
+        "using binding b\nb needs more context; fixture.echo says: Choose a region.\n  the context stored for s was acquired when s had a different kind or data, so this call does not use it\n  fixture.echo says of region: The region the call runs in.\n  region: eu-west\nStore this for s in config/contexts once used? [Y/n] y\nstored context for echo s; replaced the context stored when s had a different kind or data\n",
     );
     assert_eq!(reveal(&d), serde_json::json!({"region": "eu-west"}));
     terminal(&d, &["invoke", "echo", "echo"], &[]).exact(0, "\"eu-west\"\n", "using binding b\n");
@@ -3905,8 +3976,8 @@ fn a_schema_mismatch_preserves_every_value_and_the_terminal_outcome() {
     d.echo("late-refusal", "fixture.echo", r#""output":false"#);
     let result = d.run(&["invoke", "echo", "echo", "--frames"], "");
     assert_eq!(result.code, 3, "{}", result.err);
-    assert!(result.out.contains(r#""kind":"output""#));
-    assert!(!result.out.contains("unvalidated"));
+    let frames = "{\"kind\":\"output\",\"binding\":\"b\",\"value\":1}\n{\"kind\":\"error\",\"error\":{\"code\":\"ERR_REFUSED\",\"data\":{\"reason\":\"closed\"}}}\n";
+    assert_eq!(result.out, frames);
     assert!(result.out.contains("ERR_REFUSED"));
 }
 #[test]
@@ -4452,8 +4523,37 @@ hint: if the service is elsewhere, give its host as the context member host: ";
         r#"{"openbindings":"0.2.0","operations":{"echo":{}},"sources":{"api":{"kind":"fixture.located"}},"bindings":{"echo.api":{"operation":"echo","source":"api","data":"redirected-unsent"}}}"#,
     )
     .unwrap();
-    let run = d.run(&["invoke", "far", "echo"], "");
-    assert!(!run.err.contains("hint:"), "{}", run.err);
+    // The binding changed. The stored token cannot be used for this call
+    // without agreement, even with --yes.
+    let refused = |extra: &[&str]| {
+        let args = [&["invoke", "far", "echo"], extra].concat();
+        let run = d.run(&args, "");
+        assert_eq!((run.code, &*run.out), (3, ""), "{}", run.err);
+        assert!(
+            run.err
+                .contains("you have not agreed; the call was not sent (ERR_REFUSED)"),
+            "{}",
+            run.err
+        );
+        assert!(
+            run.err.contains(
+                r#"the binding "echo.api" has data "redirected-unsent", and not "unsent""#
+            ),
+            "{}",
+            run.err
+        );
+    };
+    refused(&[]);
+    refused(&["--yes"]);
+    // An explicit context for this call reaches the simulated redirect.
+    // The error has no suggestion to change destinations, and the grant
+    // for the original binding remains unchanged.
+    d.run(&["invoke", "far", "echo", "--context", "-"], "{}").exact(
+        1,
+        "",
+        "using binding echo.api\nerror: echo.api did not complete; the call may have taken effect: stopped before sending the request to https://b.test: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n",
+    );
+    refused(&[]);
 }
 /// What a built-in kind's transport recorded of a call's requests says
 /// what an error carrying nothing does not. A call none of whose requests
@@ -4871,7 +4971,7 @@ fn context_given_for_a_delegate_binding_is_named_as_unused() {
     .exact(
         0,
         "1\n",
-        "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
+        "using binding b\nwarning: --context is not sent to provider d_91c2, which acquires its own context\nhint: configure context on provider d_91c2\n",
     );
 }
 /// Ruling 4 (choice 73): a stored record is removed whatever the document
@@ -5327,7 +5427,7 @@ fn a_challenge_with_context_stored_names_the_members_set_would_drop() {
     .exact(
         0,
         "",
-        "stored context for echo s; added 2 members: region, zone; removed 1 member: apiKey\n",
+        "stored context for echo s; added 2 members: region, zone; removed 1 member: apiKey\nthis sign-in counts for echo as it is now. These calls are not what they were for the one before:\n  \"echo\": the binding \"b\" has data \"challenge\", and not \"region\"\n",
     );
     let r = d.run(&["invoke", "echo", "echo", "--preflight"], "");
     assert_eq!(r.code, 3, "{}", r.err);
@@ -5555,25 +5655,17 @@ fn a_context_store_ob_cannot_write_is_named_with_where_it_came_from() {
 #[test]
 fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
     let d = Dir::new();
-    let needs = serde_json::json!({
-        "openapi": "3.1.0", "info": {"title": "Never asked", "version": "1"},
-        "servers": [{"url": "http://127.0.0.1:9"}],
-        "paths": {"/": {"get": {
-            "parameters": [{"name": "n", "in": "query", "required": true, "schema": {}}],
-            "responses": {"200": {"description": "Done"}}
-        }}}
-    });
     let call = |feed: &str, given: &str, more: &[&str]| {
         let document = serde_json::json!({
             "openbindings": "0.2.0",
             "operations": {"watch": {}, "feed": {}},
             "sources": {
                 "echo": {"kind": "fixture.echo"},
-                "api": {"kind": openbindings_openapi::KIND_31, "data": {"document": needs}},
+                "identity": {"kind": "local.jsonata.r2"},
                 "graph": {"kind": "local.operation-graph.r1"}
             },
             "bindings": {"watch.graph": {"operation": "watch", "source": "graph", "data": {
-                "nodes": {"feed": "feed"},
+                "nodes": {"feed": {"operation": "feed"}},
                 "edges": [["$input", "feed"], ["feed", "$output"]]
             }}}
         });
@@ -5582,9 +5674,8 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
             "echo" => serde_json::json!({
                 "operation": "feed", "source": "echo", "data": "take-and-wait"
             }),
-            _ => serde_json::json!({"operation": "feed", "source": "api", "data": {
-                "path": "/", "method": "get", "input": "{'query': {'n': $}}"
-            }}),
+            "identity" => serde_json::json!({"operation":"feed", "source":"identity", "data":"$"}),
+            _ => unreachable!(),
         };
         fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
         let words = ["invoke", "graph.obi.json", "watch", "-F", "json"];
@@ -5638,7 +5729,7 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
 
     // A step that takes one value waits for the end of the input, as another value could
     // come. So none began, and nothing was done.
-    let (status, code, message, report) = call("api", "7\n", &["--input", "-"]);
+    let (status, code, message, report) = call("identity", "7\n", &["--input", "-"]);
     assert_eq!((status, &*code), (3, "ERR_REFUSED"), "{message}");
     assert_eq!(
         (&report["cause"], report.get("calls")),
@@ -5668,15 +5759,19 @@ fn a_graph_has_a_limit_of_time_and_the_caller_can_set_another() {
 }
 
 /// Steps that take several values from someone who is still giving are all open at the
-/// same time. ob has 16 places, and refuses a graph that needs one more (OG-032).
+/// same time. ob has 16 places, half as many inside each program around it but at least 2,
+/// and refuses a graph that needs one more (OG-032).
 #[test]
 fn a_graph_that_needs_more_open_steps_than_ob_has_begins_none() {
     let d = Dir::new();
-    for steps in [16, 17] {
+    let depths = [("0", 16), ("1", 8), ("2", 4), ("3", 2), ("4", 2)];
+    let cases = depths.map(|(inside, places)| [(inside, places, 0), (inside, places, 1)]);
+    for (inside, places, over) in cases.into_iter().flatten() {
+        let steps = places + over;
         let (mut nodes, mut edges) = (serde_json::json!({}), Vec::new());
         for step in 1..=steps {
             let name = format!("s{step}");
-            nodes[&name] = "join".into();
+            nodes[&name] = serde_json::json!({"operation":"join"});
             edges.extend([["$input".into(), name.clone()], [name, "$output".into()]]);
         }
         let document = serde_json::json!({
@@ -5695,16 +5790,23 @@ fn a_graph_that_needs_more_open_steps_than_ob_has_begins_none() {
         });
         fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
         let words = ["invoke", "graph.obi.json", "all", "--input", "-"];
-        let run = d.run(&words, "7\n8\n");
+        let mut command = d.command(&words);
+        let mut child = command.env("OB_PROGRAM_DEPTH", inside).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(b"7\n8\n").unwrap();
+        drop(input);
+        let run = Run::from_output(child.wait_with_output().unwrap());
         let gathered = fs::remove_file(d.path("gathered")).is_ok();
-        if steps == 16 {
+        if over == 0 {
             assert_eq!((run.code, gathered), (0, true), "{}", run.err);
-            assert_eq!(run.out, "[7,8]\n".repeat(16));
+            assert_eq!(run.out, "[7,8]\n".repeat(places));
             continue;
         }
         assert_eq!((run.code, &*run.out, gathered), (3, "", false));
-        let says = "it needs 17 calls that are open at the same time, and 16 are allowed";
-        assert!(run.err.contains(says), "{}", run.err);
+        let says = format!(
+            "it can need {steps} calls that are open at the same time, and {places} are allowed. Let fewer branches lead to the same step, have fewer graphs side by side, or make several graphs of it and call one after another"
+        );
+        assert!(run.err.contains(&says), "{}", run.err);
     }
 }
 
@@ -5722,7 +5824,7 @@ fn a_look_at_a_graph_has_a_limit_of_time() {
         "bindings": {
             "step.echo": {"operation": "step", "source": "echo", "data": "gather"},
             "all.graph": {"operation": "all", "source": "graph", "data": {
-                "nodes": {"step": "step"},
+                "nodes": {"step": {"operation": "step"}},
                 "edges": [["$input", "step"], ["step", "$output"]]
             }}
         }
@@ -5756,8 +5858,8 @@ fn a_look_at_a_graph_has_a_limit_of_time() {
     assert!(message.contains("the 2h deadline"), "{message}");
 }
 
-/// A yes is for what was named. A kind that says only at the call of a step that it
-/// runs something is not called, where ob asks about the document.
+/// Even with --yes a remote graph cannot start a local program. A late disclosure
+/// preserves completed work and stops the prohibited step.
 #[test]
 fn a_step_runs_nothing_that_was_not_named_before_the_first_one() {
     let d = Dir::new();
@@ -5774,7 +5876,7 @@ fn a_step_runs_nothing_that_was_not_named_before_the_first_one() {
                 "first.echo": {"operation": "first", "source": "echo", "data": "gather"},
                 "then.s": {"operation": "then", "source": "s", "data": "echo"},
                 "all.graph": {"operation": "all", "source": "graph", "data": {
-                    "nodes": {"first": "first", "then": "then"},
+                    "nodes": {"first": {"operation": "first"}, "then": {"operation": "then"}},
                     "edges": [["$input", "first"], ["first", "then"], ["then", "$output"]]
                 }}
             }
@@ -5793,7 +5895,7 @@ fn a_step_runs_nothing_that_was_not_named_before_the_first_one() {
     // Nobody asks about a file.
     let (run, _, _) = call("echo", &[]);
     assert_eq!((run.code, &*run.out), (0, "[7]\n"), "{}", run.err);
-    let (run, mut report, _) = call(&d.registered("late"), &["--yes"]);
+    let (run, mut report, _) = call(ECHO_URL, &["--yes"]);
     assert_eq!((run.code, &*run.out), (1, ""), "{}", run.err);
     let message = report.as_object_mut().unwrap().remove("message");
     assert!(message.unwrap().as_str().unwrap().contains("then.s"));
@@ -5802,15 +5904,24 @@ fn a_step_runs_nothing_that_was_not_named_before_the_first_one() {
         serde_json::json!({"cause": "host", "node": "then", "calls": {"first": {"completed": 1}}})
     );
 
-    // One that says it in time is in the question.
+    // When known before the graph starts, even the first step cannot run.
     write("fixture.exec");
-    let bought = d.registered("exec");
-    let (run, _, gathered) = call(&bought, &[]);
-    assert_eq!((run.code, gathered), (3, false), "{}", run.err);
-    let says = "fixture.exec (built in) says of its call of source s: Runs the executable named by this source.\n    for \"then\"";
-    assert!(run.err.contains(says), "{}", run.err);
-    let (run, _, _) = call(&bought, &["--yes"]);
-    assert_eq!((run.code, &*run.out), (0, "[7]\n"), "{}", run.err);
+    for args in [&[][..], &["--yes"]] {
+        let (run, _, gathered) = call(ECHO_URL, args);
+        assert_eq!((run.code, gathered), (3, false), "{}", run.err);
+        assert!(
+            run.err.contains("from an address ob starts no program"),
+            "{}",
+            run.err
+        );
+    }
+    let (run, _, gathered) = call(&d.saved("exec"), &[]);
+    assert_eq!(
+        (run.code, &*run.out, gathered),
+        (0, "[7]\n", true),
+        "{}",
+        run.err
+    );
 }
 
 /// A call that wants no more input is left to end when another one fails, though
@@ -5830,7 +5941,7 @@ fn a_step_that_takes_no_more_input_is_left_to_end() {
             "work.echo": bind("work", "close-and-finish"),
             "fails.echo": bind("fails", "output-then-fail"),
             "both.graph": {"operation": "both", "source": "graph", "data": {
-                "nodes": {"work": "work", "fails": "fails"},
+                "nodes": {"work": {"operation": "work"}, "fails": {"operation": "fails"}},
                 "edges": [["$input", "work"], ["$input", "fails"]]
             }}
         }
@@ -5865,6 +5976,7 @@ fn a_step_that_takes_no_more_input_is_left_to_end() {
 fn a_step_can_take_several_values() {
     let d = Dir::new();
     let call = |left: &str, join: &str, source: &str| {
+        let shared = serde_json::json!({"operation": "join", "inputValueDistribution": "shared"});
         let bind = |operation: &str, source: &str, data: &str| serde_json::json!({"operation": operation, "source": source, "data": data});
         let mut document = serde_json::json!({
             "openbindings": "0.2.0",
@@ -5883,7 +5995,7 @@ fn a_step_can_take_several_values() {
         document["bindings"]["both.graph"] = serde_json::json!({
             "operation": "both", "source": "graph",
             "data": {
-                "nodes": {"left": "left", "right": "right", "join": "join"},
+                "nodes": {"left": {"operation": "left"}, "right": {"operation": "right"}, "join": shared},
                 "edges": [["$input", "left"], ["$input", "right"], ["left", "join"],
                     ["right", "join"], ["join", "$output"]]
             }
@@ -5977,7 +6089,10 @@ fn a_step_can_take_a_longer_value_than_the_caller_may_give() {
         document["operations"][step] = json!({});
         document["bindings"][format!("{step}.echo")] =
             json!({"operation": step, "source": "echo", "data": does});
-        document["bindings"]["all.graph"]["data"]["nodes"][step] = json!(step);
+        document["bindings"]["all.graph"]["data"]["nodes"][step] = match does {
+            "gather" => json!({"operation": step, "inputValueDistribution": "shared"}),
+            _ => json!({"operation": step}),
+        };
     }
     fs::write(d.path("graph.obi.json"), document.to_string()).unwrap();
     let call = |bytes: usize| {
@@ -6011,14 +6126,17 @@ fn what_is_said_of_a_call_comes_from_the_provider_that_makes_it() {
             "api": {"kind": openbindings_openapi::KIND_32, "data": {"document": {
                 "openapi": "3.2.0", "info": {"title": "t", "version": "1"},
                 "servers": [{"url": "https://a.test"}],
-                "paths": {"/read": {"get": {"responses": json}}}}}},
+                "paths": {"/read": {"post": {
+                    "requestBody":{"required":true, "content":{"application/json":{}}},
+                    "responses": json}}}}}},
             "graph": {"kind": "local.operation-graph.r1"}
         },
         "bindings": {
             "read.api": {"operation": "read", "source": "api",
-                "data": {"path": "/read", "method": "get"}},
+                "data": {"path": "/read", "method": "post", "input":{"body":{"whole":true}}}},
             "both.graph": {"operation": "both", "source": "graph", "data": {
-                "nodes": {"left": "read", "right": "read", "join": "read"},
+                "nodes": {"left": {"operation": "read"}, "right": {"operation": "read"},
+                    "join": {"operation": "read", "inputValueDistribution": "shared"}},
                 "edges": [["$input", "left"], ["$input", "right"], ["left", "join"], ["right", "join"]]
             }}
         }
@@ -6027,7 +6145,8 @@ fn what_is_said_of_a_call_comes_from_the_provider_that_makes_it() {
     let document = openbindings::validate_document(document.to_string().as_bytes());
     let document = document.unwrap().conformant().unwrap();
     let binding = document.binding("both.graph").unwrap();
-    // ob's own support says that one value goes in and one comes out. The other says nothing.
+    // The built-in provider knows that the whole value must occupy one JSON body.
+    // A different provider makes no such promise.
     for (job, own) in [("", true), ("pull", true), ("invoke", false)] {
         let mut registry = kinds::registry();
         let run = |args: &[&str], input: &str| {
@@ -6097,7 +6216,7 @@ fn how_many_values_go_in_follows_from_what_a_binding_does_not_use() {
         "sources":{"some":{"kind":"fixture.uses"},"graph":{"kind":"local.operation-graph.r1"}},
         "bindings":{"say.some":{"operation":"say","source":"some"},
             "all.graph":{"operation":"all","source":"graph","data":{
-                "nodes":{"a":"say","b":"say"},
+                "nodes":{"a": {"operation": "say"},"b": {"operation": "say"}},
                 "edges":[["$input","a"],["$input","b"],["a","b"]]}}}}"#;
     let document = openbindings::validate_document(document.as_bytes());
     let document = document.unwrap().conformant().unwrap();
@@ -6105,7 +6224,7 @@ fn how_many_values_go_in_follows_from_what_a_binding_does_not_use() {
     let data = binding.value().get("data").unwrap();
     for (unused, unknown) in [
         (Some(Unused::Any), "gives"),
-        (Some(Unused::Objects), "gives"),
+        (Some(Unused::UniqueNames), "gives"),
         (None, "takes or gives"),
     ] {
         let mut registry = crate::kinds::Registry::default();
@@ -6120,4 +6239,107 @@ fn how_many_values_go_in_follows_from_what_a_binding_does_not_use() {
         let met = service::meetings(&binding, data, &registry, &mut service::TakeOne::new());
         assert!(met.is_empty(), "{unused:?}: {met:?}");
     }
+}
+
+/// A cleanup hint must not address another row when the meaning of a
+/// parent component changes. Leave both records intact in this test.
+#[cfg(unix)]
+#[test]
+fn a_stale_path_does_not_offer_to_remove_a_different_sign_in() {
+    let d = Dir::new();
+    let direct = "one/api.json";
+    let path = "one/link/../api.json";
+    fs::create_dir(d.path("one")).unwrap();
+    fs::create_dir_all(d.path("two/deep")).unwrap();
+    std::os::unix::fs::symlink(d.path("two/deep"), d.path("one/link")).unwrap();
+    let doc = r#"{"openbindings":"0.2.0","operations":{"hello":{}},"sources":{"api":{"kind":"acme.custom"}},"bindings":{"hello":{"operation":"hello","source":"api"}}}"#;
+    for (name, value) in [(direct, "first"), (path, "second")] {
+        fs::write(d.path(name), doc).unwrap();
+        let saved = d.run(
+            &["context", "set", name, "api", "-"],
+            &format!(r#"{{"marker":"{value}"}}"#),
+        );
+        assert_eq!(saved.code, 0, "{}", saved.err);
+    }
+    fs::rename(d.path("one/link"), d.path("parked")).unwrap();
+    fs::create_dir(d.path("one/link")).unwrap();
+    for args in [&["context", "list"][..], &["context", "list", "-F", "json"]] {
+        let both = d.run(args, "");
+        assert_eq!(both.code, 0);
+        assert!(
+            both.err.contains("no longer selects this record"),
+            "{}",
+            both.err
+        );
+        assert!(!both.err.contains("ob context remove"));
+    }
+    // One ambiguous row must not silence or redirect advice for
+    // another, unambiguous stale file in the same list.
+    fs::write(d.path("safe.json"), doc).unwrap();
+    let saved = d.run(
+        &["context", "set", "safe.json", "api", "-"],
+        r#"{"marker":"third"}"#,
+    );
+    assert_eq!(saved.code, 0, "{}", saved.err);
+    fs::rename(d.path("safe.json"), d.path("away.json")).unwrap();
+    for args in [&["context", "list"][..], &["context", "list", "-F", "json"]] {
+        let mixed = d.run(args, "");
+        assert_eq!(mixed.code, 0);
+        assert!(mixed.err.contains("no longer selects this record"));
+        assert_eq!(
+            mixed.err.matches("ob context remove").count(),
+            1,
+            "{}",
+            mixed.err
+        );
+        assert!(
+            mixed
+                .err
+                .contains("ob context remove safe.json api removes stale context"),
+            "{}",
+            mixed.err
+        );
+    }
+    assert_eq!(d.stored_json(direct, "api")["marker"], "first");
+    fs::rename(d.path("one/link"), d.path("folder")).unwrap();
+    fs::rename(d.path("parked"), d.path("one/link")).unwrap();
+    assert_eq!(d.stored_json(path, "api")["marker"], "second");
+}
+
+/// The file has gone away. Its remaining sign-in still belongs to that
+/// file, even if a shortcut with its old name now leads elsewhere.
+#[test]
+fn a_cleanup_hint_for_a_missing_file_never_uses_a_shortcut_in_its_place() {
+    let d = Dir::new();
+    let doc = r#"{"openbindings":"0.2.0","operations":{"hello":{}},"sources":{"api":{"kind":"acme.custom"}},"bindings":{"hello":{"operation":"hello","source":"api"}}}"#;
+    for (name, value) in [("./orders", "first"), ("current.json", "second")] {
+        fs::write(d.path(name), doc).unwrap();
+        let saved = d.run(
+            &["context", "set", name, "api", "-"],
+            &format!(r#"{{"marker":"{value}"}}"#),
+        );
+        assert_eq!(saved.code, 0, "{}", saved.err);
+    }
+    let added = d.run(&["shortcut", "add", "orders", "current.json"], "");
+    assert_eq!(added.code, 0, "{}", added.err);
+    fs::rename(d.path("orders"), d.path("gone.json")).unwrap();
+    let cmd = ["context", "remove", "./orders", "api"];
+    let list = d.run(&["context", "list"], "");
+    assert_eq!(list.code, 0);
+    assert!(
+        list.err
+            .contains(&format!("ob {} removes stale context", cmd.join(" "))),
+        "{}",
+        list.err
+    );
+    let preview = d.run(&[&cmd[..], &["--dry-run"]].concat(), "");
+    assert_eq!(preview.code, 0);
+    assert!(!preview.err.contains("current.json"));
+    assert_eq!(d.stored_json("current.json", "api")["marker"], "second");
+    let removed = d.run(&cmd, "");
+    assert_eq!(removed.code, 0, "{}", removed.err);
+    assert_eq!(d.stored_json("current.json", "api")["marker"], "second");
+    let remaining = d.run(&["context", "list", "-F", "json"], "");
+    let report: serde_json::Value = serde_json::from_str(&remaining.out).unwrap();
+    assert_eq!(report["contexts"].as_array().unwrap().len(), 1);
 }

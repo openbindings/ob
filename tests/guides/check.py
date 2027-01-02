@@ -39,7 +39,6 @@ def getting_started(text):
             lambda folder: (folder / 'context.json').write_text(block(text, '{\n  "security"')),
         'ob source add tasks.obi.json api --from tasks.openapi.json --replace --check':
             edit('tasks.openapi.json', '"/tasks/{id}": {\n', '"/tasks/{id}": {\n' + block(text, '      "delete"')),
-        'ob runtime update tasks': edit('tasks.obi.json', '  "name": "Tasks",\n', '  "name": "Tasks",\n  "version": "2",\n'),
     }
 
 
@@ -189,7 +188,9 @@ def check(program, home, plant):
         edits = by_hand(text)
         last = 0
         try:
-            for line, command, shown in commands(text):
+            # A second visit must work from the same files.
+            visits = 2 if guide == 'operation-graphs.md' else 1
+            for line, command, shown in list(commands(text)) * visits:
                 place = f'{guide}:{line}'
                 reason = 'needs ob 0.1' if re.search(r'ob-0\.1|interface\.json|before\.sha256', command) else \
                     'asks about a command that was left out' if command == 'echo $?' and last is None else None
@@ -216,7 +217,16 @@ def check(program, home, plant):
             wrong.append(command)
             print(f'\n{guide} no longer has the command {command!r}, before which this check changes a file')
     for guide in GUIDES:  # A command in a block of another language would be lost without a word.
-        text = re.sub(r'^```console\n.*?^```', '', (DOCS / guide).read_text(encoding='utf-8'), flags=re.M | re.S)
+        text = (DOCS / guide).read_text(encoding='utf-8')
+        if 'ob runtime ' in text or 'interface:runtime' in text:
+            wrong.append(guide)
+            print(f'\n{guide} uses the retired registration preview')
+        changes = re.search(r'^\$ ob (?:shortcut (?:add|remove)|context (?:set|remove)) ', text, re.M)
+        private = ('export OB_CONFIG_DIR="$PWD/config"', 'export OB_CONFIG_DIR="$HOME/ob-0.2-trial"')
+        if changes and not any(command in text[:changes.start()].splitlines() for command in private):
+            wrong.append(guide)
+            print(f'\n{guide} changes the settings of the reader')
+        text = re.sub(r'^```console\n.*?^```', '', text, flags=re.M | re.S)
         for command in re.findall(r'^\$ (.*)', text, re.M):
             wrong.append(command)
             print(f'\n{guide} shows this command outside a console block: {command}')

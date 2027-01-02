@@ -1,8 +1,8 @@
 use super::{LeadsTo, SourceNote, declared::Declared};
 
+use exact_json_value::decimal::Decimal;
 use openbindings::{Binding, ConformantDocument, JsonRef, JsonValue};
 use openbindings_context::{Context, ContextChallenge};
-use openbindings_internal_json::decimal::Decimal;
 use openbindings_invocation::{
     BindingInvoker, BindingRequest, CanActOnKind, InvocationError, ProviderIo,
 };
@@ -23,18 +23,21 @@ type Check = std::result::Result<CheckResult, CheckFailure<io::Error>>;
 type Pull = std::result::Result<PullOutcome, PullFailure<io::Error>>;
 type Invoke<T> = std::result::Result<T, InvocationError>;
 
+type ValueCheck =
+    Rc<dyn Fn(&BindingRequest, &JsonValue, &CancellationToken) -> Invoke<Option<ContextChallenge>>>;
+type SingleInput = Rc<dyn Fn(&Binding) -> bool>;
 type InvokeCall = Call<(BindingRequest, ProviderIo), Invoke<()>>;
 /// The input members that a binding uses, or none where it uses all of them or
 /// the kind cannot tell.
 pub(super) type UsedInput = Rc<dyn Fn(&Binding) -> Option<BTreeSet<String>>>;
-/// What a direct call can give a binding that uses nothing of its input. In a graph, whatever
-/// comes to it counts as taken.
+/// What a binding that reads no input members accepts. In a graph, check each
+/// arrival before discarding it and count only admitted values as taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unused {
     /// It has no input at all, so any value will do.
     Any,
-    /// It has a map for its input, which takes only an object, also with constants alone.
-    Objects,
+    /// It reads no members, but rejects duplicate names anywhere in a supplied value.
+    UniqueNames,
 }
 pub(super) type UnusedInput = Rc<dyn Fn(&Binding) -> Option<Unused>>;
 pub(super) type BindingRule = Rc<dyn Fn(&ConformantDocument, &str) -> BindingCheck>;
@@ -67,6 +70,11 @@ pub enum CallEnd<'a> {
 
 /// Commands available to the caller, rendered with the current document and context.
 pub trait CallHints {
+    /// A step may receive an upstream operation's result, even when the
+    /// caller gave the graph an entirely different value.
+    fn step_input(&self) -> bool {
+        false
+    }
     fn binding(&self) -> Option<&openbindings::Binding> {
         None
     }
@@ -103,6 +111,8 @@ type ReachOf = Rc<dyn Fn(Option<JsonRef<'_>>, Option<&[JsonRef<'_>]>) -> super::
 type Recall = Rc<dyn Fn(super::CallData<'_>, super::CallData<'_>) -> super::Recalled>;
 /// What the data of a binding calls, in few words of the kind.
 type CallName = fn(JsonRef<'_>) -> Option<String>;
+/// What the data of a source says of the call that a binding with this data makes.
+type SaidOf = fn(JsonRef<'_>, JsonRef<'_>) -> Option<JsonValue>;
 /// The kind's context, as stored for a source with this data. None where it is
 /// not the kind's.
 type HeldBy = fn(JsonRef<'_>, Option<JsonRef<'_>>) -> Option<super::Held>;
@@ -116,6 +126,16 @@ type HandedOver = fn(&openbindings_invocation::InvocationControl) -> Option<Left
 type Explain = Rc<dyn Fn(CallEnd<'_>, Option<&dyn CallHints>) -> Explanation>;
 /// Whether a call of a binding can give several output values, if it can tell.
 type SeveralOutputs = Rc<dyn Fn(&Binding) -> Option<bool>>;
+/// Pure input validation in a separate host thread.
+pub enum InputProblem {
+    Refused(String),
+    Host(String),
+}
+/// The caller supplies a single complete group or independent singletons.
+/// A plan known to ignore values is inspected once with an empty group.
+pub type InputCheck =
+    std::sync::Arc<dyn Fn(&[JsonValue], bool, fn() -> bool) -> Option<InputProblem> + Send + Sync>;
+type StaticCheck = Rc<dyn Fn(&Binding) -> Option<InputCheck>>;
 /// The program file that a call would start.
 type OutlineOf = Rc<dyn Fn(&BindingRequest) -> Option<super::Outlined>>;
 /// What a call with these input values would run on this computer, or the end
@@ -138,6 +158,8 @@ pub struct RunsPrograms {
     /// The program file that a call would start.
     pub outline: OutlineOf,
     pub plan: Plan,
+    /// Only a pure check of already supplied values. No context, I/O, or expression evaluation.
+    pub static_check: Option<StaticCheck>,
     /// Whether the plan depends on the input. If not, a preflight reads none for it, and
     /// so waits for none.
     pub plan_reads_input: bool,
@@ -554,6 +576,7 @@ pub struct Provider {
     check: Option<Call<CheckSourceRequest, Check>>,
     pull: Option<(Decimal, Call<PullRequest, Pull>)>,
     invoke: Option<(Decimal, InvokeCall)>,
+    value_check: Option<ValueCheck>,
     preflight: Option<Call<BindingRequest, Invoke<Option<ContextChallenge>>>>,
     binding_check: Option<BindingRule>,
     used_input: Option<UsedInput>,
@@ -565,10 +588,12 @@ pub struct Provider {
     preflight_note: Option<BindingNote>,
     binding_diagnostic: Option<BindingDiagnostic>,
     explain: Option<Explain>,
+    preflight_detail: Option<fn(&InvocationError) -> Option<&'static str>>,
     programs: Option<RunsPrograms>,
     several_outputs: Option<SeveralOutputs>,
     reach: Option<ReachOf>,
     held: Option<HeldBy>,
+    said: Option<SaidOf>,
     handed_over: Option<HandedOver>,
     recall: Option<Recall>,
     explain_finding: Option<super::ExplainFinding>,
@@ -593,7 +618,8 @@ pub struct Provider {
     protect_input: Option<ProtectInput>,
     elected_formats: Option<(ElectedFormats, &'static str)>,
     preview: bool,
-    one_input: bool,
+    one_for_binding: Option<SingleInput>,
+    complete_input: bool,
     carries_frames: bool,
     makes_calls: bool,
     credentials_bound: bool,
@@ -709,6 +735,7 @@ impl Provider {
             pull_notice: None,
             pull: None,
             invoke: None,
+            value_check: None,
             preflight: None,
             binding_check: None,
             used_input: None,
@@ -720,10 +747,12 @@ impl Provider {
             preflight_note: None,
             binding_diagnostic: None,
             explain: None,
+            preflight_detail: None,
             programs: None,
             several_outputs: None,
             reach: None,
             held: None,
+            said: None,
             handed_over: None,
             recall: None,
             explain_finding: None,
@@ -748,7 +777,8 @@ impl Provider {
             protect_input: None,
             elected_formats: None,
             preview: false,
-            one_input: false,
+            one_for_binding: None,
+            complete_input: false,
             carries_frames: false,
             makes_calls: false,
             credentials_bound: false,
@@ -773,19 +803,30 @@ impl Provider {
         self.preview
     }
 
-    /// Mark built-in support whose calls take at most one input value and may
-    /// answer it with any number of output values.
+    /// Values may contribute to one interaction. Its formation must finish
+    /// before the provider dispatches it. This is not a bidirectional stream.
     #[must_use]
-    pub(super) fn marked_one_input(mut self) -> Self {
-        self.one_input = true;
+    pub(super) fn marked_complete_input(mut self) -> Self {
+        self.complete_input = true;
+        self
+    }
+    pub fn complete_input(&self) -> bool {
+        self.complete_input
+    }
+
+    /// Record a proof for the selected binding.
+    pub(super) fn with_single_input(mut self, one: SingleInput) -> Self {
+        self.one_for_binding = Some(one);
         self
     }
 
     /// Whether ob knows a call under this kind takes at most one input value,
     /// whatever it answers with. Only built-in support can say so: no
     /// interface carries the mark, so for a delegate's kind ob cannot judge it.
-    pub fn one_input_per_call(&self) -> bool {
-        self.one_input
+    pub fn one_input_per_call(&self, binding: &Binding) -> bool {
+        self.one_for_binding
+            .as_ref()
+            .is_some_and(|prove| prove(binding))
     }
 
     /// Mark built-in support whose calls carry a stream of frames both ways, as a call of
@@ -939,6 +980,19 @@ impl Provider {
 
     pub fn context_summary_group(&self) -> Option<(&'static str, usize, &'static str)> {
         self.context_summary_group
+    }
+
+    pub(super) fn with_value_check(mut self, check: ValueCheck) -> Self {
+        self.value_check = Some(check);
+        self
+    }
+
+    /// Local graph planning hook for the ob binary. Only a built-in provider
+    /// marked for effect-free preflight can supply this check.
+    pub fn value_check(&self) -> Option<&ValueCheck> {
+        self.value_check
+            .as_ref()
+            .filter(|_| self.preflight_sends_nothing())
     }
 
     /// The invoker can preflight a binding without sending anything.
@@ -1172,6 +1226,26 @@ impl Provider {
         Some(fields)
     }
 
+    /// A fixed diagnostic from a built-in checker. Do not relay arbitrary
+    /// error data through a graph's prediction of a call that never began.
+    #[must_use]
+    pub(super) fn with_preflight_detail(
+        mut self,
+        detail: fn(&InvocationError) -> Option<&'static str>,
+    ) -> Self {
+        self.preflight_detail = Some(detail);
+        self
+    }
+
+    /// A fixed explanation of this built-in provider's preflight refusal.
+    /// Only for local predictions. A delegated error has no such explanation.
+    pub fn preflight_detail(&self, error: &InvocationError) -> Option<&'static str> {
+        if self.origin() != "built-in" || error.code() != "ERR_REFUSED" {
+            return None;
+        }
+        self.preflight_detail?(error)
+    }
+
     #[must_use]
     pub fn with_explanation(mut self, explain: Explain) -> Self {
         self.explain = Some(explain);
@@ -1189,9 +1263,27 @@ impl Provider {
         Some((programs.plan)(request, input))
     }
 
+    /// A check that runs no programs and needs no context.
+    pub fn static_check(&self, binding: &Binding) -> Option<InputCheck> {
+        (self.programs.as_ref()?.static_check.as_ref()?)(binding)
+    }
+
     /// Whether [`Self::plan`] depends on the input.
     pub fn plan_reads_input(&self) -> bool {
         (self.programs.as_ref()).is_some_and(|programs| programs.plan_reads_input)
+    }
+
+    /// Attach what the kind can tell of what a source says of one call.
+    #[must_use]
+    pub(super) fn with_said(mut self, said: SaidOf) -> Self {
+        self.said = Some(said);
+        self
+    }
+    /// All that a source with this data says of the call of a binding that can
+    /// decide what the call sends. None where the kind cannot tell which part that
+    /// is, so that it can be any.
+    pub fn said(&self, source: JsonRef<'_>, binding: JsonRef<'_>) -> Option<JsonValue> {
+        (self.said.filter(|_| self.origin == "built-in")?)(source, binding)
     }
 
     /// Attach what the kind can tell of where a source's calls go.

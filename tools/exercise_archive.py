@@ -1,11 +1,13 @@
 """Independently install and call the staged ob archive. Keep only answers in the report."""
 import argparse
+from decimal import Decimal, InvalidOperation
 import hashlib
 import http.server
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import stat
 import subprocess
 import tarfile
@@ -26,7 +28,7 @@ def digest(data):
 def embedded_modules(packages, executable):
     """Check the two inputs to include_bytes! against the archived executable."""
     found = {}
-    for role, crate in [('usage', 'ob-usage-reader'), ('jsonata', 'openbindings-jsonata')]:
+    for role, crate in [('usage', 'usage-plan'), ('jsonata', 'bounded-jsonata')]:
         manifests = [Path(p['manifest_path']) for p in packages if p['name'] == crate]
         require(len(manifests) == 1, f'expected one {crate} package')
         data = (manifests[0].parent / 'src' / 'guest.wasm').read_bytes()
@@ -66,6 +68,47 @@ def unpack(path, top, executable):
     return files
 
 
+def probe_value(text, expected):
+    """Check the integer and null probes without rounding fractional spellings."""
+    def fields(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), 'duplicate member in probe result')
+        return obj
+
+    def invalid(number):
+        raise ValueError(f'non-JSON number {number}')
+
+    def same(value, want):
+        if type(want) is int:
+            return type(value) is Decimal and value == want
+        if isinstance(want, list):
+            return (isinstance(value, list) and len(value) == len(want)
+                    and all(same(v, w) for v, w in zip(value, want)))
+        if isinstance(want, dict):
+            return (isinstance(value, dict) and value.keys() == want.keys()
+                    and all(same(value[k], w) for k, w in want.items()))
+        return want is None and value is None
+
+    try:
+        actual = json.loads(text, parse_int=Decimal, parse_float=Decimal,
+                            parse_constant=invalid, object_pairs_hook=fields)
+    except InvalidOperation as e:
+        raise ValueError('unreadable probe number') from e
+    require(same(actual, expected), 'unexpected probe value')
+    # Only canonicalize known integer results after exact comparison. This
+    # diagnostic records values. The separate HTTP echo checks wire text.
+    def as_integers(v):
+        if type(v) is Decimal:
+            return int(v)
+        if isinstance(v, list):
+            return [as_integers(it) for it in v]
+        if isinstance(v, dict):
+            return {k: as_integers(it) for k, it in v.items()}
+        return v
+
+    return as_integers(actual)
+
+
 def literal(home, run):
     # A single exact array, including a duplicate value, must survive installation.
     value = [9007199254740993, None, 9007199254740993]
@@ -75,9 +118,63 @@ def literal(home, run):
     (home / 'fixed.obi.json').write_text(json.dumps(doc), encoding='utf-8')
     run('validate', 'fixed.obi.json', '--kinds')
     output = run('invoke', 'fixed.obi.json', 'answer', '--no-input', '-F', 'json', '--timeout', '10s')
-    actual = json.loads(output)
-    require(json.dumps(actual) == json.dumps(value), 'unexpected literal answer')
-    return actual
+    return probe_value(output, value)
+
+
+def inventory(lines):
+    """Check the actual capabilities of each of the nine built-ins."""
+    rows = [re.split(r'\s{2,}', line.strip()) for line in lines]
+    require(rows and rows[0] == ['KIND', 'SUPPORTS', 'PROVIDER'], 'missing kind table')
+    expected = {name: 'check, pull, invoke' for name in (
+        'local.openapi-3.2.r5', 'local.openapi-3.1.r4', 'local.openapi-3.0.r4',
+        'local.openapi-2.0.r4', 'local.mcp.r1')}
+    for name in ('local.usage-7.7.r2', 'local.json-literal.r1', 'local.jsonata.r2'):
+        expected[name] = 'check, invoke'
+    expected['local.operation-graph.r1'] = 'invoke'
+    for row in rows[1:]:
+        require(len(row) == 3 and expected.pop(row[0], None) == row[1]
+                and row[2] == 'built in', 'unexpected kind or capabilities')
+    require(not expected, 'incomplete inventory')
+
+
+def usage(home, run, kinds):
+    """Run the installed program through a Usage description and compare its output."""
+    filename = 'inventory.obi.json'
+    doc = {'openbindings': '0.2.0', 'operations': {'inventory': {}},
+           'sources': {'tool': {'kind': 'local.usage-7.7.r2',
+                                'data': {'document': 'bin "ob"\ncmd "kind"\n'}}},
+           'bindings': {'list': {'source': 'tool', 'operation': 'inventory', 'data': {'command': 'kind'}}}}
+    (home / filename).write_text(json.dumps(doc), encoding='utf-8')
+    run('validate', filename, '--kinds')
+    answer = json.loads(run('invoke', filename, 'inventory', '--no-input', '-F', 'json', '--timeout', '10s'))
+    require(isinstance(answer, str) and answer.strip().splitlines() == kinds, 'wrong Usage invocation')
+    return answer.strip().splitlines()
+
+
+def expressions(home, run):
+    # The same ordinary operation can be called directly or from another binding.
+    doc = {'openbindings': '0.2.0', 'operations': {'fixed': {}, 'compute': {}, 'through': {}, 'both': {}},
+           'sources': {'l': {'kind': 'local.json-literal.r1'}, 'j': {'kind': 'local.jsonata.r2'},
+                       'g': {'kind': 'local.operation-graph.r1'}},
+           'bindings': {
+               'a': {'operation': 'fixed', 'source': 'l', 'data': {'n': 9007199254740993, 'price': 6}},
+               'b': {'operation': 'compute', 'source': 'j', 'data': '[n,price * 2,n]'},
+               'pass': {'operation': 'through', 'source': 'g', 'data': {
+                   'nodes': {'first': {'operation': 'fixed'}},
+                   'edges': [['$input', 'first'], ['first', '$output']]}},
+               'c': {'operation': 'both', 'source': 'g', 'data': {
+                   'nodes': {'first': {'operation': 'fixed'}, 'last': {'operation': 'compute'}},
+                   'edges': [['$input', 'first'], ['first', 'last'], ['last', '$output']]}}}}
+    file = 'expressions.obi.json'
+    (home / file).write_text(json.dumps(doc), encoding='utf-8')
+    run('validate', file, '--kinds')
+    observed = {}
+    for op, value, expected in [('compute', '{"n":9007199254740995,"price":5}', [9007199254740996, 10, 9007199254740996]),
+                                ('through', '{}', {'n': 9007199254740993, 'price': 6}),
+                                ('both', '{}', [9007199254740992, 12, 9007199254740992])]:
+        output = run('invoke', file, op, '--input', value, '-F', 'json', '--timeout', '10s')
+        observed[op] = probe_value(output, expected)
+    return observed
 
 
 def invoke(home, run):
@@ -103,7 +200,7 @@ def invoke(home, run):
                 'paths': {'/number': {'get': {'responses': {'200': {
                     'description': 'OK', 'content': {'application/json': {}}}}}}}}
         doc = {'openbindings': '0.2.0', 'operations': {'read': {}},
-               'sources': {'api': {'kind': 'local.openapi-3.1.r3', 'data': {'document': spec}}},
+               'sources': {'api': {'kind': 'local.openapi-3.1.r4', 'data': {'document': spec}}},
                'bindings': {'get': {'operation': 'read', 'source': 'api',
                                     'data': {'method': 'get', 'path': '/number'}}}}
         (home / 'example.obi.json').write_text(json.dumps(doc), encoding='utf-8')
@@ -192,9 +289,12 @@ def exercise(work, source, binary, target):
         line = run('--version')
         require(line.startswith(f'ob {version} '), 'wrong version')
         kinds = run('kind').splitlines()
-        require(len(kinds) > 1 and all('invoke' in row for row in kinds[1:]), 'missing invocation support')
+        inventory(kinds)
         result = invoke(home, run)
         fixed = literal(home, run)
+        answers = expressions(home, run)
+        env['PATH'] = str(prefix)
+        listing = usage(home, run, kinds)
         installed = digest(program.read_bytes())
         require(installed == built, 'installed executable changed')
     return dict(modules=modules, commands=commands, installer=install, prelaunch=before, installed_path='ob-0.2/' + name,
@@ -202,7 +302,7 @@ def exercise(work, source, binary, target):
                          for k, v in files.items()},
                 version=line, kind=kinds, target=target, system=platform.system(), machine=platform.machine(),
                 source=record['source']['commit'], lock=lock, archive=checksum, built=built, installed=installed,
-                notices={k:digest(files[k]) for k in notices}, invocation=result, literal=fixed,
+                notices={k:digest(files[k]) for k in notices}, invocation=result, literal=fixed, expressions=answers, usage=listing,
                 sums=digest(sums), provenance=digest(provenance), run=os.environ.get('GITHUB_RUN_ID'),
                 attempt=os.environ.get('GITHUB_RUN_ATTEMPT'),
                 cargo=subprocess.check_output(['cargo', '--version'], cwd=source, text=True).strip())

@@ -10,7 +10,7 @@ use crate::{
     output::Warning,
     text::visible,
 };
-use openbindings_internal_json::decimal::Decimal;
+use exact_json_value::decimal::Decimal;
 use openbindings_invocation::CancellationToken;
 use openbindings_kind_description::{
     DESCRIBE_KIND, DescribeKindRequest, KindDescription, KindDescriptorExt, KindSummary,
@@ -140,7 +140,7 @@ const ALIGN_DESC: &str = "make listKinds and describeKind agree about the kind's
 fn lacks(id: &str, kind: &str, role: Role) -> Option<String> {
     let (job, _) = role.job()?;
     Some(format!(
-        "delegate {} lists {} for {job}, but its description does not",
+        "provider {} lists {} for {job}, but its description does not",
         visible(id),
         visible(kind)
     ))
@@ -251,7 +251,7 @@ impl Need {
 /// Built-in support and the registrations a command may consult, each
 /// delegate asked which kinds it supports once, when its answer is first
 /// needed: one whose answer could change nothing is not asked, so one that
-/// cannot be reached costs nothing there (ob delegate --help).
+/// cannot be reached costs nothing there (ob provider --help).
 struct Consulted {
     builtins: Rc<Registry>,
     rows: Vec<Registration>,
@@ -283,7 +283,7 @@ impl Consulted {
         Ok(())
     }
     /// Who could be chosen for `kind` in `role`, in the order the job's rule
-    /// ranks them (ob delegate --help): built-in support, where it covers the
+    /// ranks them (ob provider --help): built-in support, where it covers the
     /// kind, as none, and a row as its index. No preference ranks those that
     /// only describe a kind.
     fn ranked(&self, kind: &str, role: Role) -> Vec<Option<usize>> {
@@ -424,7 +424,7 @@ impl Settled {
         let (_, by) = self.served.as_ref()?;
         let who = by.as_ref().map_or_else(
             || "built-in support".to_owned(),
-            |id| format!("delegate {}", visible(id)),
+            |id| format!("provider {}", visible(id)),
         );
         Some(Instead {
             who,
@@ -625,7 +625,7 @@ pub(crate) fn unavailable(cause: &Cause) -> Vec<(&'static str, Json)> {
     }
     fields
 }
-/// The part of the job's rule (ob delegate --help) that decided.
+/// The part of the job's rule (ob provider --help) that decided.
 #[derive(Clone, Copy)]
 enum Reason {
     OnlySupporter,

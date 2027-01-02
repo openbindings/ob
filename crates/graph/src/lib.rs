@@ -5,8 +5,8 @@
 //! every graph within it, asks the host's [`Suppliers`] who carries out each
 //! node, and refuses what cannot work. [`run`] makes the calls through the
 //! host's [`Calls`]. Nothing here knows how a call reaches its supplier. The
-//! rules are those of the candidate `openbindings.operation-graph@1`, whose
-//! numbers (OG-010) the comments give.
+//! comments cite the Operation Graph rules by number, such as OG-010.
+//! Use the exact identifier in [`KIND`] to select this implementation.
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 mod graph;
@@ -14,12 +14,13 @@ mod look;
 mod places;
 mod report;
 mod run;
-pub use graph::{Graph, Names, Node};
+pub use graph::{Distribution, Graph, Node};
 pub use look::{
-    Found, Gives, Known, Limits, Nest, Supplier, Suppliers, Takes, Unsaid, look, look_with_input,
+    Complete, Found, Gives, Known, Limits, Nest, Often, Supplier, Suppliers, Takes, Unsaid, look,
+    look_with_input,
 };
 pub use report::{Cause, Count, Ending, Needs, Outcome, Report, Stop};
-pub use run::{Calls, Input, Ledger, Pace, Tells, run};
+pub use run::{Calls, Input, Ledger, Pace, Tells, WaitLimit, run};
 
 pub const KIND: &str = "local.operation-graph.r1";
 /// The code of a run that failed. The kind's text names it (OG-034), so it stays the

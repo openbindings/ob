@@ -3,7 +3,7 @@
 //! way of calling a command. No binding takes the value of stored context.
 pub(crate) const FILE: &str = include_str!("../../docs/examples/ob.usage.kdl");
 
-// The writer supplies the input expressions for the operations with
+// The writer supplies the native placements for the operations with
 // closed projections. All other input mappings are complete here.
 pub(crate) const FILE_BINDINGS: [(&str, &str); 22] = [
     (
@@ -65,14 +65,14 @@ pub(crate) const FILE_BINDINGS: [(&str, &str); 22] = [
     ("addShortcut", r#"{"command": "shortcut add"}"#),
     ("removeShortcut", r#"{"command": "shortcut remove"}"#),
     (
-        "addDelegate",
-        r#"{"command": "delegate add", "format": "json"}"#,
+        "addProvider",
+        r#"{"command": "provider add", "format": "json"}"#,
     ),
     (
-        "listDelegates",
-        r#"{"command": "delegate list", "format": "json"}"#,
+        "listProviders",
+        r#"{"command": "provider list", "format": "json"}"#,
     ),
-    ("removeDelegate", r#"{"command": "delegate remove"}"#),
+    ("removeProvider", r#"{"command": "provider remove"}"#),
     (
         "describeInterface",
         r#"{"command": "describe", "stdoutFraming": "json",

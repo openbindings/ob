@@ -263,8 +263,20 @@ fn query_shapes() {
         host.expect(Wire::new("GET", target, "*/*"), Reply::new(204, ""));
         call(&j, id, &["--input", input], 0);
     }
-    call(&j, "filter", &["--input", "{}", "--input", "{}"], 3)
-        .says(&["second-input", "cannotBeSent"]);
+    host.expect(Wire::new("GET", "/filter", "*/*"), Reply::new(204, ""));
+    call(&j, "filter", &["--input", "{}", "--input", "{}"], 0);
+    call(
+        &j,
+        "filter",
+        &[
+            "--input",
+            r#"{"q":{"tone":"a"}}"#,
+            "--input",
+            r#"{"q":{"tone":"b"}}"#,
+        ],
+        3,
+    )
+    .says(&["second-input", "cannotBeSent"]);
     j.finish();
 }
 
@@ -637,7 +649,7 @@ fn event_stream_emits_only_dispatched_events() {
     let op = json!({"operationId":"firings","responses":{"200":{"description":"Firings",
         "content":{(stream):{"itemSchema":item}}}}});
     add(&j, &api("3.2.0", &host.url, json!({"/firings":{"get":op}})));
-    assert_eq!(j.obi()["sources"]["kiln"]["kind"], "local.openapi-3.2.r4");
+    assert_eq!(j.obi()["sources"]["kiln"]["kind"], "local.openapi-3.2.r5");
     // The last event has no blank line to dispatch it. The recorder refuses
     // any reconnect after the close.
     let get = || Wire::new("GET", "/firings", stream);
@@ -669,8 +681,8 @@ fn event_stream_emits_only_dispatched_events() {
 fn read_each_as_it_arrives(
     media: &str,
     pieces: &[&str],
-    mapping: Option<&str>,
-    values: [Value; 2],
+    mapping: Option<Value>,
+    values: Vec<Value>,
     whole: Value,
 ) {
     for version in ["3.0.4", "3.1.2"] {
@@ -689,8 +701,8 @@ fn read_each_as_it_arrives(
         ]);
         if media == EVENTS {
             pulled.says(&[
-                r#"also set "output" to "$json(data)""#,
-                r#"If the stream ends with [DONE], use "data = '[DONE]' ? () : $json(data)""#,
+                r#"set "output" to {"pointer":"/data"}"#,
+                "A marker such as [DONE] is still a value",
             ]);
         }
         let get = || Wire::new("GET", "/readings", media);
@@ -702,8 +714,9 @@ fn read_each_as_it_arrives(
         let data = &mut doc["bindings"]["readings.kiln"]["data"];
         data["responseMedia"] = json!(media);
         data["responseRecords"] = json!(true);
-        if let Some(mapping) = mapping {
-            data["output"] = json!(mapping);
+        if let Some(mapping) = &mapping {
+            data["output"] = mapping.clone();
+            doc["operations"]["readings"]["output"] = json!({"type":"string"});
         }
         j.file(DOC, doc.to_string());
         validate(&j);
@@ -730,7 +743,7 @@ fn a_pull_says_how_to_read_each_json_line_as_it_arrives() {
         "application/jsonl",
         &["{\"n\":1}\n", "{\"n\":2}\n"],
         None,
-        [json!({"n":1}), json!({"n":2})],
+        vec![json!({"n":1}), json!({"n":2})],
         json!("eyJuIjoxfQp7Im4iOjJ9Cg=="),
     );
 }
@@ -750,9 +763,12 @@ fn a_stream_may_pass_the_body_limit_but_no_record_the_value_limit() {
     let mut doc = j.obi();
     let data = &mut doc["bindings"]["readings.kiln"]["data"];
     data["responseRecords"] = json!(true);
-    data["output"] = json!("$count(n) + $length(t)");
+    data["output"] = json!({"pointer":"/n"});
+    doc["operations"]["readings"]["output"] = json!({"type":"integer"});
     j.file(DOC, doc.to_string());
-    let long = format!("{{\"t\":\"{}\"}}\n", "a".repeat(1 << 20)).repeat(33);
+    let long = (0..33)
+        .map(|n| format!("{{\"n\":{n},\"t\":\"{}\"}}\n", "a".repeat(1 << 20)))
+        .collect::<String>();
     let full = format!("{{\"n\":[{}0],\"t\":\"\"}}\n", "0,".repeat(1_000_000));
     let get = || Wire::new("GET", "/readings", media);
     host.expect(
@@ -760,8 +776,11 @@ fn a_stream_may_pass_the_body_limit_but_no_record_the_value_limit() {
         Reply::new(200, long.as_bytes()).field("Content-Type", media),
     );
     let read = call(&j, "readings", &[], 0);
-    assert_eq!(read.out, "1048576\n".repeat(33));
-    let content = format!("{{\"n\":[1],\"t\":\"\"}}\n{full}");
+    assert_eq!(
+        read.out,
+        (0..33).map(|n| format!("{n}\n")).collect::<String>()
+    );
+    let content = format!("{{\"n\":1,\"t\":\"\"}}\n{full}");
     host.expect(
         get(),
         Reply::new(200, content.as_bytes()).field("Content-Type", media),
@@ -789,8 +808,8 @@ fn a_pull_says_how_to_read_each_event_as_it_arrives() {
     read_each_as_it_arrives(
         EVENTS,
         &pieces,
-        Some("data = '[DONE]' ? () : $json(data)"),
-        [json!({"n":1}), json!({"n":2})],
+        Some(json!({"pointer":"/data"})),
+        vec![json!(r#"{"n":1}"#), json!(r#"{"n":2}"#), json!("[DONE]")],
         json!(pieces.concat()),
     );
 }

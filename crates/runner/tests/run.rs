@@ -70,6 +70,7 @@ async fn probe(
         stdin: Some(stdin),
         folder: folder.path(),
         environment: None,
+        nesting: None,
         mark: None,
     };
     run(&program, &limits).await
@@ -206,6 +207,7 @@ fn no_input_is_not_an_empty_input() {
                 stdin,
                 folder: folder.path(),
                 environment: None,
+                nesting: None,
                 mark: None,
             };
             let ended = run(&program, &Limits::default()).await.unwrap();
@@ -254,6 +256,7 @@ fn a_given_environment_is_all_the_program_sees() {
                 stdin: None,
                 folder: folder.path(),
                 environment,
+                nesting: None,
                 mark,
             };
             let ended = run(&program, &Limits::default()).await.unwrap();
@@ -458,6 +461,7 @@ fn what_cannot_start_says_so() {
             stdin: Some(b"input"),
             folder,
             environment: None,
+            nesting: None,
             mark: None,
         };
         match run(&program, &Limits::default()).await {
@@ -549,6 +553,7 @@ async fn sh(folder: &Folder, script: &str, limits: &Limits) -> Result<Ended, Fai
         stdin: None,
         folder: folder.path(),
         environment: None,
+        nesting: None,
         mark: None,
     };
     run(&program, limits).await
@@ -582,6 +587,7 @@ fn a_file_that_is_no_program_is_refused() {
                 stdin: None,
                 folder: folder.path(),
                 environment: None,
+                nesting: None,
                 mark: None,
             };
             let result = run(&program, &Limits::default()).await;
@@ -606,6 +612,7 @@ fn a_script_that_names_its_interpreter_is_a_program() {
             stdin: None,
             folder: folder.path(),
             environment: Some(&[("X".into(), "x".into())]),
+            nesting: None,
             mark: None,
         };
         let ended = run(&program, &Limits::default()).await.unwrap();
@@ -627,6 +634,7 @@ fn a_folder_this_user_may_not_enter_is_to_blame() {
             stdin: None,
             folder: &closed,
             environment: None,
+            nesting: None,
             mark: None,
         };
         let result = run(&program, &Limits::default()).await;

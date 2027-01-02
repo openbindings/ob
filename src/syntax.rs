@@ -75,7 +75,7 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             let source = if arg.get_index().is_some() {
                 matches!(
                     name,
-                    "obi" | "shared-contract" | "from" | "delegate-obi" | "value"
+                    "obi" | "shared-contract" | "from" | "provider-obi" | "value"
                 ) && id != Init
                     && !matches!(id, ContextSet | ContextList | ContextRemove if name == "obi")
             } else {
@@ -233,6 +233,20 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         SourcePull => {
+            if present(m, "callback-use") && !on(m, "describe-service") {
+                return usage("--callback-use requires --describe-service");
+            }
+            if on(m, "describe-service")
+                && (values(m, "key").len() != 1
+                    || present(m, "add")
+                    || present(m, "apply")
+                    || on(m, "prune")
+                    || on(m, "check"))
+            {
+                return usage(
+                    "--describe-service takes one source key on a plain pull or its --dry-run preview",
+                );
+            }
             // Only a check's answer is its exit status (R11).
             if on(m, "quiet") && !on(m, "check") {
                 return usage("ob source pull takes -q only with --check");
@@ -640,7 +654,7 @@ pub(crate) fn misread_dash<S: AsRef<str>>(root: &Command, words: &[S]) -> Option
 }
 
 /// The arguments that name a document, which a name is never typed for.
-const DOCUMENT_ARGUMENTS: [&str; 5] = ["obi", "shared-contract", "from", "patch", "delegate-obi"];
+const DOCUMENT_ARGUMENTS: [&str; 5] = ["obi", "shared-contract", "from", "patch", "provider-obi"];
 
 /// The positional words of the command the words name, each with its
 /// place in `words`: what is left after the command's own words, the
@@ -726,7 +740,7 @@ pub(crate) fn swapped_document<S: AsRef<str>>(
     let places = positional_words(leaf, words, path.split(' ').count() - 1);
     let (&at, &other) = (places.first()?, places.get(1)?);
     let (name, document) = (words[at].as_ref(), words[other].as_ref());
-    // A URL or a registered interface, which are no files.
+    // A URL cannot name a writable file.
     let url = crate::obi::read_only;
     if name == "-" || url(name) || exists(name) || document == "-" {
         return None;

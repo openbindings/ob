@@ -132,7 +132,7 @@
           "minimum": 0
         },
         "failingKindData": {
-          "description": "Once the document conforms, without --kinds: the number of sources and bindings whose data fails the check of a kind ob supports built in. No delegate is asked and nothing is fetched, so 0 does not mean every entry was checked.",
+          "description": "Once the document conforms, without --kinds: the number of sources and bindings whose data fails the check of a kind ob supports built in. No registered provider is asked and nothing is fetched, so 0 does not mean every entry was checked.",
           "type": "integer",
           "minimum": 0
         },
@@ -598,7 +598,7 @@
           "type": "string"
         },
         "provider": {
-          "description": "What described the kind: built-in or a delegate ID. Absent when nothing could.",
+          "description": "What described the kind: built-in or a registration ID. Absent when nothing could.",
           "type": "string"
         },
         "outcome": {

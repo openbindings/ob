@@ -26,6 +26,7 @@ fn main() {
     let variables: Vec<_> = env::vars()
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
+    fs::write(beside("word-count"), words.len().to_string()).unwrap();
     fs::write(beside("words"), words.join("\0")).unwrap();
     fs::write(beside("variables"), variables.join("\0")).unwrap();
     fs::write(

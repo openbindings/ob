@@ -89,6 +89,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(204)
             else:
                 self.reply(401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
+        elif path.path == "/obi.json":
+            self.reply(200, {"openbindings": "0.2.0", "operations": {"one": {}}})
         else:
             self.server.state.events.append("unexpected GET")
             self.reply(404)
@@ -269,6 +271,7 @@ def exercise(binary, stack, scenario):
         assert ("with a renewal token" in err) == tls
         state.saw("authorize", "code", "Bearer " + state.initial_access)
         listed(yes and tls)
+        return err
 
     spec = {"openapi": "3.1.0", "info": {"title": "Fixture", "version": "1"},
             "servers": [{"url": api}], "security": [{"login": []}],
@@ -289,6 +292,36 @@ def exercise(binary, stack, scenario):
     ob("init", doc)
     source("--pull")
     warning = "could not renew the stored credential for api. Its renewal token was removed. Sign in again or replace the credential with ob context set"
+
+    if scenario == "a_folder_of_roots":
+        # What ob has read has no such operation. Without the root it reads nothing, and
+        # where a folder is given it does not take the system's roots instead.
+        del env["SSL_CERT_FILE"]
+        Path("roots").mkdir()
+        Path("roots/fixture.pem").write_bytes(Path("ca.pem").read_bytes())
+        Path("none").mkdir()
+        for folder, says in ((None, "its certificate could not be verified"),
+                             ("none", "cannot start the HTTP client"),
+                             ("roots", 'no operation named "absent"')):
+            if folder:
+                env["SSL_CERT_DIR"] = str(Path(folder).resolve())
+            _, err = ob("invoke", issuer + "/obi.json", "absent", code=2)
+            assert says in err, (folder, err)
+        return
+
+    if scenario == "one_grant_for_two_scheme_names":
+        schemes = spec["components"]["securitySchemes"]
+        code = schemes["login"]["flows"]["authorizationCode"]
+        code["scopes"] = {"read": "Read"}
+        schemes["alias"] = {"type": "oauth2", "flows": {"implicit": {
+            "authorizationUrl": code["authorizationUrl"], "scopes": {"read": "Read"}}}}
+        spec["security"] = [{"alias": [], "login": ["read"]}]
+        source("--replace")
+        _, err = ob(*invoke, steps=[("[y/N] ", "y"), ("): ", "public-client"),
+                                    ("once used? [Y/n] ", "n")])
+        assert err.count("[y/N] ") == 1
+        state.saw("authorize", "code", "Bearer access-one")
+        return
 
     if scenario == "combined_scopes_without_sign_in":
         # A second scheme in the same requirement redeems codes elsewhere, so no
@@ -377,13 +410,19 @@ def exercise(binary, stack, scenario):
         spec["components"]["securitySchemes"]["gone"] = {"$ref": "https://docs.example/schemes.json#/gone"}
         spec["security"] = [{"gone": []}, {"login": []}]
         source("--replace")
-    if scenario == "calls_of_a_registration":
-        ob("runtime", "register", "svc", doc)
-        doc, invoke = "interface:svc", ["invoke", "interface:svc", "me"]
-    if scenario != "browser_sign_in_and_renewal":
+    if scenario == "calls_through_a_shortcut":
+        ob("shortcut", "add", "svc", doc)
+        invoke = ["invoke", "svc", "me"]
+    def ready_for_renewal():
         sign_in()
         state.accepted = "access-two"
         state.response = (200, {"access_token": state.accepted, "refresh_token": state.rotated})
+
+    # A sign-in for a file covers the calls present when it was given.
+    # Install the graph before signing in for scenarios that invoke one.
+    if scenario not in ("browser_sign_in_and_renewal", "two_steps_of_a_graph",
+                        "a_rejected_step_of_a_graph", "no_renewal_after_a_graph_has_stopped"):
+        ready_for_renewal()
     if scenario.startswith("source_choice_"):
         # A login stored for every operation that this one does not offer. Only
         # a person takes another, and the renewal after a 401 keeps that one.
@@ -396,14 +435,14 @@ def exercise(binary, stack, scenario):
         state.saw("Bearer access-one", "refresh", "Bearer access-two")
         listed(True)
         return
-    if scenario == "calls_of_a_registration":
+    if scenario == "calls_through_a_shortcut":
         folder = Path("record")
         folder.mkdir()
 
         @contextmanager
         def begun(code=0):
-            """A call that has read its registration and what is stored for it."""
-            (folder / "hold-call").touch()
+            """A call that resolved its shortcut and is about to read its sign-in."""
+            (folder / "hold-begin").touch()
             with ThreadPoolExecutor(max_workers=1) as pool:
                 waiting = pool.submit(ob, *invoke, "--no-input", code=code, record=folder)
                 while not (folder / "held").exists():
@@ -435,22 +474,14 @@ def exercise(binary, stack, scenario):
             state.saw("Bearer access-two", "refresh", "Bearer access-three")
         state.saw("Bearer access-three")
 
-        # An update too: the call has what it began with, which is no longer good.
-        # It spends no refresh token, and the new version keeps the sign-in.
-        with begun(code=3):
-            state.accepted = "access-two"
-            state.response = (200, {"access_token": "access-two"})
-            ob(*invoke, "--no-input")
-            state.saw("Bearer access-three", "refresh", "Bearer access-two")
-            newer = json.loads(Path("service.obi.json").read_text())
-            newer["sources"]["api"]["data"]["document"]["info"]["version"] = "2"
-            Path("newer.obi.json").write_text(json.dumps(newer))
-            offered = ob("runtime", "update", "svc", "newer.obi.json", code=3)[1]
-            digest = offered.split("--accept ")[1].split()[0]
-            ob("runtime", "update", "svc", "newer.obi.json", "--accept", digest)
+        # A shortcut is resolved once. Removing it leaves the login on the file.
+        with begun():
+            ob("shortcut", "remove", "svc")
+            listed(True)
         state.saw("Bearer access-three")
+        ob("shortcut", "add", "svc", doc)
         ob(*invoke, "--no-input")
-        state.saw("Bearer access-two")
+        state.saw("Bearer access-three")
 
         # A renewal that is killed as it writes leaves no token behind.
         ob("context", "remove", doc, "api")
@@ -500,7 +531,9 @@ def exercise(binary, stack, scenario):
         sign_in()
         state.accepted, state.expected = "access-two", state.first
         with delayed_rejection():
-            ob("runtime", "remove", "svc")
+            ob("shortcut", "remove", "svc")
+            listed(True)
+            ob("context", "remove", doc, "api")
         state.saw()
         nothing_stored()
         return
@@ -543,9 +576,10 @@ def exercise(binary, stack, scenario):
         graph["operations"]["both"] = {}
         graph["sources"]["graphs"] = {"kind": "local.operation-graph.r1"}
         graph["bindings"]["both.graph"] = {"operation": "both", "source": "graphs", "data": {
-            "nodes": {"one": "me", "two": "me"},
+            "nodes": {"one": {"operation": "me"}, "two": {"operation": "me"}},
             "edges": [["$input", "one"], ["$input", "two"], ["one", "$output"], ["two", "$output"]]}}
         Path(doc).write_text(json.dumps(graph))
+        ready_for_renewal()
         asked, answer_first = threading.Event(), threading.Event()
         exchange, answer_exchange = threading.Event(), threading.Event()
         state.delay_one_request = asked, answer_first
@@ -571,9 +605,10 @@ def exercise(binary, stack, scenario):
         graph["operations"]["order"] = {}
         graph["sources"]["graphs"] = {"kind": "local.operation-graph.r1"}
         graph["bindings"]["order.graph"] = {"operation": "order", "source": "graphs", "data": {
-            "nodes": {"reserve": "reserve", "pay": "pay", "tell": "tell"},
+            "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "tell": {"operation": "tell"}},
             "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "tell"]]}}
         Path(doc).write_text(json.dumps(graph))
+        ready_for_renewal()
 
         def order():
             _, err = ob("invoke", doc, "order", "--no-input", "-Fjson", code=1)
@@ -612,9 +647,10 @@ def exercise(binary, stack, scenario):
         graph["operations"]["both"] = {}
         graph["sources"]["graphs"] = {"kind": "local.operation-graph.r1"}
         graph["bindings"]["both.graph"] = {"operation": "both", "source": "graphs", "data": {
-            "nodes": {"look": "me", "tell": "tell"},
+            "nodes": {"look": {"operation": "me"}, "tell": {"operation": "tell"}},
             "edges": [["$input", "look"], ["$input", "tell"]]}}
         Path(doc).write_text(json.dumps(graph))
+        ready_for_renewal()
         asked, answer = threading.Event(), threading.Event()
         state.delay_one_request = asked, answer
         failed = threading.Event()
@@ -668,17 +704,31 @@ def exercise(binary, stack, scenario):
         with delayed_rejection():
             ob(*invoke, "--no-input")
             state.saw("Bearer access-one", "refresh", "Bearer access-two")
-            # Sign in again over the existing record. Even if the issuer
-            # repeats the access value, the previous renewal no longer owns it.
+            # Explicit context bypasses the stored sign-in. Even an equal
+            # answer may not replace a grant that this call never observed.
             Path("empty.json").write_text("{}")
             state.initial_access = "access-two"
             state.first = state.expected = secrets.token_urlsafe(32)
             renewals.append(state.first.encode())
             protected.append(state.first.encode())
-            sign_in(extra=("--context", "@empty.json"))
+            before = record()
+            err = sign_in(extra=("--context", "@empty.json"))
+            assert "was not stored because" in err and record() == before
+            # Replace it deliberately. Even if the issuer repeats the access
+            # value, the previous renewal no longer owns it.
+            ob("context", "remove", doc, "api")
+            state.first = state.expected = secrets.token_urlsafe(32)
+            renewals.append(state.first.encode())
+            protected.append(state.first.encode())
+            err = sign_in()
+            assert "was not stored because" not in err
+            fresh = record()
+            assert renewals[-1] in fresh and all(s not in fresh for s in renewals[:-1])
+            assert "renewed_from" not in json.loads(fresh)
             state.response = (400, {})
         # The late caller neither spends nor removes the new sign-in's renewal token.
         state.saw()
+        assert record() == fresh
         listed(True)
         return
     if scenario in ("timeout_during_renewal", "interrupt_during_renewal"):
@@ -698,7 +748,8 @@ def exercise(binary, stack, scenario):
     if scenario == "oversized_sign_in":
         # One that no store of this size can keep is used, and ob says so
         # instead of the question whether to store it.
-        before, room = record(), len(record())
+        before = record()
+        room = len(before)
         env["OB_TEST_RECORD_LIMIT"] = str(room)
         state.initial_access = "access-one" + "a" * room
         protected.append(state.initial_access.encode())
@@ -715,6 +766,11 @@ def exercise(binary, stack, scenario):
         # Of one whose renewal token alone is too much, ob stores the rest. It
         # says so before it asks, or once another process took the room.
         state.initial_access = state.accepted = "access-one"
+        # The store can omit optional carry-over terms before it needs
+        # to leave out a renewal. Test the actual one-byte boundary.
+        compact = json.loads(before)
+        compact.pop("terms", None)
+        room = len(json.dumps(compact, separators=(",", ":"), ensure_ascii=False).encode())
         left = "the renewal token for api is not stored: with it the record would take "
         Path("choice.json").write_text('{"security":["login"]}')
         choose = ["ob", "context", "set", doc, "api", "--operation", "me", "@choice.json"]

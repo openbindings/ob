@@ -1356,7 +1356,7 @@ fn context_list_masks_source_and_operation_values_without_the_records_choice_pro
     let path = fs::read_dir(d.path("config/contexts"))
         .unwrap()
         .map(|e| e.unwrap().path())
-        .find(|p| p.file_name().unwrap() != ".lock")
+        .find(|p| p.is_file() && p.file_name().unwrap().len() == 64)
         .unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["choices"] = serde_json::json!({"read": held});
@@ -2736,6 +2736,37 @@ fn remove_loaded_region_at_first_save(reply: &str) {
     );
 }
 
+/// Removing a sign-in explicitly during the save prompt must still count
+/// when the file also moves away or acquires a new source.
+#[test]
+fn preflight_removal_while_the_document_changes() {
+    for edit in [
+        "pathlib.Path('echo').rename('moved.json')",
+        "doc = json.loads(pathlib.Path('echo').read_text())\ndoc['sources']['s']['data'] = {'revision':2}\npathlib.Path('echo').write_text(json.dumps(doc))",
+    ] {
+        for reply in ["y", "n"] {
+            let d = Dir::new();
+            let mut script = remove_first_save();
+            script[2] = script[2].replace("removed = run(", &format!("{edit}\nremoved = run("));
+            let run =
+                loaded_region_at_first_save(&d, serde_json::json!({"run":script, "reply":reply}));
+            assert_eq!(
+                fs::read_to_string(d.path("removed")).unwrap().trim(),
+                "removed the context stored for echo s"
+            );
+            let seen = fs::read_to_string(d.path("preflights")).unwrap();
+            assert_eq!(seen, "region\n", "edit {edit}, reply {reply}, {}", run.err);
+            assert_eq!((run.code, run.out.as_str()), (3, ""), "{}", run.err);
+            assert!(
+                run.err.contains("was removed while ob asked"),
+                "{}",
+                run.err
+            );
+            assert!(d.stored("echo", "s").is_none());
+        }
+    }
+}
+
 #[test]
 fn preflight_loaded_record_removed_at_first_save_yes() {
     remove_loaded_region_at_first_save("y");
@@ -2766,5 +2797,96 @@ fn preflight_loaded_record_kept_at_first_save() {
             serde_json::json!({"region":"eu-west"})
         };
         assert_eq!(d.stored_json("echo", "s"), expected, "{}", run.err);
+    }
+}
+
+/// A changed sibling login cannot hide removal of the operation choice
+/// which led to this question. Changing only the sibling is harmless.
+#[test]
+fn removing_one_choice_during_a_question_after_a_move() {
+    use serde_json::json;
+    for (moved, rotate, remove) in [
+        (false, false, true),
+        (true, false, true),
+        (false, true, false),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        let d = Dir::new();
+        d.api(&[("report", "servers:api_key")]);
+        let sibling = json!({"credentials":{"https://a.test":{"api_key":"good-a"}}});
+        d.run(&["context", "set", "api", "s", "-"], &sibling.to_string())
+            .exact(0, "", "stored context for api s\n");
+        d.run(
+            &["context", "set", "api", "s", "--operation", "report", "-"],
+            r#"{"server":{"url":"https://b.test"}}"#,
+        )
+        .exact(
+            0,
+            "",
+            "stored context for api s; for operation report: server\n",
+        );
+        let rotated = json!({"credentials":{"https://a.test":{"api_key":"good-new"}}});
+        fs::write(d.path("rotation.json"), rotated.to_string()).unwrap();
+        let change = [
+            programs::python().to_str().unwrap().to_owned(),
+            "-c".into(),
+            r#"import json, os, pathlib, subprocess, sys
+def run(args):
+    return subprocess.run([sys.argv[1],"--exact","service_cases::service_driver","--nocapture","--quiet"],
+        env=dict(os.environ, OB_SERVICE_FIXTURE_ARGS=json.dumps(args)),
+        check=True, stdin=subprocess.DEVNULL, capture_output=True)
+if sys.argv[3] == "true":
+    run(["context","set","api","s","@rotation.json"])
+if sys.argv[2] == "true":
+    pathlib.Path("api").rename("moved.json")
+if sys.argv[4] == "true":
+    removed = run(["context","remove","api","s","--operation","report"])
+    pathlib.Path("removed").write_bytes(removed.stderr)
+"#.into(),
+            std::env::current_exe().unwrap().to_str().unwrap().to_owned(),
+            moved.to_string(), rotate.to_string(), remove.to_string(),
+        ];
+        let steps = json!([["api_key (not echoed):", {"run":change, "reply":"good-b\nn"}]]);
+        let run = terminal_with(&d, 0.0, &["invoke", "api", "report"], &steps);
+        if !remove {
+            assert_eq!(run.code, 0, "{}", run.err);
+            assert_eq!(requests(&d), ["https://b.test api_key 200"]);
+            assert_eq!(d.stored_json("api", "s"), rotated);
+            assert!(
+                d.run(&["context", "list", "api", "s"], "")
+                    .out
+                    .contains("for operation report")
+            );
+            continue;
+        }
+        assert_eq!(
+            fs::read_to_string(d.path("removed")).unwrap().trim(),
+            "removed the choices stored for operation report of api s"
+        );
+        assert_eq!(
+            requests(&d),
+            Vec::<String>::new(),
+            "move {moved}, sibling changed {rotate}, {}",
+            run.err
+        );
+        assert_eq!((run.code, run.out.as_str()), (3, ""), "{}", run.err);
+        assert!(
+            run.err.contains("was removed while ob asked"),
+            "{}",
+            run.err
+        );
+        if moved {
+            fs::rename(d.path("moved.json"), d.path("api")).unwrap();
+        }
+        assert_eq!(
+            d.stored_json("api", "s"),
+            if rotate { rotated } else { sibling }
+        );
+        assert!(
+            !d.run(&["context", "list", "api", "s"], "")
+                .out
+                .contains("for operation report")
+        );
     }
 }

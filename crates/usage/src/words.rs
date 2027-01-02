@@ -2,14 +2,18 @@
 //! to US77-068).
 use crate::{
     Binding, Class, Framing, Outline, Part, Refusal,
-    command::{Command, spelling, spellings},
+    command::Command,
     data::{At, Input, Slot},
-    value::{failed, is_unicode, kind, name},
+    value::{is_unicode, kind, name},
 };
-use ob_usage_reader::{Arg, DoubleDash, Flag};
 use openbindings::{JsonRef, JsonValue};
+use usage_plan::{Flag, FlagValue, Occurrence, PlanError, in_order};
 
 type Words = Vec<String>;
+
+/// The most bytes that counted flags add to one line, where a small number can ask for any
+/// number of words. A Mac gives a program no more for all its words and variables together.
+const COUNTED: usize = 1 << 20;
 
 /// The native input (US77-035).
 #[derive(Default)]
@@ -20,29 +24,187 @@ struct Native<'a> {
 }
 
 impl Binding<'_> {
-    pub(crate) fn words(
+    /// Every delivery fills the same single-valued place.
+    pub fn takes_at_most_one(&self) -> bool {
+        let Input::Map(places) = &self.data.input else {
+            return false;
+        };
+        places.iter().any(|p| {
+            matches!(p.slot, Slot::Whole { .. })
+                && match &p.at {
+                    At::Stdin => self.data.stdin == Some(Framing::Json),
+                    At::Arg(name) => self.command.argument(name).is_ok_and(|arg| !arg.var),
+                    At::Flag(name) => self
+                        .command
+                        .flag(name)
+                        .is_ok_and(|(flag, _)| !flag.var && !flag.count),
+                }
+        })
+    }
+
+    /// Check unconditional placements without manufacturing a sample input.
+    /// Conditional flags on optional stdin are checked when stdin is supplied.
+    pub(crate) fn check_fixed_values(&self) -> Result<(), Refusal> {
+        let Input::Map(places) = &self.data.input else {
+            return Ok(());
+        };
+        let required = places
+            .iter()
+            .any(|p| matches!(p.at, At::Stdin) && matches!(p.slot, Slot::Whole { required: true }));
+        for place in places {
+            let value = match &place.slot {
+                Slot::Const(v) => *v,
+                Slot::WithStdin(v) if required => *v,
+                _ => continue,
+            };
+            let check = || -> Result<(), Refusal> {
+                match &place.at {
+                    At::Flag(name) => {
+                        let (flag, _) = self.command.flag(name).map_err(Refusal::cannot)?;
+                        typed(flag, name, value, "")?;
+                    }
+                    At::Arg(name) => {
+                        let arg = self.command.argument(name).map_err(Refusal::cannot)?;
+                        texts(name, value, arg.var, "")?;
+                    }
+                    At::Stdin => {
+                        self.stdin(value)?;
+                    }
+                }
+                Ok(())
+            };
+            check().map_err(|e| match e.class {
+                Class::CannotBeSent => Refusal::new(Class::Unusable, e.message),
+                _ => e,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Build one command. A missing input still uses the absent-input mapping.
+    pub(crate) fn compose(
         &self,
-        input: Option<&JsonValue>,
+        inputs: &[JsonValue],
     ) -> Result<(Words, Option<Vec<u8>>), Refusal> {
+        let mut all = Native::default();
+        let mut bytes: Option<Vec<u8>> = None;
+        for index in 0..inputs.len().max(1) {
+            let next = self.contribution(inputs.get(index), index == 0, bytes.is_none())?;
+            all.flags.extend(next.flags);
+            all.args.extend(next.args);
+            if let Some(stdin) = next.stdin {
+                let part = self.stdin(stdin)?;
+                match &mut bytes {
+                    None => bytes = Some(part),
+                    Some(_) if self.data.stdin == Some(Framing::Json) => {
+                        return Err(Refusal::cannot(
+                            "two contributions would supply two JSON texts to one stdin",
+                        ));
+                    }
+                    Some(buffer) => {
+                        buffer.try_reserve(part.len()).map_err(|_| {
+                            Refusal::new(
+                                Class::NotSupported,
+                                "this host cannot hold the complete standard input",
+                            )
+                        })?;
+                        buffer.extend_from_slice(&part);
+                    }
+                }
+            }
+        }
+        let words = self.line(&all)?;
+        Ok((words, bytes))
+    }
+
+    fn contribution<'v>(
+        &'v self,
+        input: Option<&'v JsonValue>,
+        first: bool,
+        no_stdin_yet: bool,
+    ) -> Result<Native<'v>, Refusal> {
         if input.is_some_and(JsonValue::has_duplicate_names) {
             let message = "an object in the input has two members with one name";
             return Err(Refusal::cannot(message));
         }
-        let made;
         let native = match &self.data.input {
             Input::Same => native(input.map(JsonValue::view))?,
             Input::Map(places) => {
+                if self.data.closed {
+                    let allowed = self
+                        .data
+                        .placed()
+                        .ok_or_else(|| Refusal::cannot("invalid closed map"))?;
+                    let valid =
+                        input
+                            .and_then(|v| v.view().members())
+                            .is_some_and(|mut entries| {
+                                entries.all(|entry| {
+                                    entry
+                                        .name
+                                        .as_str()
+                                        .is_some_and(|key| allowed.contains(&*key))
+                                })
+                            });
+                    if !valid {
+                        let names = allowed.iter().copied().collect::<Vec<_>>().join(", ");
+                        let advice = if names.len() <= 256
+                            && names
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || " ,_-".contains(c))
+                        {
+                            format!("Use only {names}.")
+                        } else {
+                            "Use only the named members of the input map.".to_owned()
+                        };
+                        return Err(Refusal::cannot(format!(
+                            "expected a closed input object. {advice}"
+                        )));
+                    }
+                }
+                let pipe = no_stdin_yet
+                    && input.is_some_and(|v| {
+                        places.iter().any(|p| {
+                            matches!(p.at, At::Stdin)
+                                && match &p.slot {
+                                    Slot::Member(key) => v.get(key).is_some(),
+                                    Slot::Whole { .. } => true,
+                                    _ => false,
+                                }
+                        })
+                    });
                 let members = |value: &JsonValue| value.view().members().is_some();
-                if !input.is_none_or(members) {
-                    let message = "the input value must be an object, because input is a map";
+                if !input.is_none_or(members)
+                    && places
+                        .iter()
+                        .any(|p| matches!(p.slot, Slot::Member(_) | Slot::Nonempty(_)))
+                {
+                    let message =
+                        "the input value must be an object, because the map reads a member";
                     return Err(Refusal::cannot(message));
                 }
                 // Members that the map does not name are the caller's own affair (US77-038).
                 let mut native = Native::default();
                 for place in places {
                     let value = match &place.slot {
-                        Slot::Const(value) => Some(*value),
+                        Slot::Const(value) => first.then_some(*value),
+                        Slot::WithStdin(value) => pipe.then_some(*value),
+                        Slot::Whole { required: true } if input.is_none() => {
+                            return Err(Refusal::cannot("this command needs an input"));
+                        }
+                        Slot::Whole { .. } => input.map(JsonValue::view),
                         Slot::Member(name) => input.and_then(|value| value.get(name)),
+                        Slot::Nonempty(name) => {
+                            let item = input.and_then(|v| v.get(name));
+                            if item.is_some_and(|v| {
+                                v.elements().is_some_and(|mut e| e.next().is_none())
+                            }) {
+                                return Err(Refusal::cannot(
+                                    "an explicit selection must contain at least one item",
+                                ));
+                            }
+                            item
+                        }
                     };
                     let Some(value) = value else { continue };
                     match &place.at {
@@ -53,45 +215,63 @@ impl Binding<'_> {
                 }
                 native
             }
-            Input::Expression(text) => {
-                made = openbindings_jsonata::evaluate(text, input, &[]).map_err(|error| {
-                    let class = match error {
-                        openbindings_jsonata::Error::Failed => Class::CannotBeSent,
-                        _ => Class::NotSupported,
-                    };
-                    Refusal::new(class, failed("input", text, input, &error))
-                })?;
-                native(made.as_ref().map(JsonValue::view))?
-            }
         };
-        let words = self.line(&native)?;
-        let stdin = native.stdin.map(|value| self.stdin(value)).transpose()?;
-        Ok((words, stdin))
+        Ok(native)
     }
 
-    /// What every run has, and where a run has something of its input. The words are
-    /// in the order of a run, but `--` is not among them. A fixed value that no run
-    /// can have is left out: every call with it is refused.
+    // A dynamic stdin alone cannot change the option separators or argument
+    // terminators. Use the command planner even for required whole stdin,
+    // without inventing a delivered value. Conditional flags remain dynamic.
+    fn fixed_outline(&self) -> Option<Outline> {
+        let Input::Map(places) = &self.data.input else {
+            return None;
+        };
+        let mut native = Native::default();
+        let mut stdin = None;
+        for place in places {
+            match (&place.at, &place.slot) {
+                (At::Flag(name), Slot::Const(v)) => native.flags.push((name.clone(), *v)),
+                (At::Arg(name), Slot::Const(v)) => native.args.push((name.clone(), *v)),
+                (At::Stdin, Slot::Member(name)) => stdin = Some(Part::Member(name.to_string())),
+                (At::Stdin, Slot::Whole { .. }) => stdin = Some(Part::Input),
+                (At::Stdin, Slot::Const(v)) => {
+                    stdin = Some(Part::Fixed(String::from_utf8(self.stdin(*v).ok()?).ok()?))
+                }
+                _ => return None,
+            }
+        }
+        let words = self
+            .line(&native)
+            .ok()?
+            .into_iter()
+            .map(Part::Fixed)
+            .collect();
+        Some(Outline { words, stdin })
+    }
+
+    /// Show the actual words for a fixed map. A dynamic outline describes
+    /// sources of words in order. Its separators and repetitions can depend
+    /// on the supplied values. A fixed value no run can have is left out.
     pub fn outline(&self) -> Outline {
+        if let Some(outline) = self.fixed_outline() {
+            return outline;
+        }
         let command = &self.command;
         let fixed = |words: Result<Words, _>| -> Vec<_> {
             let words = words.unwrap_or_default().into_iter();
             words.map(Part::Fixed).collect()
         };
+        let mut room = COUNTED;
         let asks = self.reading.asks.iter();
         let mut flags: Vec<_> = asks
             .map(|(flag, value)| {
-                let words = written(command, flag, "", value.view(), "");
+                let words = written(command, flag, "", value.view(), "", &mut room);
                 (*flag, command.last(), fixed(words))
             })
             .collect();
         let (mut args, mut stdin, mut rest) = (Vec::new(), None, None);
         let places = match &self.data.input {
             Input::Map(places) => &places[..],
-            Input::Expression(text) => {
-                rest = Some(Part::Expression(text.clone().into_owned()));
-                &[]
-            }
             Input::Same => {
                 rest = Some(Part::Input);
                 &[]
@@ -105,8 +285,19 @@ impl Binding<'_> {
                         continue;
                     };
                     let words = match slot {
-                        Slot::Const(value) => fixed(written(command, flag, "", *value, "")),
-                        Slot::Member(name) => vec![Part::Fixed(spelling(flag)), member(name)],
+                        Slot::Const(value) => {
+                            fixed(written(command, flag, "", *value, "", &mut room))
+                        }
+                        Slot::Whole { .. } => vec![Part::WholeFlag(name.clone())],
+                        Slot::WithStdin(value) => written(command, flag, "", *value, "", &mut room)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(Part::WithStdin)
+                            .collect(),
+                        Slot::Member(key) | Slot::Nonempty(key) => vec![Part::Flag {
+                            flag: name.clone(),
+                            member: key.to_string(),
+                        }],
                     };
                     flags.push((flag, level, words));
                 }
@@ -115,10 +306,16 @@ impl Binding<'_> {
                         continue;
                     };
                     let words = match slot {
-                        Slot::Const(value) => fixed(texts("", *value, arg.var, None, "")),
-                        Slot::Member(name) => vec![member(name)],
+                        Slot::Const(value) => fixed(texts("", *value, arg.var, "")),
+                        Slot::Member(name) | Slot::Nonempty(name) => vec![member(name)],
+                        Slot::Whole { .. } => vec![Part::Input],
+                        Slot::WithStdin(_) => unreachable!("only flags can accompany stdin"),
                     };
                     args.push((arg, words));
+                }
+                (At::Stdin, Slot::Whole { .. }) => stdin = Some(Part::Input),
+                (At::Stdin, Slot::WithStdin(_) | Slot::Nonempty(_)) => {
+                    unreachable!("invalid stdin slot")
                 }
                 (At::Stdin, Slot::Member(name)) => stdin = Some(member(name)),
                 (At::Stdin, Slot::Const(value)) => {
@@ -129,7 +326,7 @@ impl Binding<'_> {
             }
         }
         let mut words = Vec::new();
-        for (level, command) in command.chain.iter().enumerate() {
+        for (level, command) in command.chain().iter().enumerate() {
             words.extend(command.path.last().cloned().map(Part::Fixed));
             for flag in in_order(&command.flags) {
                 let given = flags.iter().filter(|(_, at, _)| *at == level);
@@ -157,22 +354,6 @@ impl Binding<'_> {
         })
     }
 
-    /// How the binding can make text of the number that it puts `at` a place.
-    fn way_out(&self, at: &str) -> String {
-        match &self.data.input {
-            Input::Same => String::new(),
-            Input::Expression(_) => ": $string in the binding's input makes it text".into(),
-            Input::Map(_) => {
-                let member = self.data.member(at).and_then(in_expression);
-                member.map_or_else(String::new, |member| {
-                    format!(
-                        ": with an expression for input, the binding can give $string({member})"
-                    )
-                })
-            }
-        }
-    }
-
     /// The bytes of standard input (US77-066).
     fn stdin(&self, value: JsonRef<'_>) -> Result<Vec<u8>, Refusal> {
         if !is_unicode(value) {
@@ -183,8 +364,9 @@ impl Binding<'_> {
         }
         let text = value.as_str().ok_or_else(|| {
             let kind = kind(value);
-            let hint = "set stdinFraming to json to send JSON";
-            Refusal::cannot(format!("stdin must be text, and it is {kind}: {hint}"))
+            Refusal::cannot(format!(
+                "supply text for every stdin contribution (this value is {kind})"
+            ))
         })?;
         Ok(text.into_owned().into_bytes())
     }
@@ -192,298 +374,99 @@ impl Binding<'_> {
     /// The words after the program's name, in order (US77-058).
     fn line(&self, native: &Native<'_>) -> Result<Words, Refusal> {
         let command = &self.command;
-        let (me, last, said) = (command.me(), command.last(), command.said());
-        let cannot = |message| Err(Refusal::cannot(message));
 
-        let mut placed = Vec::new();
+        let mut values: Vec<Occurrence<'_>> = Vec::new();
+        // The binding controls the output. The native planner knows only which
+        // flag to set, never how an operation chose it.
+        let mut flags = Vec::new();
         for (name, value) in &native.flags {
-            let (flag, level) = command.flag(name).map_err(Refusal::cannot)?;
+            let (flag, _) = command.flag(name).map_err(Refusal::cannot)?;
             if command.selects(flag) {
-                return cannot(format!(
+                return Err(Refusal::cannot(format!(
                     "flags.{name} chooses the output: use the binding's format instead"
-                ));
+                )));
             }
-            placed.push((flag, level, *value));
+            flags.push((flag, *value));
         }
-        for (flag, value) in &self.reading.asks {
-            placed.push((flag, last, value.view()));
-        }
-        let mut given: Vec<Given<'_>> = Vec::new();
-        for (flag, level, value) in placed {
+        flags.extend(
+            self.reading
+                .asks
+                .iter()
+                .map(|(flag, value)| (*flag, value.view())),
+        );
+        let mut by_flag = std::collections::BTreeMap::<_, usize>::new();
+        for (flag, value) in flags {
             let at = format!("flags.{}", flag.name);
-            if let Some(unclear) = &flag.unclear {
-                return cannot(format!("{unclear}, and it could change what {said} means"));
-            }
-            let words = written(command, flag, &at, value, &self.way_out(&at))?;
-            let Some(first) = words.first() else {
-                continue;
-            };
-            let above = command.chain[level];
-            if level < last && above.args_conflicts_with_subcommands {
-                let program = std::slice::from_ref(&command.cli.bin);
-                let above = [program, &above.path].concat().join(" ");
-                return cannot(format!(
-                    "{at} cannot be given here: {above} does not take it together with a command of its own"
-                ));
-            }
-            // The flag that the tool takes this word for (US77-064).
-            let meant = above.flags.iter().find(|flag| means(first, flag));
-            if let Some(meant) = meant.filter(|meant| !std::ptr::eq(*meant, flag)) {
-                return cannot(format!(
-                    "{at} cannot be given here: in {said}, {} means {}",
-                    spelling(flag),
-                    meant.name
-                ));
-            }
-            given.push(Given {
-                flag,
-                level,
-                at,
-                words,
-            });
-        }
-        for one in &given {
-            for other in &given {
-                let mut replaced = one.flag.overrides.iter();
-                if !std::ptr::eq(one.flag, other.flag)
-                    && replaced.any(|text| spellings(other.flag).any(|spelling| spelling == *text))
+            let value = typed(flag, &at, value, "")?;
+            // Collect only text repetitions declared by the command. A flag
+            // selected by the binding's output format occurs once per command.
+            if let Some(&index) = by_flag.get(&std::ptr::from_ref(flag)) {
+                if flag.count
+                    && let Occurrence::Declared(_, FlagValue::Count(prior)) = &mut values[index]
+                    && let FlagValue::Count(n) = &value
                 {
-                    return cannot(format!(
-                        "{} and {} override each other: give only one",
-                        one.at, other.at
-                    ));
+                    // A saturated total always exceeds the native planner's byte cap.
+                    *prior = prior.saturating_add(*n);
+                    continue;
                 }
-            }
-        }
-        let is_given = |flag: &Flag| given.iter().any(|given| std::ptr::eq(given.flag, flag));
-        // Such a flag stands alone, so nothing else is needed (US77-049).
-        let alone = (given.iter()).any(|given| given.flag.exclusive || given.flag.action);
-        // US77-049 applies to declarations here, even when a parent uses the same flagset.
-        for flag in me.flags.iter().take(me.declared_flags) {
-            let supplied = command.other_source(flag, None).is_some();
-            if flag.required && !alone && !supplied && !is_given(flag) {
-                let at = format!("flags.{}", flag.name);
-                return cannot(format!("{said} needs {at}{}", self.whence(&at)));
-            }
-        }
-        let args = self.args(&native.args, alone)?;
-
-        let mut line = Vec::new();
-        for (level, command) in command.chain.iter().enumerate() {
-            line.extend(command.path.last().cloned());
-            for flag in in_order(&command.flags) {
-                let given = given.iter().filter(|given| given.level == level);
-                for given in given.filter(|given| std::ptr::eq(given.flag, flag)) {
-                    line.extend_from_slice(&given.words);
+                if flag.var
+                    && let Occurrence::Declared(_, FlagValue::Values(prev)) = &mut values[index]
+                    && let FlagValue::Values(more) = value
+                {
+                    prev.extend(more);
+                    continue;
                 }
+                return Err(Refusal::cannot(format!(
+                    "{at} cannot take two settings in one command"
+                )));
             }
+            by_flag.insert(std::ptr::from_ref(flag), values.len());
+            values.push(Occurrence::Declared(flag, value));
         }
-        line.extend(args);
-        // Usage finds the called command first, so its word counts before the command's name too.
-        if let Some(word) = me.restart_token.as_ref().filter(|word| line.contains(word)) {
-            return cannot(format!(
-                "a value is {word}, the word that starts the arguments again"
-            ));
-        }
-        Ok(line)
-    }
-
-    /// The words of the arguments, with `--` where it belongs (US77-060 to
-    /// US77-063), or why one would not land where it was given (US77-064).
-    fn args(&self, native: &[(String, JsonRef<'_>)], alone: bool) -> Result<Words, Refusal> {
-        let command = &self.command;
-        let (me, said) = (command.me(), command.said());
-        let cannot = |message| Err(Refusal::cannot(message));
-
-        let mut got: Vec<(&Arg, Words)> = Vec::new();
-        for (name, value) in native {
-            let (arg, at) = (
-                command.argument(name).map_err(Refusal::cannot)?,
-                format!("args.{name}"),
-            );
+        let mut by_arg = std::collections::BTreeMap::<&String, usize>::new();
+        for (name, value) in &native.args {
+            let arg = command.argument(name).map_err(Refusal::cannot)?;
             if let Some(refusal) = &arg.refusal {
                 return Err(refusal.clone().into());
             }
-            if me.external_subcommand {
-                let message = format!(
-                    "{at} could be the name of another program that {said} runs: external_subcommand is not supported with an argument"
-                );
-                return Err(Refusal::new(Class::Excluded, message));
-            }
-            let split = arg.delimiter.filter(|_| !me.dont_delimit_trailing_values);
-            let words = texts(&at, *value, arg.var, split, &self.way_out(&at))?;
-            if let Some(end) = arg
-                .value_terminator
-                .as_ref()
-                .filter(|end| words.contains(end))
-            {
-                return cannot(format!("{at} contains the word {end}, which ends the list"));
-            }
-            if let Some(most) = arg.var_max.filter(|most| words.len() > *most) {
-                return cannot(format!(
-                    "{at} takes at most {most} values, and it has {}",
-                    words.len()
-                ));
-            }
-            if !words.is_empty() {
-                got.push((arg, words));
-            }
-        }
-        let words_of = |arg: &Arg| {
-            let mut got = got.iter();
-            got.find(|(given, _)| std::ptr::eq(*given, arg))
-                .map(|(_, words)| words)
-        };
-        let mine: Vec<_> = me.args.iter().filter(|arg| arg.sigil.is_none()).collect();
-        for (i, arg) in mine.iter().enumerate() {
-            let left_out = !got.is_empty() && words_of(arg).is_none();
-            if left_out && me.allow_missing_positional && mine[i..].iter().any(|a| a.required) {
-                let message = format!(
-                    "{said} can skip an argument, and this call leaves out args.{}: allow_missing_positional is not supported",
-                    arg.name
-                );
-                return Err(Refusal::new(Class::Excluded, message));
-            }
-        }
-        for arg in &mine {
-            let supplied = !arg.default.is_empty() || !arg.env.is_empty();
-            if arg.required && !alone && !supplied && words_of(arg).is_none() {
-                let at = format!("args.{}", arg.name);
-                return cannot(format!("{said} needs {at}{}", self.whence(&at)));
-            }
-        }
-
-        // Go through the arguments as Usage does.
-        let marked: Vec<_> = (mine.iter())
-            .filter(|arg| arg.double_dash == DoubleDash::Required)
-            .collect();
-        // `--` goes before this one.
-        let jump = marked.iter().find(|arg| words_of(arg).is_some());
-        let (mut before, mut after): (Vec<Placed<'_>>, Words) = (Vec::new(), Vec::new());
-        let (mut full, mut skipped, mut automatic) = (None, None, None);
-        for arg in &mine {
-            let at = format!("args.{}", arg.name);
-            let Some(words) = words_of(arg) else {
-                skipped.get_or_insert(at);
-                continue;
-            };
-            let jumps = jump.is_some_and(|jump| std::ptr::eq(**jump, *arg));
-            if jumps {
-                if !std::ptr::eq(*marked[0], *arg) {
-                    return cannot(format!(
-                        "{at} cannot be given without args.{}, which comes first",
-                        marked[0].name
-                    ));
+            let at = format!("args.{name}");
+            let words = texts(&at, *value, arg.var, "")?;
+            if let Some(&index) = by_arg.get(name) {
+                if arg.var
+                    && let Occurrence::Argument(_, previous) = &mut values[index]
+                {
+                    previous.extend(words);
+                    continue;
                 }
-                if let Some(automatic) = automatic {
-                    return cannot(format!(
-                        "{at} cannot be given after {automatic}, which takes the words that follow"
-                    ));
-                }
-                (full, skipped) = (None, None);
+                return Err(Refusal::cannot(format!(
+                    "{at} takes one argument, and two were supplied"
+                )));
             }
-            if let Some(full) = full {
-                return cannot(format!(
-                    "{at} cannot be given after {full}, which takes the words that follow"
-                ));
-            }
-            if let Some(skipped) = skipped {
-                return cannot(format!(
-                    "{at} cannot be given without {skipped}, which comes first"
-                ));
-            }
-            (full, skipped) = (None, None);
-            let quiet = automatic.is_some();
-            let quiets = arg.double_dash == DoubleDash::Automatic;
-            if quiets {
-                automatic = Some(at.clone());
-            }
-            if arg.var && Some(words.len()) != arg.var_max {
-                full = Some(at.clone());
-            }
-            if jumps || !after.is_empty() {
-                after.extend_from_slice(words);
-                continue;
-            }
-            for (i, word) in words.iter().enumerate() {
-                // Options are not read after a value of an automatic argument.
-                let quiet = quiet || quiets && i > 0;
-                before.push(Placed {
-                    at: at.clone(),
-                    word,
-                    quiet,
-                    splits: arg
-                        .delimiter
-                        .is_some_and(|delimiter| word.contains(delimiter))
-                        && !(quiet && quiets),
-                });
-            }
+            by_arg.insert(name, values.len());
+            values.push(Occurrence::Argument(name, words));
         }
-
-        let risky = (before.iter().enumerate()).find(|(i, placed)| self.misread(*i == 0, placed));
-        if let (Some((_, placed)), Some(marked)) = (risky, marked.first()) {
-            return cannot(format!(
-                "{} would be misread without a -- before it, and that -- belongs to args.{}",
-                placed.at, marked.name
-            ));
-        }
-        let separator = || "--".to_owned();
-        let before = before.iter().map(|placed| placed.word.clone());
-        Ok(match risky {
-            Some(_) => std::iter::once(separator()).chain(before).collect(),
-            None if after.is_empty() => before.collect(),
-            None => before.chain([separator()]).chain(after).collect(),
+        command.plan(values, COUNTED).map_err(|why| match why {
+            PlanError::Missing { name, message } => {
+                Refusal::cannot(format!("{message}{}", self.whence(&name)))
+            }
+            other => other.into(),
         })
     }
+}
 
-    /// Whether the tool would take a word for something else than a value (US77-061).
-    fn misread(&self, first: bool, placed: &Placed<'_>) -> bool {
-        let (me, word) = (self.command.me(), placed.word);
-        if word == "--" || placed.splits {
-            return true;
+impl From<PlanError> for Refusal {
+    fn from(error: PlanError) -> Self {
+        match error {
+            PlanError::Unsupported(message) => Self::new(Class::Excluded, message),
+            PlanError::Ambiguous(message) => Self::new(Class::NotSupported, message),
+            PlanError::UnknownSetting(at) => Self::cannot(format!(
+                "{at} cannot be switched off: a setting this kind cannot read can switch it on, and the file gives no way to say off"
+            )),
+            PlanError::Invalid(message) | PlanError::Missing { message, .. } => {
+                Self::cannot(message)
+            }
         }
-        if placed.quiet {
-            return false;
-        }
-        let sigils = self.command.chain.iter().flat_map(|command| &command.args);
-        let mut sigils = sigils.filter_map(|arg| arg.sigil.as_deref());
-        let mut below = self.command.cli.commands.iter().filter(|command| {
-            let above = command.path.split_last();
-            above.is_some_and(|(_, above)| above == me.path)
-        });
-        let names_command = (first || me.subcommand_precedence_over_arg)
-            && below
-                .clone()
-                .any(|command| command.path.last() == Some(word) || command.aliases.contains(word));
-        word.starts_with('-') && word.len() > 1
-            || sigils.any(|sigil| word.starts_with(sigil))
-            || names_command
-            || first && word == "help" && below.next().is_some()
     }
-}
-
-/// The flags of one level in the order of the line. One from above that is global is
-/// written at the last level.
-fn in_order(flags: &[Flag]) -> impl Iterator<Item = &Flag> {
-    let own = flags.iter().filter(|flag| !flag.global);
-    own.chain(flags.iter().filter(|flag| flag.global))
-}
-
-/// A flag that a call gives, and its words.
-struct Given<'a> {
-    flag: &'a Flag,
-    level: usize,
-    at: String,
-    words: Words,
-}
-
-/// One word of an argument.
-struct Placed<'a> {
-    at: String,
-    word: &'a String,
-    quiet: bool,
-    /// Whether the tool would split it at a delimiter, unless `--` comes before it.
-    splits: bool,
 }
 
 fn native(value: Option<JsonRef<'_>>) -> Result<Native<'_>, Refusal> {
@@ -518,98 +501,66 @@ fn native(value: Option<JsonRef<'_>>) -> Result<Native<'_>, Refusal> {
     }
 }
 
-/// A member's name as an expression has it, if it can have it.
-fn in_expression(name: &str) -> Option<String> {
-    let mut letters = name.chars();
-    let plain = letters
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && letters.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !matches!(
-            name,
-            "and" | "or" | "in" | "true" | "false" | "null" | "function"
-        );
-    match (plain, name.contains('`')) {
-        (true, _) => Some(name.to_owned()),
-        (false, false) => Some(format!("`{name}`")),
-        (false, true) => None,
-    }
-}
-
-/// Whether a tool that reads `word` as an option takes it for this flag.
-fn means(word: &str, flag: &Flag) -> bool {
-    let name = word.split_once('=').map_or(word, |(name, _)| name);
-    let mut letters = word.chars().skip(1);
-    let letter = letters.next().filter(|letter| *letter != '-');
-    spellings(flag).any(|spelling| spelling == name)
-        || letter.is_some_and(|letter| flag.short.contains(&letter))
-}
-
 /// The words of one flag, none if it is not given (US77-045, US77-047, US77-059).
+/// `room` is what is left of [`COUNTED`].
 pub fn written(
     command: &Command<'_>,
     flag: &Flag,
     at: &str,
     value: JsonRef<'_>,
     way_out: &str,
+    room: &mut usize,
 ) -> Result<Words, Refusal> {
+    let value = typed(flag, at, value, way_out)?;
+    Ok(command.flag_words(flag, value, room)?)
+}
+
+fn typed(flag: &Flag, at: &str, value: JsonRef<'_>, way_out: &str) -> Result<FlagValue, Refusal> {
     if let Some(refusal) = &flag.refusal {
         return Err(refusal.clone().into());
     }
-    let spelling = spelling(flag);
-    let Some(arg) = &flag.arg else {
-        return match (value.as_bool(), kind(value)) {
-            (Some(true), _) => Ok(vec![spelling]),
-            (None, "null") => Err(null(at)),
-            (None, _) => Err(Refusal::cannot(format!(
-                "{at} is a switch: it must be true or false"
-            ))),
-            (Some(false), _) => {
-                if let Some(off) = &flag.negate {
-                    return Ok(vec![off.clone()]);
-                }
-                if flag.bool_value && !flag.long.is_empty() {
-                    return Ok(vec![format!("{spelling}=false")]);
-                }
-                match command.other_source(flag, Some("false")) {
-                    None => Ok(Vec::new()),
-                    Some(what) => Err(Refusal::cannot(format!(
-                        "{at} cannot be switched off: {what} can switch it on, and the file gives no way to say off"
-                    ))),
-                }
-            }
-        };
-    };
-    let mut words = Vec::new();
-    for text in texts(at, value, flag.var, arg.delimiter, way_out)? {
-        let dash = text.starts_with('-') && text.len() > 1;
-        if flag.require_equals {
-            words.push(format!("{spelling}={text}"));
-        } else if dash && arg.double_dash != DoubleDash::Automatic {
-            let equals = if flag.long.is_empty() { "" } else { "=" };
-            words.push(format!("{spelling}{equals}{text}"));
-        } else {
-            words.extend([spelling.clone(), text]);
-        }
+    if flag.count {
+        return times(at, value).map(FlagValue::Count);
     }
-    Ok(words)
+    if flag.arg.is_some() {
+        return texts(at, value, flag.var, way_out).map(FlagValue::Values);
+    }
+    match (value.as_bool(), kind(value)) {
+        (Some(b), _) => Ok(FlagValue::Switch(b)),
+        (None, "null") => Err(null(at)),
+        (None, _) => Err(Refusal::cannot(format!(
+            "{at} is a switch: it must be true or false"
+        ))),
+    }
+}
+
+/// How often a value says that a flag is given (US77-045), or the most there is for a
+/// larger number.
+fn times(at: &str, value: JsonRef<'_>) -> Result<usize, Refusal> {
+    if kind(value) == "null" {
+        return Err(null(at));
+    }
+    let whole = value.as_number().filter(|number| number.is_integer());
+    // Its text, so that a small token such as 1e1000000000 stays small, and -0 is 0.
+    let small = whole.and_then(|number| number.canonical_text(20)?.parse().ok());
+    let below = value
+        .number_text()
+        .is_some_and(|text| text.starts_with('-'));
+    match (whole, small) {
+        (_, Some(times)) => Ok(times),
+        (Some(_), None) if !below => Ok(usize::MAX),
+        _ => Err(Refusal::cannot(format!(
+            "{at} counts how often the flag is given: it must be a whole number from 0 up"
+        ))),
+    }
 }
 
 /// The texts of a value that takes one, or several if `many` (US77-045, US77-051).
 /// `way_out` follows the refusal of a number, true or false.
-fn texts(
-    at: &str,
-    value: JsonRef<'_>,
-    many: bool,
-    delimiter: Option<char>,
-    way_out: &str,
-) -> Result<Words, Refusal> {
+fn texts(at: &str, value: JsonRef<'_>, many: bool, way_out: &str) -> Result<Words, Refusal> {
     let one = |value: JsonRef<'_>, way_out: &str| {
         let kind = kind(value);
         let why = match value.as_str() {
-            Some(text) if text.contains('\0') => {
-                format!("{at} contains a zero byte, which a command line cannot carry")
-            }
             Some(text) => return Ok(text.into_owned()),
             None if kind == "null" => return Err(null(at)),
             None if kind == "text" => format!("{at} is not valid Unicode text"),
@@ -630,13 +581,6 @@ fn texts(
             .map(|one_of| one(one_of, ""))
             .collect::<Result<_, _>>()?,
     };
-    if let Some(delimiter) = delimiter
-        && texts.iter().any(|text| text.contains(delimiter))
-    {
-        return Err(Refusal::cannot(format!(
-            "{at} contains {delimiter}, where the program would split it"
-        )));
-    }
     Ok(texts)
 }
 
@@ -649,27 +593,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_forwarding_and_presence() {
+        let cli = crate::read(br#"bin "post"; flag "--input <value>"; flag "--exact""#).unwrap();
+        let data = JsonValue::parse(r#"{"stdinFraming":"json","input":{"flags":{"exact":{"const":true},"input":{"withStdin":"-"}},"stdin":{"whole":true}}}"#).unwrap();
+        let binding = Binding::new(&cli, Some(data.view())).unwrap();
+        let (words, stdin) = binding.compose(&[]).unwrap();
+        assert_eq!(words, ["--exact"]);
+        assert!(stdin.is_none());
+        for value in ["null", "false", "[]", "1e400", r#"{"id":9007199254740993}"#] {
+            let input = JsonValue::parse(value).unwrap();
+            let (words, stdin) = binding.compose(std::slice::from_ref(&input)).unwrap();
+            assert!(words.iter().any(|word| word == "--input"));
+            assert_eq!(stdin.unwrap(), value.as_bytes());
+            assert!(binding.compose(&[input.clone(), input]).is_err());
+        }
+    }
+
+    #[test]
     fn a_refused_value_names_the_member_and_the_way_out() {
         let file = r#"bin "tally"; cmd "add" { flag "--by <by>"; flag "--at <at>" required=#true; arg "<name>" }"#;
-        let cli = ob_usage_reader::read(file.as_bytes()).unwrap();
+        let cli = usage_plan::read(file.as_bytes()).unwrap();
         let said = |binding: &str, input: &str| {
             let binding = JsonValue::parse(binding).unwrap();
             let binding = Binding::new(&cli, Some(binding.view())).unwrap();
             let input = JsonValue::parse(input).unwrap();
-            binding.words(Some(&input)).unwrap_err().message
+            binding
+                .compose(std::slice::from_ref(&input))
+                .unwrap_err()
+                .message
         };
         let map = r#"{"command": "add", "input": {"flags": {"by": "how many", "at": "when"}, "args": {"name": "who"}}}"#;
-        let expression = r#"{"command": "add", "input": "{'flags': $}"}"#;
         for (binding, input, message) in [
             (
                 map,
                 r#"{"how many": 3, "when": "now", "who": "a"}"#,
-                "flags.by must be text, and it is a number: with an expression for input, the binding can give $string(`how many`)",
+                "flags.by must be text, and it is a number",
             ),
             (
                 map,
                 r#"{"when": "now", "who": true}"#,
-                "args.name must be text, and it is true or false: with an expression for input, the binding can give $string(who)",
+                "args.name must be text, and it is true or false",
             ),
             (
                 map,
@@ -687,12 +650,6 @@ mod tests {
                 "flags.at must be text, and it is an object",
             ),
             (
-                expression,
-                r#"{"by": 3, "at": "now"}"#,
-                "flags.by must be text, and it is a number: $string in the binding's input makes it text",
-            ),
-            (expression, r#"{"by": "3"}"#, "tally add needs flags.at"),
-            (
                 r#"{"command": "add"}"#,
                 r#"{"flags": {"by": 3}}"#,
                 "flags.by must be text, and it is a number",
@@ -700,7 +657,14 @@ mod tests {
         ] {
             assert_eq!(said(binding, input), message, "{input}");
         }
-        assert_eq!(in_expression("in").unwrap(), "`in`");
-        assert_eq!(in_expression("a`b"), None);
+    }
+    #[test]
+    fn legacy_programs_are_not_reinterpreted() {
+        let cli = crate::read(br#"bin "post""#).unwrap();
+        for part in ["input", "output", "failure"] {
+            let text = format!(r#"{{"{part}":"$$"}}"#);
+            let data = JsonValue::parse(&text).unwrap();
+            assert!(Binding::new(&cli, Some(data.view())).is_err());
+        }
     }
 }

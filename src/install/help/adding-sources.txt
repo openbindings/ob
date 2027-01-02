@@ -1,12 +1,9 @@
 Source descriptions and replacement
 
-ob source add asks the kind for its source-data schema (what ob kind <kind>
-shows) and fills it from --data or, at a terminal, from what you enter for the
-schema's titled branches and members. It then has the kind check the entry and
-return the one the kind stands behind, completed as the kind defines (a
-description fetched and embedded, a server's name read, a default filled), and
-writes that. What the data means is the kind's. ob records what the kind
-returns, and warns when its data fails the kind's own schema.
+ob source add uses the kind's source-data schema (see ob kind <kind>).
+It takes --data or prompts at a terminal. The kind checks and may complete
+the data, e.g. by fetching a description or filling a default. ob writes
+the returned data and warns if it fails the kind's schema.
 
 --kind names the kind, and a name close to a supported kind, such as openapi,
 gets a did-you-mean. Without it, at a terminal, ob lists the kinds it supports
@@ -18,15 +15,12 @@ if its sources carry data, --data. A kind with no source-data schema takes no
 --data. ob records the description the kind's check derives, if any. Write a
 description of your own in your editor.
 
---from reads a description from a URL, a file or standard input and adds it
-under the built-in kind that recognises it. For example, the built-in OpenAPI
-kinds read JSON or YAML and select the kind by its openapi or swagger version,
-so a 3.2 description gets local.openapi-3.2.r4 and a Swagger 2.0 one gets
-local.openapi-2.0.r3. A --kind must read that version. A refresh moves a source
-from 3.2, or to or from 2.0, only by --kind. The retired local.openapi-3.2.r3
-is unsupported (ob help openapi). ob reads a URL with no credentials. It takes
-only a complete 200 response. For a description that requires sign-in, use a
-tool that can sign in and pass its result to --from -. The data is the
+--from reads a URL, file or standard input. OpenAPI JSON or YAML selects a
+kind by version, e.g. local.openapi-3.2.r5 or local.openapi-2.0.r4 (Swagger).
+An explicit --kind must match. Use it to move from 3.2 or to or from 2.0.
+Migrate retired local.openapi-3.2.r3 and r4 (ob help openapi). A URL needs
+a complete 200 reply without credentials. For sign-in, use another tool and
+pass its result to --from -. The data is the
 description's JSON value and its location. --location sets that location for any
 --from input. For a URL, the default is the URL that served the description
 after redirects. ob warns of a location with a query, which the document stores;
@@ -40,7 +34,12 @@ FILE and --location. The URI is absolute or relative to --location, without
 query, fragment, @ or =. FILE names a regular local file from your working
 directory. ob refuses --resource for some layouts, such as Swagger 2.0 or server
 declarations on referenced paths or operations, and asks for a reviewed bundle.
-A Usage 7.7 file of a command-line program becomes a local.usage-7.7.r1 source,
+Review servers and location before replacing a source. A server can
+remove the need for a base URL or change hosts after a redirect or move.
+--dry-run writes nothing. A later fetch can differ. To keep what you
+reviewed, use a local copy and its intended --location.
+
+A Usage 7.7 file of a command-line program becomes a local.usage-7.7.r2 source,
 its text as it is, with no --location. You write the operations and bindings.
 For an MCP server, see ob help kind-support, and give --kind local.mcp.r1 and
 --data '{"server":{"url":"https://example.com/mcp"}}'. A pull offers its tools.
@@ -63,8 +62,8 @@ data are unchanged, and never the old entry's context for a changed one.
 Otherwise --context gives it for this attempt, or ob asks at a terminal
 and offers to store the answer against the exact entry it writes;
 without a terminal it stops (exit 3) with a hint to give it with
---context @FILE. A check through a delegate gets neither: the delegate
-acquires its own context (ob help delegation). Before a check that runs
+--context @FILE. A registered provider gets neither and acquires its
+own context (ob help delegation). Before a check that runs
 something, such as starting a server to read it, ob says what the kind's
 check does and asks; --yes answers for a script.
 
@@ -87,9 +86,9 @@ server or place to sign in is another, or where ob cannot tell. ob says why.
 
 On refresh, even in a dry run, ob compares preflights using stored choices. It
 asks no questions and only checks kinds whose preflight sends nothing, such as
-built-in OpenAPI. Graphs are skipped, and delegates, which acquire their own
-context. In JSON, contextChanges lists the source, operation, binding and
-status. New context needs include an ob context set command. With OB_PROFILE
+built-in OpenAPI. Graphs and registered providers are skipped.
+In JSON, contextChanges lists the source, operation, binding and status.
+New context needs include an ob context set command. With OB_PROFILE
 set, this previews the change. Check the profile before omitting --dry-run. If
 the comparison fails, the status is unknown. currentContextRequired: true means
 preflight needs context, possibly a choice. It may have needed it before. A
@@ -107,13 +106,12 @@ current reviewed copies of the files. ob kind <kind> lists the kind's forms.
 
 The document gains one source and no operations or bindings; ob source pull
 adds those, and a hint gives that command. Add needs this ob to support the
-kind for check, built in or through a delegate, and ob kind lists what each
+kind for check, built in or through a provider, and ob kind lists what each
 kind supports. Any other kind is refused, and the hint says to write the entry
 in your editor, unchecked (ob validate --kinds checks the data of a kind ob can
 ask about, and gives another no verdict); a kind's name close to one this ob
-supports keeps its did-you-mean. The built-in OpenAPI kinds are previews under
-private names. How their operations take input, report errors and use
-credentials may change. A changed kind takes a new name.
+supports keeps its did-you-mean. Use ob kind to see the exact names
+this installation supports. Check the kind before changing a source.
 
 --pull runs ob source pull's plain pull of the source in the same write, once
 its check passes, and the add ends with the pull's exit status. It writes the

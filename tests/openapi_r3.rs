@@ -196,7 +196,7 @@ fn both_editions_add_pull_describe_and_are_suggested() {
         let described = work.run(&["kind", kind, "-F", "json"], 0);
         let info: Value = serde_json::from_slice(&described.stdout).unwrap();
         assert_eq!(info["kind"], kind);
-        assert_eq!(info["preview"], true);
+        assert!(info.get("preview").is_none());
         assert_eq!(info["supports"].as_array().unwrap().len(), 3);
         work.run(&["init", "sample.obi.json", "--name", version], 0);
         work.file("source.json", json!({"document":description}).to_string());
@@ -507,7 +507,7 @@ fn validate_locates_static_problems_and_warns_of_profiles_and_unreadable_sources
     }
     for name in ["input", "output", "failure"] {
         assert!(
-            !report.contains(&format!("/bindings/{name}Expr/data/{name}")),
+            report.contains(&format!("/bindings/{name}Expr/data/{name}")),
             "{report}"
         );
     }
@@ -609,7 +609,7 @@ fn check_previews(selected: &str, other: &str) {
     );
     run(selected, &set);
     let list = ["context", "list", "doc", "api", "-Fjson"];
-    let preview = ["context", "remove", "--dry-run", "--", "doc", "api"];
+    let preview = ["context", "remove", "--dry-run", "--", "./doc", "api"];
     let check = |reason: &str| {
         for args in [&list[..4], &list[..]] {
             let out = run(selected, args);
@@ -621,7 +621,12 @@ fn check_previews(selected: &str, other: &str) {
                 )),
                 "{printed}"
             );
-            for hidden in ["password", "private-value", "ob context remove doc"] {
+            for hidden in [
+                "password",
+                "private-value",
+                "ob context remove doc",
+                "ob context remove ./doc",
+            ] {
                 assert!(!printed.contains(hidden), "{printed}");
             }
         }
@@ -645,7 +650,7 @@ fn check_previews(selected: &str, other: &str) {
             .unwrap();
         expect(&legacy, 0);
         assert_eq!(legacy.stdout, run(selected, &list).stdout);
-        assert!(notes(&legacy).contains("ob context remove doc api removes stale context"));
+        assert!(notes(&legacy).contains("ob context remove ./doc api removes stale context"));
     }
     let before = run(other, &list).stdout;
     let report: Value = serde_json::from_slice(&before).unwrap();
@@ -1250,7 +1255,7 @@ fn replacing_source_data_and_checking_pulled_bindings_answer_different_questions
         0,
     );
     assert!(
-        notes(&dry_run).contains("warning: the source add would leave 1 binding of source api failing local.openapi-3.1.r3's check, so a call through it is refused\n  binding read.api: the embedded OpenAPI document has no path /read (at /bindings/read.api/data/path)\n"),
+        notes(&dry_run).contains("warning: the source add would leave 1 binding of source api failing local.openapi-3.1.r4's check, so a call through it is refused\n  binding read.api: the embedded OpenAPI document has no path /read (at /bindings/read.api/data/path)\n"),
         "{}",
         notes(&dry_run)
     );
@@ -1285,15 +1290,15 @@ fn live_refusal_uses_the_actual_input_and_keeps_portable_error_data_empty() {
     );
 }
 
-/// A binding takes one input value a call; a second is refused before
+/// Two values compete for the same header. The call is refused before
 /// anything is sent, and ob shows the reason from the actual attempt.
 #[test]
-fn a_second_input_value_is_refused_with_its_reason_and_class() {
+fn conflicting_headers_are_refused_with_their_reason_and_class() {
     let work = Work::new();
     let doc = document(
         KIND_31,
         json!({"document":api(
-            "3.1.0", "https://example.test", json!({"/read":{"get":get()}}),
+            "3.1.0", "https://example.test", json!({"/read":{"get":{"parameters":[{"in":"header","name":"X-Mode","schema":{"type":"string"}}],"responses":{"204":{"description":"Done"}}}}}),
         )}),
         json!({"path":"/read","method":"get"}),
     );
@@ -1303,14 +1308,14 @@ fn a_second_input_value_is_refused_with_its_reason_and_class() {
         "sample.obi.json",
         "read",
         "--input",
-        "{}",
+        r#"{"header":{"X-Mode":"a"}}"#,
         "--input",
-        "{}",
+        r#"{"header":{"X-Mode":"b"}}"#,
     ];
     let result = work.run(&args, 3);
     assert_eq!(
         notes(&result),
-        "using binding read.http\nerror: read.http refused the call: second-input: The call received a second input value. Supply at most one value (OA31-037). (ERR_REFUSED)\n  refusal class: cannotBeSent\n  the call was not sent\nhint: supply at most one value with --input\n"
+        "using binding read.http\nerror: read.http refused the call: second-input: The contributions assign the same request slot more than once. Supply it once. (ERR_REFUSED)\n  refusal class: cannotBeSent\n  the call was not sent\nhint: correct the conflicting contributions in --input\n"
     );
 }
 
@@ -1450,8 +1455,8 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             )
             .to_string(),
         );
-        work.run(&["runtime", "remove", "saved"], 0);
-        work.run(&["runtime", "register", "saved", "doc"], 0);
+        work.run(&["shortcut", "remove", "saved"], 0);
+        work.run(&["shortcut", "add", "saved", "./doc"], 0);
         for options in [&["--frames"][..], &["--preflight"][..]] {
             let args = [
                 &["invoke", "doc", "read", "--binding", "read.http", "-Fjson"][..],
@@ -1460,12 +1465,16 @@ fn naming_a_binding_with_an_absent_target_fails_selection() {
             .concat();
             let output = work.run(&args, 2);
             assert!(notes(&output).contains("ob source pull doc api --check"));
-            // No pull writes to a saved copy, so its hint asks for one.
+            // A shortcut identifies an editable file in the same way.
             let mut saved = args.clone();
-            saved[1] = "interface:saved";
+            saved[1] = "saved";
             let hint = work.run(&saved, 2);
-            assert!(notes(&hint).contains("with a local copy, ob source pull '<obi>' api --check"));
-            assert!(!notes(&hint).contains("ob source pull interface:"));
+            let text = notes(&hint);
+            assert!(
+                text.contains("ob source pull ") && text.contains(" api --check"),
+                "{text}"
+            );
+            assert!(!text.contains("with a local copy"), "{text}");
             let report: Value =
                 serde_json::from_str(notes(&output).lines().last().unwrap()).unwrap();
             assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND");
@@ -1658,7 +1667,7 @@ fn invoke_prints_each_record_of_a_3_2_sequence_before_the_body_ends() {
     let doc = document(
         openbindings_openapi::KIND_32,
         json!({"document":api("3.2.0", &origin, json!({"/read":{"get":operation}}))}),
-        json!({"path":"/read","method":"get","output":"$sum(n)"}),
+        json!({"path":"/read","method":"get","output":{"pointer":"/n"}}),
     );
     work.file("call.obi.json", doc.to_string());
     let mut child = work
@@ -1770,7 +1779,7 @@ fn a_3_2_sequence_failing_after_a_record_keeps_it_and_does_not_complete() {
             let doc = document(
                 openbindings_openapi::KIND_32,
                 json!({"document":api("3.2.0", &origin, json!({"/read":{"get":operation.clone()}}))}),
-                json!({"path":"/read","method":"get","output":"$sum(n)"}),
+                json!({"path":"/read","method":"get","output":{"pointer":"/n"}}),
             );
             work.file("call.obi.json", doc.to_string());
             let mut args = INVOKE.to_vec();
@@ -2189,6 +2198,8 @@ fn reauthentication_uses_the_real_query_and_header_challenge_and_hides_both_valu
     for secret in ["old-header", "old-query", "new-header", "new-query"] {
         assert!(!notes(&refreshed).contains(secret));
     }
+    // The 204 has no content, so nothing is there for a secret to be in.
+    assert_eq!(String::from_utf8_lossy(&refreshed.stdout), "");
     for (query, header) in [("old-query", "old-header"), ("new-query", "new-header")] {
         let request = server.request();
         assert!(
@@ -2541,7 +2552,8 @@ fn a_member_map_leaves_extra_input_that_the_operation_accepts() {
         let run = work.ob(&[&preflight[..], extra].concat()).output().unwrap();
         assert!(!notes(&run).contains("does not use"), "{}", notes(&run));
     }
-    doc["bindings"]["read.http"]["data"]["input"] = json!({});
+    // The optional member read requires an object even when the member is absent.
+    doc["bindings"]["read.http"]["data"]["input"] = json!({"query":{"maxPrice":"maxPrice"}});
     work.file("call.obi.json", doc.to_string());
     let refused = work.run(&[INVOKE, &["--input", "12"]].concat(), 3);
     for fragment in ["input-not-object", "OA31-044"] {
@@ -3425,7 +3437,7 @@ fn from_reads_json_and_yaml_from_a_file_and_standard_input() {
     work.file("tasks.yaml", tasks_yaml("3.1.0", server));
     let added = run_owned(&work, &add_from("doc.obi.json", "api", "tasks.yaml"), 0);
     assert!(
-        notes(&added).starts_with("added source api (local.openapi-3.1.r3, "),
+        notes(&added).starts_with("added source api (local.openapi-3.1.r4, "),
         "{}",
         notes(&added)
     );
@@ -3533,8 +3545,8 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
     assert_eq!(work.read("swagger.obi.json"), kept);
     let swagger = notes(&swagger);
     assert!(
-        swagger.contains("api.yaml is a Swagger 2.0 description, which local.openapi-3.1.r3 does not read, and source api keeps its kind unless --kind names another; nothing was written")
-            && swagger.contains("hint: review every binding on source api, then give --kind local.openapi-2.0.r3 to change its kind deliberately")
+        swagger.contains("api.yaml is a Swagger 2.0 description, which local.openapi-3.1.r4 does not read, and source api keeps its kind unless --kind names another; nothing was written")
+            && swagger.contains("hint: review every binding on source api, then give --kind local.openapi-2.0.r4 to change its kind deliberately")
             && !swagger.contains("convert it to OpenAPI 3.0"),
         "{swagger}"
     );
@@ -3611,7 +3623,7 @@ fn from_refuses_editions_without_a_kind_composite_keys_and_other_kinds() {
     let disagreed = run_owned(&work, &args, 2);
     assert!(
         notes(&disagreed).contains(
-            "api.yaml is an OpenAPI 3.1.0 description, which local.openapi-3.1.r3 reads, not local.openapi-3.0.r3"
+            "api.yaml is an OpenAPI 3.1.0 description, which local.openapi-3.1.r4 reads, not local.openapi-3.0.r4"
         ),
         "{}",
         notes(&disagreed)
@@ -3748,11 +3760,49 @@ fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
             "No entry document was supplied for the source location \"https://api.example.test/openapi.json\". ",
             "Supply the resource at https://api.example.test/openapi.json. ",
             "(openbindings.openapi.document-retrieval-unimplemented)\n",
-            "hint: --from fetches the description at the location and embeds it:\n",
+            "hint: --from embeds a copy. Check where calls will go after redirects. A preview with --dry-run makes no edit. Applying fetches the URL again:\n",
             "    ob source add doc.obi.json api --from https://api.example.test/openapi.json\n"
         )),
         "{said}"
     );
+    let preview = work.run(
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "api",
+            "--kind",
+            KIND_31,
+            "--data",
+            r#"{"location":"https://api.example.test/openapi.json"}"#,
+            "--pull",
+            "--prefix",
+            "billing dept/",
+            "--dry-run",
+        ],
+        2,
+    );
+    let message = notes(&preview);
+    assert!(message.contains("ob source add doc.obi.json api --from https://api.example.test/openapi.json --pull --dry-run --prefix 'billing dept/'\n"), "{message}");
+    assert_eq!(work.read("doc.obi.json"), before);
+    let dashed = work.run(
+        &[
+            "source",
+            "add",
+            "doc.obi.json",
+            "api",
+            "--kind",
+            KIND_31,
+            "--data",
+            r#"{"location":"https://api.example.test/openapi.json"}"#,
+            "--pull",
+            "--prefix=-billing",
+            "--dry-run",
+        ],
+        2,
+    );
+    assert!(notes(&dashed).contains(" --pull --dry-run --prefix=-billing\n"));
+    assert_eq!(work.read("doc.obi.json"), before);
     let said = refused("https://api.example.test/openapi.json?key=secret");
     assert!(said.contains("--from '<url>'\n"), "{said}");
     assert!(!said.contains("secret"), "{said}");
@@ -3761,9 +3811,30 @@ fn a_location_only_source_is_refused_with_the_way_to_embed_it() {
     let mut doc: Value = serde_json::from_str(&before).unwrap();
     doc["sources"] = json!({"api": {"kind": KIND_31, "data": {"location": "https://api.example.test/openapi.json"}}});
     work.file("doc.obi.json", doc.to_string());
+    let original = work.read("doc.obi.json");
+    for mode in ["--check", "--dry-run"] {
+        let output = work.run(
+            &[
+                "source",
+                "add",
+                "doc.obi.json",
+                "api",
+                "--kind",
+                KIND_31,
+                "--data",
+                r#"{"location":"https://api.example.test/openapi.json"}"#,
+                "--replace",
+                mode,
+            ],
+            2,
+        );
+        let message = notes(&output);
+        assert!(message.contains(&format!("ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace {mode}\n")), "{message}");
+        assert_eq!(work.read("doc.obi.json"), original);
+    }
     let output = work.run(&["source", "pull", "doc.obi.json", "api"], 2);
     assert!(
-        notes(&output).contains("hint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n"),
+        notes(&output).contains("hint: --from embeds a copy. Check where calls will go after redirects. A preview with --dry-run makes no edit. Applying fetches the URL again:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n"),
         "{}",
         notes(&output)
     );
@@ -3779,7 +3850,7 @@ fn invoke_and_validate_give_a_location_only_source_the_way_to_embed_it() {
     let location = json!({"location": "https://api.example.test/openapi.json"});
     let doc = document(KIND_31, location, json!({"path":"/read","method":"get"}));
     work.file("doc.obi.json", doc.to_string());
-    let fetch = "hint: --from fetches the description at the location and embeds it:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n";
+    let fetch = "hint: --from embeds a copy. Check where calls will go after redirects. A preview with --dry-run makes no edit. Applying fetches the URL again:\n    ob source add doc.obi.json api --from https://api.example.test/openapi.json --replace\n";
     let called = work.run(&["invoke", "doc.obi.json", "read"], 3);
     assert!(
         notes(&called).contains(&format!(
@@ -4003,7 +4074,7 @@ fn files_a_description_refers_to_are_named_with_a_way_to_bundle_them() {
     );
     let said = notes(&work.run(&["source", "pull", "doc.obi.json", "api"], 0)).to_owned();
     assert!(
-        said.starts_with("api   local.openapi-3.1.r3   read in part: the description refers to 1 file ob was not given, so what it holds is left out\n"),
+        said.starts_with("api   local.openapi-3.1.r4   read in part: the description refers to 1 file ob was not given, so what it holds is left out\n"),
         "{said}"
     );
     assert!(
@@ -4137,18 +4208,18 @@ fn replacement_preview_summarises_server_and_kind_changes() {
     );
 }
 
-/// A 3.2 description added without --kind gets local.openapi-3.2.r4, the
+/// A 3.2 description added without --kind gets local.openapi-3.2.r5, the
 /// only 3.2 kind. A refresh, with or without a pull, and a pull keep it. A
 /// refresh to another edition is refused for a 3.2 source, writing
 /// nothing, until --kind names a kind deliberately, while a 3.1 source
 /// moves to the 3.2 kind as it moves to any edition's. --kind cannot name
 /// the retired local.openapi-3.2.r3, and a source stored with it is
-/// refused, writing nothing, until --kind names local.openapi-3.2.r4.
+/// refused, writing nothing, until --kind names local.openapi-3.2.r5.
 #[test]
 fn the_3_2_kind_is_the_default_and_a_retired_source_moves_only_by_name() {
     use openbindings_openapi::KIND_32;
     const RETIRED: &str = "local.openapi-3.2.r3";
-    assert_eq!(KIND_32, "local.openapi-3.2.r4");
+    assert_eq!(KIND_32, "local.openapi-3.2.r5");
     let work = Work::new();
     let server = Some("https://api.example.test/v1");
     work.file("v32.json", tasks_value("3.2.0", server).to_string());
@@ -4277,6 +4348,7 @@ fn pull_with_add_writes_once_and_reports_both() {
     let mut json_dry = dry.clone();
     json_dry.extend(["-F".into(), "json".into()]);
     let report: Value = serde_json::from_slice(&run_owned(&work, &json_dry, 0).stdout).unwrap();
+    assert_eq!(work.read("doc.obi.json"), before);
     assert_eq!(report["added"], json!(["api"]));
     assert_eq!(report["pull"]["sources"][0]["source"], "api");
     assert!(report["pull"]["sources"][0]["report"]["added"].is_array());
@@ -4349,7 +4421,7 @@ fn pull_with_add_writes_once_and_reports_both() {
 
 /// Hold a call between reading its document and consuming its first input.
 #[test]
-fn a_call_racing_a_replacement_uses_its_kept_context() {
+fn a_call_racing_a_replacement_cannot_send_its_successors_sign_in() {
     let work = Work::new();
     let server = Server::start(|_| (204, None));
     write_bearer_call(&work, KIND_31, "3.1.0", &server.origin);
@@ -4401,15 +4473,28 @@ fn a_call_racing_a_replacement_uses_its_kept_context() {
     writer.write_all(br#"{"query":{"page":"one"}} "#).unwrap();
     drop(writer);
     let output = child.wait_with_output().unwrap();
-    expect(&output, 0);
-    let frames = std::str::from_utf8(&output.stdout).unwrap();
-    assert!(
-        frames
-            .lines()
-            .last()
-            .unwrap()
-            .contains(r#""kind":"complete""#),
-        "{frames}"
+    expect(&output, 3);
+    let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(frame["kind"], "error");
+    assert_eq!(frame["error"]["code"], "ERR_REFUSED");
+    assert!(notes(&output).contains("the call was not sent"));
+    server.empty();
+
+    // The replacement is usable after the person grants this use.
+    work.run(
+        &["context", "set", "call.obi.json", "api", "@context.json"],
+        0,
+    );
+    work.run(
+        &[
+            "invoke",
+            "call.obi.json",
+            "read",
+            "--input",
+            r#"{"query":{"page":"one"}}"#,
+            "--no-input",
+        ],
+        0,
     );
     let request = server.request();
     assert_eq!(request.line, "GET /updated/read?page=one HTTP/1.1");
@@ -4472,7 +4557,7 @@ fn keep_context_carries_the_stored_record_and_without_it_the_record_goes() {
     let (report, said) = replace_said("3.0.4", &["--keep-context"], 0);
     assert_eq!(report["contextRemoved"], true, "{report}");
     assert!(
-        said.contains("warning: --keep-context keeps context only for a source whose kind stays the same, and source api changes from local.openapi-3.1.r3 to local.openapi-3.0.r3, so its stored context is removed\nhint: ob context set doc.obi.json api - stores context for the new entry\n"),
+        said.contains("warning: --keep-context keeps context only for a source whose kind stays the same, and source api changes from local.openapi-3.1.r4 to local.openapi-3.0.r4, so its stored context is removed\nhint: ob context set doc.obi.json api - stores context for the new entry\n"),
         "{said}"
     );
     listed(None);
@@ -6831,7 +6916,7 @@ fn a_nested_form_refusal_identifies_the_writer_without_suggesting_a_description_
         "openbindings":"0.2.0","operations":{"send":{}},
         "sources":{"forms":{"kind":KIND_31,"data":{"document":api}}},
         "bindings":{"send.forms":{"operation":"send","source":"forms",
-            "data":{"method":"post","path":"/accept","input":"{'body': parcel}"}}}
+            "data":{"method":"post","path":"/accept","input":{"body":"parcel"}}}}
     });
     work.file("form.json", doc.to_string());
     let output = work.run(

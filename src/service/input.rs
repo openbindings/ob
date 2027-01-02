@@ -142,30 +142,26 @@ pub(super) fn prepared_error(inputs: &[Input]) -> Option<&values::Unread> {
         Input::Stream(stream) => stream.prepared_error.as_deref(),
     })
 }
-/// Values already prepared for a graph, capped at two. On successful
+/// Count all complete values already available for the call budget. On successful
 /// traversal the graph takes all of them. A preceding stream may fail
 /// or never end, but cannot erase a later argument from such a traversal.
 /// Never read ahead or count the earlier scan of a file we will reopen.
-pub(super) fn prepared_count(inputs: &[Input]) -> u8 {
-    let mut count = 0;
-    for input in inputs {
-        count += match input {
+pub(super) fn prepared_count(inputs: &[Input]) -> usize {
+    inputs
+        .iter()
+        .map(|input| match input {
             Input::Inline(_) => 1,
             Input::Stream(stream) => stream.prepared,
-        };
-        if count >= 2 {
-            return 2;
-        }
-    }
-    count
+        })
+        .sum()
 }
-/// The same, and whether one of them is no object.
+/// The same, and whether any value contains a duplicate name.
 pub(super) fn prepared(inputs: &[Input]) -> ob_graph::Known {
     ob_graph::Known {
         count: prepared_count(inputs),
-        no_object: inputs.iter().any(|input| match input {
-            Input::Inline(value) => value.view().members().is_none(),
-            Input::Stream(stream) => stream.prepared_no_object,
+        duplicate_names: inputs.iter().any(|input| match input {
+            Input::Inline(value) => value.has_duplicate_names(),
+            Input::Stream(stream) => stream.prepared_duplicate_names,
         }),
     }
 }
@@ -182,19 +178,18 @@ pub(super) async fn peek(inputs: &mut [Input]) -> Result<Option<JsonValue>> {
     }
     Ok(None)
 }
-/// The input values that the call would send, but no more than `most`, for a
-/// preflight that shows what they make of it.
-pub(super) async fn first(inputs: &mut [Input], most: usize) -> Result<Vec<JsonValue>> {
-    let mut first = Vec::new();
+/// Read the complete input for preflight of a command that depends on it.
+pub(super) async fn for_plan(inputs: &mut [Input]) -> Result<Vec<JsonValue>> {
+    let mut values_for_plan = Vec::new();
     for input in inputs {
         match input {
-            Input::Inline(value) => first.push(value.clone()),
+            Input::Inline(value) => values_for_plan.push(value.clone()),
             Input::Stream(stream) => {
                 let mut values = Splitter::after(stream.skipped);
-                while first.len() < most {
+                loop {
                     let bytes = stream.next().await?;
                     let (complete, problem) = values.read(&bytes, &stream.name);
-                    first.extend(complete);
+                    values_for_plan.extend(complete);
                     if let Some(problem) = problem {
                         return Err(problem.into());
                     }
@@ -204,11 +199,8 @@ pub(super) async fn first(inputs: &mut [Input], most: usize) -> Result<Vec<JsonV
                 }
             }
         }
-        if first.len() >= most {
-            break;
-        }
     }
-    Ok(first)
+    Ok(values_for_plan)
 }
 /// The call has this value now, though its kind may not have taken it yet.
 fn accepted(value: &JsonValue) {
@@ -219,7 +211,11 @@ fn accepted(value: &JsonValue) {
 }
 /// Write every input value in order. If one cannot be read, the input stays open:
 /// whoever has `sink` decides what becomes of the call.
-pub(super) async fn feed(inputs: &mut [Input], sink: &mut InvocationInput) -> Result<()> {
+pub(super) async fn feed(
+    inputs: &mut [Input],
+    sink: &mut InvocationInput,
+    mut observe: impl FnMut(&JsonValue),
+) -> Result<()> {
     for input in inputs {
         if sink.is_closed() {
             break;
@@ -230,8 +226,9 @@ pub(super) async fn feed(inputs: &mut [Input], sink: &mut InvocationInput) -> Re
                     break;
                 }
                 accepted(value);
+                observe(value);
             }
-            Input::Stream(stream) => stream.send(sink).await?,
+            Input::Stream(stream) => stream.send(sink, &mut observe).await?,
         }
     }
     // A step can have read its last byte from the graph while the
@@ -261,10 +258,10 @@ pub(super) struct Stream {
     /// the call takes before it reads more, and how many, all whitespace,
     /// came before them and are not kept.
     ahead: VecDeque<Vec<u8>>,
-    /// Complete values buffered for this call, capped at two.
-    prepared: u8,
-    /// Whether one of those is no object.
-    prepared_no_object: bool,
+    /// All complete values already buffered for this call.
+    prepared: usize,
+    /// Whether any of those values contains a duplicate name.
+    prepared_duplicate_names: bool,
     prepared_error: Option<Box<values::Unread>>,
     skipped: usize,
     /// Standard input, or the file's path, for messages.
@@ -289,7 +286,7 @@ impl Stream {
             cache: None,
             ahead: VecDeque::new(),
             prepared: 0,
-            prepared_no_object: false,
+            prepared_duplicate_names: false,
             prepared_error: None,
             skipped: 0,
             label,
@@ -316,9 +313,9 @@ impl Stream {
                 self.ahead.push_back(bytes);
             }
             if !complete.is_empty() {
-                self.prepared = 1 + u8::from(complete.len() > 1);
+                self.prepared = complete.len();
                 let mut read = complete.iter();
-                self.prepared_no_object = read.any(|value| value.view().members().is_none());
+                self.prepared_duplicate_names = read.any(JsonValue::has_duplicate_names);
                 self.prepared_error = problem.map(Box::new);
                 return Ok(Some(complete.swap_remove(0)));
             }
@@ -370,7 +367,11 @@ impl Stream {
     // file. On a guaranteed no-effect challenge, replay that prefix then
     // resume the same file or live stdin, so the next attempt gets exactly
     // the values this one read.
-    async fn send(&mut self, sink: &mut InvocationInput) -> Result<()> {
+    async fn send(
+        &mut self,
+        sink: &mut InvocationInput,
+        observe: &mut impl FnMut(&JsonValue),
+    ) -> Result<()> {
         let mut cached = if let Some(file) = &mut self.cache {
             let end = file.metadata()?.len();
             file.seek(SeekFrom::Start(0))?;
@@ -408,6 +409,7 @@ impl Stream {
                     return Ok(());
                 }
                 accepted(&value);
+                observe(&value);
             }
             if let Some(problem) = problem {
                 return Err(problem.into());
@@ -601,7 +603,7 @@ mod tests {
         assert_eq!(prepared_count(&[]), 0);
         assert_eq!(prepared_count(&[value()]), 1);
         assert_eq!(prepared_count(&[value(), value()]), 2);
-        assert_eq!(prepared_count(&[value(), value(), value()]), 2);
+        assert_eq!(prepared_count(&[value(), value(), value()]), 3);
         assert_eq!(prepared_count(&[Input::Stream(stream())]), 0);
         assert_eq!(prepared_count(&[Input::Stream(stream()), value()]), 1);
         assert_eq!(
@@ -609,21 +611,27 @@ mod tests {
             2
         );
         let object = || Input::Inline(JsonValue::parse("{}").unwrap());
-        assert!(!prepared(&[object(), object()]).no_object);
-        assert!(prepared(&[object(), value()]).no_object);
+        assert!(!prepared(&[object(), object()]).duplicate_names);
+        assert!(!prepared(&[object(), value()]).duplicate_names);
+        let repeated = Input::Inline(JsonValue::parse(r#"[{"x":1,"x":2}]"#).unwrap());
+        assert!(prepared(&[object(), repeated]).duplicate_names);
         let mut empty = stream();
         empty.source = Source::End;
         assert_eq!(prepared_count(&[Input::Stream(empty), value()]), 1);
-        for (chunk, known) in [("null [", 1), ("null []", 2), ("null [] []", 2)] {
+        let mut batch = stream();
+        batch.ahead.push_back(b"{} ".repeat(10_001));
+        assert!(matches!(batch.peek().await, Ok(Some(_))));
+        assert_eq!(prepared(&[Input::Stream(batch)]).count, 10_001);
+        for (chunk, known) in [("null [", 1), ("null []", 2), ("null [] []", 3)] {
             let mut live = stream();
             live.ahead.push_back(chunk.as_bytes().to_vec());
             assert!(matches!(live.peek().await, Ok(Some(first)) if first.text() == "null"));
             assert_eq!(live.ahead.front().unwrap(), chunk.as_bytes());
             let mut inputs = vec![Input::Stream(live)];
-            assert!(prepared(&inputs).no_object);
+            assert!(!prepared(&inputs).duplicate_names);
             assert_eq!(prepared_count(&inputs), known);
             inputs.push(value());
-            assert_eq!(prepared_count(&inputs), 2);
+            assert_eq!(prepared_count(&inputs), known + 1);
         }
     }
 

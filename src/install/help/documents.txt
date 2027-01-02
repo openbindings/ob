@@ -10,8 +10,6 @@ Commands that read a document take it as <obi>:
                     query or fragment), looked up at
                     /.well-known/openbindings (HTTP Discovery)
   a shortcut        tasks, your word for a path or a URL, if no file here has it
-  interface:<name>  an interface registered with this ob (a preview:
-                    ob runtime --help); write ./interface:x for such a file
 
 Commands that change a document take a path or a shortcut to one, or - to read
 standard input and write the result to standard output. To keep a copy of a
@@ -68,7 +66,7 @@ under ob's per-user config directory, readable only by you. On Windows it is
 always in files, which Windows encrypts for your account; any program of yours
 can read them. In a session without your password, as with an SSH key, that can
 fail: ob says so and stores nothing. That directory holds all of ob's per-user
-state (context, delegates and registered interfaces): %APPDATA%\ob on Windows;
+state (context, providers and shortcuts): %APPDATA%\ob on Windows;
 elsewhere, macOS included, $XDG_CONFIG_HOME/ob, or ~/.config/ob when
 XDG_CONFIG_HOME is not set. In the Secret Service ob stores at most 8,192 bytes
 for one source. Where only the renewal token of a sign-in does not fit, ob
@@ -146,5 +144,5 @@ their keys, up to 20, or points to ob show.
 Conformance: commands that display a document answer from any document they
 can read and warn when it does not conform. Commands that rely on what a
 document means (checking values or examples, compat, merge, source pull,
-invoke, delegate add) need a conformant document. Commands that change a
+invoke, provider add) need a conformant document. Commands that change a
 document never break a rule the document met.

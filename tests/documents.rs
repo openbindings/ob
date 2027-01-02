@@ -296,7 +296,7 @@ fn j12_j13_init_formats_the_new_document_and_requires_force_to_replace() {
     );
     d.run(&["validate", "billing.obi.json"], "").expect(
         0,
-        "billing.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)\n",
+        "billing.obi.json: conformant (OpenBindings 0.2.0, revision 3d58b8d)\n",
         "",
     );
     let edited = d.get("billing.obi.json");
@@ -1954,7 +1954,7 @@ fn edits_and_fmt_refuse_a_document_that_declares_no_version() {
             "package.json",
             "s",
             "--kind",
-            "local.openapi-3.1.r3",
+            "local.openapi-3.1.r4",
             "--data",
             api,
         ],
@@ -2027,7 +2027,7 @@ fn edits_write_newlines_in_strings_as_short_escapes() {
             "p.obi.json",
             "s",
             "--kind",
-            "local.openapi-3.1.r3",
+            "local.openapi-3.1.r4",
             "--data",
             api,
         ],
@@ -2192,7 +2192,7 @@ fn a_document_on_one_line_stays_on_it_until_fmt() {
     // hold entries; the report lays its values out as every report does.
     let api = r#"{"document":{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a":{"get":{"operationId":"getA","responses":{"200":{"description":"ok"}}}}}}}"#;
     let add = |key: &str| {
-        let kind = "local.openapi-3.1.r3";
+        let kind = "local.openapi-3.1.r4";
         d.run(
             &[
                 "source",
@@ -2214,7 +2214,7 @@ fn a_document_on_one_line_stays_on_it_until_fmt() {
     assert_eq!(
         added,
         format!(
-            "{},\"sources\":{{\"s\":{{\"kind\":\"local.openapi-3.1.r3\",\"data\":{api}}}}}}}\n",
+            "{},\"sources\":{{\"s\":{{\"kind\":\"local.openapi-3.1.r4\",\"data\":{api}}}}}}}\n",
             &one[..one.len() - 1]
         )
     );

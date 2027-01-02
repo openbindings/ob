@@ -106,8 +106,7 @@ fn ends(late: Option<Duration>, options: &[&str]) -> Vec<(String, Option<i32>, S
         document["bindings"][format!("{operation}.{source}")] =
             json!({"operation": operation, "source": source, "data": data});
     };
-    let around =
-        |step: &str| json!({"nodes": {"it": step}, "edges": [["$input", "it"], ["it", "$output"]]});
+    let around = |step: &str| json!({"nodes": {"it": {"operation": step}}, "edges": [["$input", "it"], ["it", "$output"]]});
     bind("http", "http", json!({"path": "/slow", "method": "get"}));
     let tool = json!({"tool": "slow", "input": "none", "output": "text"});
     bind("mcp", "mcp", tool);

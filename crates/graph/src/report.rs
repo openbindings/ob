@@ -160,6 +160,14 @@ impl Stop {
         let why = "several values come to it, and it takes one";
         Self::said(Cause::Several, why)
     }
+    /// As the call itself would refuse the value, before anything is done.
+    pub(crate) fn duplicate_names() -> Self {
+        let why = "this binding refuses duplicate member names anywhere in a supplied value";
+        Self {
+            message: Some(why.into()),
+            ..Self::refused(None)
+        }
+    }
     pub(crate) fn not_taken() -> Self {
         Self::said(
             Cause::NotTaken,
@@ -174,7 +182,6 @@ impl Stop {
             stop: self,
             node: node.map(str::to_owned),
             within: Vec::new(),
-            finished_runs: None,
             asked_again: Vec::new(),
             calls: Vec::new(),
         })
@@ -219,8 +226,6 @@ pub struct Report {
     pub node: Option<String>,
     /// The nodes whose graphs were still at work then, with their reports.
     pub within: Vec<(String, Report)>,
-    /// How many runs of a graph with `each` ended in success, once one has begun.
-    pub finished_runs: Option<usize>,
     /// The nodes whose suppliers were asked a second time, with another sign-in
     /// (OG-033). One in a graph within is there with the names that lead to it, such
     /// as `order/pay`, if no other report in this one says it.
@@ -364,10 +369,6 @@ impl Report {
             (
                 "within",
                 (!within.is_empty()).then(|| format!("[{}]", within.join(","))),
-            ),
-            (
-                "finishedRuns",
-                self.finished_runs.map(|runs| runs.to_string()),
             ),
             (
                 "message",

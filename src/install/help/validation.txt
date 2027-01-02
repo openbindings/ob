@@ -39,7 +39,7 @@ changing neither it nor the exit status: one when any example value fails
 its schema (examples are author claims; --examples lists each); one when
 ob's limit on the work left example values without a verdict; one when
 the data of a source or binding fails the check of a kind built into this
-ob (--kinds lists each, and asks delegates too); and one for each external
+ob (--kinds lists each, and asks providers too); and one for each external
 schema the document references, one neither the document nor ob holds,
 with the ob bundle command that embeds it (ob never fetches one).
 
@@ -53,8 +53,8 @@ that a binding does not use, which can be intended. A target they could
 not check gets a warning. A local source that holds only a URL can get an
 ob source add --from hint to embed the description. Warnings appear in the
 binding's JSON warnings and leave its result alone. Data that fails is a
-finding in the format above, the kind in place of the rule; one a delegate's
-schema judged says checked by delegate d_0001, and the result line names it.
+finding in the format above, the kind in place of the rule; one a provider's
+schema judged says checked by provider d_0001, and the result line names it.
 If ob has nothing that can check a kind, its entries get a no verdict line.
 
 Checking examples. --examples adds a check of the examples of every

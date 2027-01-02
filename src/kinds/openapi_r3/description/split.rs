@@ -74,11 +74,12 @@ fn server_scope(resource: &ResourceHandle, pointer: &str) -> bool {
     if path_item(pointer) {
         return true;
     }
-    let Some((parent, _)) = pointer.rsplit_once('/') else {
+    let Some((parent, field)) = pointer.rsplit_once('/') else {
         return false;
     };
-    // Include all method names and 3.2 additionalOperations entries.
-    path_item(parent)
+    // A Path Item extension and the additionalOperations map are not
+    // operations. Inside that map, even "x-note" can name a method.
+    (path_item(parent) && Method::parse(field).is_some())
         || parent
             .strip_suffix("/additionalOperations")
             .is_some_and(path_item)
@@ -290,7 +291,9 @@ impl Bundle<'_> {
                     && value.get("servers").is_some()
                     && server_scope(&resource, &value.location().pointer)
                 {
-                    return Err(unsupported("a server declaration in a referenced file"));
+                    return Err(unsupported("a server declaration in a referenced file").hint(
+                        "check the destination first. Moving a server into the entry can change where calls go without asking for a base URL",
+                    ));
                 }
                 if let Some(reference) = value.get("$ref")
                     && let Some(raw) = reference.as_str()

@@ -20,7 +20,7 @@ pub(crate) use invoke::expire_invocation;
 pub(crate) use invoke::{
     ContextNeed, OwnRequest, allow_program, answer_limit, answered_by_deadline, bar_call,
     bars_programs, confirm_call, delivered, handed_out, has_deadline, invocation_checkpoint,
-    itself, leaves_task, noticed, refresh_preflight, saved_file_hint, without_a_call,
+    leaves_task, noticed, refresh_preflight, saved_file_hint, without_a_call,
 };
 #[cfg(test)]
 pub(crate) use invoke::{in_a_call, in_a_call_from};
@@ -405,21 +405,28 @@ impl Error {
     /// answer, and the call may have taken effect. One whose answer is
     /// `fixed` in the document had none.
     fn undelivered(error: io::Error, fixed: bool) -> Self {
+        let effect = if fixed { "" } else { invoke::TAKEN_EFFECT };
+        Self::unwritten(error, (1, effect))
+    }
+    /// The same with what ob knows of the effect: status 2 if the call was not sent, and no
+    /// words if there is none to speak of.
+    fn unwritten(error: io::Error, (status, effect): (u8, &str)) -> Self {
         let mut error = Self::output(error);
-        error.status = 1;
+        error.status = status;
         let gone = error.message.is_empty();
         if gone {
             error.message = "the output reader closed before ob could deliver the result".into();
         }
-        error.report.may_have_taken_effect = Some(!fixed);
-        if fixed {
-            return match gone {
-                true => error.hint("keep the output reader open"),
-                false => error,
-            };
+        error.report.may_have_taken_effect = Some(status != 2 && !effect.is_empty());
+        error.message.push_str(effect);
+        if effect.is_empty() && !gone {
+            return error;
         }
-        error.message.push_str("; the call may have taken effect");
-        error.hint("keep the output reader open and check the service before retrying")
+        error.hint(match (status, effect) {
+            (2, _) => "keep the output reader open and invoke again",
+            (_, "") => "keep the output reader open",
+            _ => "keep the output reader open and check the service before retrying",
+        })
     }
 }
 /// A document argument in a command ob prints for copying: standard input,
@@ -457,7 +464,7 @@ async fn load_within(
         fetch::load(name, timeout, warnings).await?
     } else {
         let path = name.to_owned();
-        read_on_worker(move || Ok(obi::local(&path)?.loaded(&path)?)).await?
+        read_on_worker(move || Ok(obi::invocation_document(&path)?.loaded(&path)?)).await?
     };
     admit(name, loaded)
 }
@@ -485,13 +492,6 @@ fn carrier(raw: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// A yes to a question at a terminal. No other answer is one.
-pub(crate) fn ask(question: &str) -> std::result::Result<bool, Problem> {
-    let answer =
-        runtime().and_then(|runtime| runtime.block_on(prompt::confirm(question, false, "")));
-    answer.map_err(|error| Problem::new(Status::Trouble, "", error.message))
-}
-
 /// What a person types at a terminal after `question`, which hides it if asked
 /// to. An error is also where they end the input.
 pub(crate) fn typed(question: &str, hide: bool) -> std::result::Result<String, Problem> {
@@ -500,83 +500,11 @@ pub(crate) fn typed(question: &str, hide: bool) -> std::result::Result<String, P
         .map_err(|error| Problem::new(Status::Refused, "", error.message))
 }
 
-/// Removes a registered interface by `save` and what is stored for it, for its
-/// `sources` and for any other: how many records that were, and why some are
-/// left. `document` is the store's key for it.
-pub(crate) fn forget(
-    document: &str,
-    sources: Vec<String>,
-    save: impl FnOnce() -> std::result::Result<(), Problem>,
-) -> std::result::Result<(usize, Option<Problem>), Problem> {
-    let store = store::Store::configured().map_err(told)?;
-    let mut sources: std::collections::BTreeSet<_> = sources.into_iter().collect();
-    sources.extend(store.sources_of(document).map_err(told)?);
-    let (count, left) = saving(save, |save| store.leave(document, &sources, save))?;
-    Ok((count, left.err().map(told)))
-}
-/// Does `change` with a `save` whose own problem is the answer where it fails.
-fn saving<T>(
-    save: impl FnOnce() -> std::result::Result<(), Problem>,
-    change: impl FnOnce(Box<dyn FnOnce() -> crate::error::Result<()> + '_>) -> Result<T>,
-) -> std::result::Result<T, Problem> {
-    let mut unsaved = None;
-    let changed = change(Box::new(|| {
-        save().map_err(|problem| {
-            let message = problem.message.clone();
-            unsaved = Some(problem);
-            crate::error::Error::Command(Status::Trouble, message)
-        })
-    }));
-    changed.map_err(|error| unsaved.unwrap_or_else(|| told(error)))
-}
 fn told(error: Error) -> Problem {
     let mut problem = Problem::new(Status::Trouble, "", error.message);
     problem.details = error.details;
     problem.hints = error.hints;
     problem
-}
-
-/// The source as it was and as it is, and what goes on from one to the other.
-pub(crate) type Passed = (openbindings::Source, openbindings::Source, carry::Passage);
-
-/// Saves another version of the document that `document` is the store's key
-/// for. Of what is stored for the first source of each in `passed`, what passes
-/// the check is for the second from then on. For each key in `empty`, nothing is
-/// stored any more, whichever earlier version of that source it was for. Where
-/// `save` fails, all stays as it was. `version` is the fingerprint of what it
-/// saves, and `sources` are those of the version before.
-pub(crate) fn follow(
-    document: &str,
-    sources: &[String],
-    version: &str,
-    passed: &[Passed],
-    empty: &[openbindings::Source],
-    save: impl FnOnce() -> std::result::Result<(), Problem>,
-) -> std::result::Result<(), Problem> {
-    use store::{Key, Next};
-    let builtins = crate::installed_kinds::builtins();
-    let changes = || -> Result<Vec<_>> {
-        let mut changes = vec![];
-        for (was, is, passage) in passed {
-            let provider = builtins.for_invoke(&was.kind());
-            let rule = move |found: &store::Found| {
-                let data = was.value().get("data");
-                passage.keep(&carry::Stored::read(provider, found, data))
-            };
-            let was = Key::from_source(document, was)?;
-            let is = Key::from_source(document, is)?;
-            changes.push((is, Next::Checked(was, Box::new(rule))));
-        }
-        for source in empty {
-            changes.push((Key::from_source(document, source)?, Next::Nothing));
-        }
-        Ok(changes)
-    };
-    let changes = changes().map_err(told)?;
-    let store = store::Store::configured().map_err(told)?;
-    saving(save, |save| {
-        store.pass_on((document, sources), version, &changes, save)
-    })
 }
 
 /// Read on a worker outside the Tokio blocking pool. Dropping a pending

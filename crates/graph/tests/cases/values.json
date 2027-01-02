@@ -14,7 +14,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"keep": "keep", "pay": "pay"}, "edges": [["$input", "keep"], ["keep", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"keep": {"operation": "keep"}, "pay": {"operation": "pay"}}, "edges": [["$input", "keep"], ["keep", "pay"], ["pay", "$output"]]}
       },
       "keep": {"operation": "keep", "source": "local", "data": "keep"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -59,7 +59,7 @@
   },
   {
    "id": "caller-gives-nothing",
-   "about": "A node that only the caller feeds is called without a value. A node behind another one is not called.",
+   "about": "A corresponding node that only the caller feeds is called without a value. A node behind another one is not called.",
    "rules": ["OG-026"],
    "documents": {
     "main": {
@@ -71,7 +71,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"list": "list", "count": "count"}, "edges": [["$input", "list"], ["list", "count"], ["count", "$output"]]}
+       "data": {"nodes": {"list": {"operation": "list"}, "count": {"operation": "count"}}, "edges": [["$input", "list"], ["list", "count"], ["count", "$output"]]}
       },
       "list": {"operation": "list", "source": "remote", "data": "list"},
       "count": {"operation": "count", "source": "local", "data": "count"}
@@ -100,7 +100,7 @@
   {
    "id": "count-directly",
    "about": "The same `count` directly behind the input says 0, as if the caller had called it.",
-   "rules": ["OG-026"],
+   "rules": ["OG-026", "OG-027"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -108,7 +108,7 @@
      "operations": {"main": {}, "count": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"count": "count"}, "edges": [["$input", "count"], ["count", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"count": {"operation": "count"}}, "edges": [["$input", "count"], ["count", "$output"]]}},
       "count": {"operation": "count", "source": "local", "data": "count"}
      }
     }
@@ -131,7 +131,7 @@
   },
   {
    "id": "two-branches-one-combine",
-   "about": "One value goes to two services. Their answers meet in one call. The speed of the services does not matter.",
+   "about": "One value goes to two services. Their answers meet in one call, because `join` has `shared`. The speed of the services does not matter.",
    "rules": ["OG-025", "OG-028", "OG-031"],
    "documents": {
     "main": {
@@ -144,7 +144,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"customer": "getCustomer", "orders": "listOrders", "join": "combine", "render": "render"},
+        "nodes": {"customer": {"operation": "getCustomer"}, "orders": {"operation": "listOrders"}, "join": {"operation": "combine", "inputValueDistribution": "shared"}, "render": {"operation": "render"}},
         "edges": [["$input", "customer"], ["$input", "orders"], ["customer", "join"], ["orders", "join"], ["join", "render"], ["render", "$output"]]
        }
       },
@@ -242,7 +242,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"customer": "getCustomer", "orders": "listOrders", "join": "combine", "render": "render"},
+        "nodes": {"customer": {"operation": "getCustomer"}, "orders": {"operation": "listOrders"}, "join": {"operation": "combine", "inputValueDistribution": "shared"}, "render": {"operation": "render"}},
         "edges": [["$input", "customer"], ["$input", "orders"], ["customer", "join"], ["orders", "join"], ["join", "render"], ["render", "$output"]]
        }
       },
@@ -312,7 +312,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"a": "first", "b": "second"}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"], ["b", "$output"]]}
+       "data": {"nodes": {"a": {"operation": "first"}, "b": {"operation": "second"}}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"], ["b", "$output"]]}
       },
       "first": {"operation": "first", "source": "local", "data": "first"},
       "second": {"operation": "second", "source": "local", "data": "second"}
@@ -341,7 +341,7 @@
   },
   {
    "id": "same-operation-twice",
-   "about": "Two nodes name the same operation. They are two calls, and a report tells them apart.",
+   "about": "Two nodes name the same operation. Each has a call of its own, and a report tells them apart.",
    "rules": ["OG-005", "OG-025", "OG-036"],
    "documents": {
     "main": {
@@ -354,7 +354,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"before": "checkDocument", "redact": "removePrivateFields", "after": "checkDocument"},
+        "nodes": {"before": {"operation": "checkDocument"}, "redact": {"operation": "removePrivateFields"}, "after": {"operation": "checkDocument"}},
         "edges": [["$input", "before"], ["before", "redact"], ["redact", "after"], ["after", "$output"]]
        }
       },
@@ -424,7 +424,7 @@
      "operations": {"main": {}, "keep": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"keep": "keep"}, "edges": [["$input", "keep"], ["$input", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"keep": {"operation": "keep"}}, "edges": [["$input", "keep"], ["$input", "$output"]]}},
       "keep": {"operation": "keep", "source": "local", "data": "keep"}
      }
     }
@@ -457,7 +457,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "audit": "audit"}, "edges": [["$input", "pay"], ["$input", "audit"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "audit": {"operation": "audit"}}, "edges": [["$input", "pay"], ["$input", "audit"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "audit": {"operation": "audit", "source": "local", "data": "audit"}
@@ -488,7 +488,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"x-ray": "pay"}, "edges": [["$input", "x-ray"], ["x-ray", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"x-ray": {"operation": "pay"}}, "edges": [["$input", "x-ray"], ["x-ray", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -505,7 +505,7 @@
   {
    "id": "caller-waits-for-an-answer",
    "about": "The caller gives the second question only after the answer to the first. So the call must begin with the first one, and its answer must come at once.",
-   "rules": ["OG-029", "OG-031", "OG-032"],
+   "rules": ["OG-027", "OG-029", "OG-031", "OG-032"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -516,7 +516,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"answer": "answer", "polish": "polish"}, "edges": [["$input", "answer"], ["answer", "polish"], ["polish", "$output"]]}
+       "data": {"nodes": {"answer": {"operation": "answer"}, "polish": {"operation": "polish"}}, "edges": [["$input", "answer"], ["answer", "polish"], ["polish", "$output"]]}
       },
       "answer": {"operation": "answer", "source": "remote", "data": "answer"},
       "polish": {"operation": "polish", "source": "local", "data": "polish"}

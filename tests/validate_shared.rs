@@ -254,7 +254,7 @@ async fn unsent(_: PreparedRequest, _: Cancellation) -> openbindings_openapi::Ou
 /// runtime, as `--kinds` reports it, and counted as plain validate counts it.
 #[tokio::test]
 async fn the_shared_kind_data_check_judges_as_the_actual_cli() {
-    const KIND: &str = "local.openapi-3.1.r3";
+    const KIND: &str = "local.openapi-3.1.r4";
     let api = json!({"openapi": "3.1.0", "info": {"title": "Notes", "version": "1"},
         "paths": {"/notes": {"get": {"responses": {"200": {"description": "The notes"}}}}}});
     let bytes = json!({

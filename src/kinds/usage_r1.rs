@@ -1,4 +1,4 @@
-//! The kind `local.usage-7.7.r1`: a command-line tool described by a Usage file.
+//! The kind `local.usage-7.7.r2`: a command-line tool described by a Usage file.
 //! `ob_usage` holds its rules. This file gives them to the SDK's roles and
 //! hands each run to the host's [`Programs`].
 mod description;
@@ -95,6 +95,8 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
     let (plan, look) = (usage.clone(), usage.clone());
     let (reach, recall) = (usage.clone(), usage.clone());
     let (framing, outline) = (usage.clone(), usage.clone());
+    let cardinality = usage.clone();
+    let static_input = usage.clone();
     let (named, unused) = (usage.clone(), usage.clone());
     let provider = Provider::new(KIND, "built-in", usage.clone())
         .with_checker(usage.clone())
@@ -114,13 +116,20 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
             let read = used.with_binding(binding.document(), binding.key(), |u| Ok(placed(u)));
             read.ok().flatten()
         }))
-        // A map takes only an object (US77-037).
+        // Only maps that look up members require objects (US77-037).
         .with_unused_input(Rc::new(move |binding| {
             let none = |usage: &ob_usage::Binding<'_>| {
                 Ok(usage.placed().is_some_and(|names| names.is_empty()))
             };
             let read = unused.with_binding(binding.document(), binding.key(), none);
-            matches!(read, Ok(true)).then_some(Unused::Objects)
+            matches!(read, Ok(true)).then_some(Unused::UniqueNames)
+        }))
+        .with_single_input(Rc::new(move |binding| {
+            cardinality
+                .with_binding(binding.document(), binding.key(), |u| {
+                    Ok(u.takes_at_most_one())
+                })
+                .unwrap_or(false)
         }))
         .with_several_outputs(Rc::new(move |binding| {
             let by_line = |usage: &ob_usage::Binding<'_>| Ok(usage.framing() == Framing::Jsonl);
@@ -140,6 +149,47 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
                 let planned = plan.plan(request, input);
                 planned.map_err(|(error, said)| Box::new((error, explanation(&said))))
             }),
+            static_check: Some(Rc::new(move |binding| {
+                // The Usage mapping is static only for a member map.
+                let _members = binding.value().get("data")?.get("input")?.members()?;
+                let cli = static_input
+                    .cli(binding.source().value().get("data"))
+                    .ok()?;
+                let data = binding.data();
+                let check = move |values: &[JsonValue], separate: bool, over: fn() -> bool| {
+                    let binding =
+                        ob_usage::Binding::new(&cli, data.as_ref().map(JsonValue::view)).ok()?;
+                    // A complete member map has no dynamic input expression.
+                    // A constant map needs no per-occurrence work. Admission
+                    // already accounts for repeated names in supplied values.
+                    let conflict = |group: &[JsonValue]| {
+                        if over() {
+                            return None;
+                        }
+                        let why = binding.check_map(group).err()?;
+                        Some(match why.class {
+                            Class::NotSupported | Class::NotRead => {
+                                super::InputProblem::Host(why.message)
+                            }
+                            _ => super::InputProblem::Refused(why.message),
+                        })
+                    };
+                    if separate {
+                        for value in values {
+                            if over() {
+                                break;
+                            }
+                            if let Some(reason) = conflict(std::slice::from_ref(value)) {
+                                return Some(reason);
+                            }
+                        }
+                        None
+                    } else {
+                        conflict(values)
+                    }
+                };
+                Some(Arc::new(check))
+            })),
             plan_reads_input: true,
         })
         .with_reach(Rc::new(move |source, bindings| super::Reach {
@@ -162,7 +212,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
                     explained.left_out(
                         binding,
                         &wrote.to_string(),
-                        "Its output expression gave none, which can be intended",
+                        "Check stdout framing and the selected output",
                     );
                 }
                 explained
@@ -176,8 +226,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         .marked_local_preflight()
         .marked_own_errors()
         .marked_reporting()
-        .marked_one_input()
-        .marked_preview();
+        .marked_complete_input();
     registry.register(provider);
 }
 
@@ -262,20 +311,20 @@ struct Usage<P> {
     /// The files that were read. Reading one starts a WebAssembly module, which
     /// can take seconds for a large file, and a command asks about the same
     /// source several times.
-    read: RefCell<HashMap<String, Result<Rc<Cli>, Refusal>>>,
+    read: RefCell<HashMap<String, Result<Arc<Cli>, Refusal>>>,
     /// What a command may still spend on reading files.
     allowance: RefCell<Allowance>,
 }
 
 impl<P: Programs> Usage<P> {
-    fn cli(&self, source: Option<JsonRef<'_>>) -> Result<Rc<Cli>, Refusal> {
+    fn cli(&self, source: Option<JsonRef<'_>>) -> Result<Arc<Cli>, Refusal> {
         let text = ob_usage::document(source)?;
         let mut files = self.read.borrow_mut();
         if let Some(read) = files.get(&text) {
             return read.clone();
         }
         let read = match self.allowance.borrow_mut().read(text.as_bytes()) {
-            Some(read) => read.map(Rc::new).map_err(Refusal::from),
+            Some(read) => read.map(Arc::new).map_err(Refusal::from),
             None => Err(Refusal::not_read()),
         };
         files.insert(text, read.clone());
@@ -298,12 +347,12 @@ impl<P: Programs> Usage<P> {
     fn run(
         &self,
         request: &BindingRequest,
-        input: Option<&JsonValue>,
+        input: &[JsonValue],
     ) -> Result<(Run, Framing, bool), Refusal> {
         let context = request.context.as_ref().map(context);
         self.with_binding(&request.interface, &request.binding, |usage| {
             Ok((
-                usage.run(input, context)?,
+                usage.run_values(input, context)?,
                 usage.framing(),
                 usage.multicall(),
             ))
@@ -374,6 +423,7 @@ impl<P: Programs> Usage<P> {
         Some(BTreeSet::from([Destination::Program {
             file: runs.next().and_then(place),
             name: cli.bin.clone(),
+            with: vec![],
         }]))
     }
 
@@ -410,10 +460,7 @@ impl<P: Programs> Usage<P> {
         request: &BindingRequest,
         input: &[JsonValue],
     ) -> Result<Planned, InvocationProblem> {
-        if input.len() > 1 {
-            return Err(refused(ob_usage::second_input()));
-        }
-        let (run, _, multicall) = self.run(request, input.first()).map_err(refused)?;
+        let (run, _, multicall) = self.run(request, input).map_err(refused)?;
         let (file, folder) = (self.place(&run, multicall)).map_err(|why| not_started(&run, why))?;
         Ok(Planned {
             in_memory: self.programs.delivery(&run, &file, &folder),
@@ -430,11 +477,11 @@ impl<P: Programs> Usage<P> {
         if (request.interface.binding(&request.binding)).is_none() {
             return Err(InvocationError::binding_not_found().into());
         }
-        let input = io.next().await;
-        if input.is_some() && io.next().await.is_some() {
-            return Err(refused(ob_usage::second_input()).into());
+        let mut input = Vec::new();
+        while let Some(value) = io.next().await {
+            input.push(value);
         }
-        let (mut run, framing, multicall) = self.run(&request, input.as_ref()).map_err(refused)?;
+        let (mut run, framing, multicall) = self.run(&request, &input).map_err(refused)?;
         if multicall && run.tool.program.is_none() {
             // Keep the host's depth refusal ahead of any request for a file.
             ob_tool::has_room(&run.tool.name).map_err(|why| not_started(&run, why))?;
@@ -773,6 +820,8 @@ fn binding_data() -> serde_json::Value {
     let slot = json!({
         "oneOf": [
             {"type": "string", "description": "A member of the operation's input."},
+            {"type":"object","properties":{"whole":{"const":true},"required":{"type":"boolean"}},
+             "required":["whole"],"additionalProperties":false},
             {
                 "type": "object",
                 "properties": {"const": true},
@@ -782,9 +831,9 @@ fn binding_data() -> serde_json::Value {
             }
         ]
     });
-    let slots = |what: &str| json!({"type": "object", "description": what, "additionalProperties": {"$ref": "#/$defs/slot"}});
+    let repeated = json!({"type":"object","properties":{"nonempty":{"const":true},"member":{"type":"string"}},
+        "required":["nonempty","member"],"additionalProperties":false});
     let framing = |of: &[&str], what: &str| json!({"enum": of, "description": what});
-    let expression = |what: &str| json!({"type": "string", "description": what});
     json!({
         "type": "object",
         "properties": {
@@ -803,27 +852,29 @@ fn binding_data() -> serde_json::Value {
             "stdoutFraming": framing(&["text", "json", "jsonl"], "How standard output is read when the file declares no outputs. The usual is text. With jsonl, each line is a JSON value and gives an output of its own while the tool runs."),
             "input": {
                 "description": "How the operation's input becomes the tool's flags, arguments and standard input. Without it, the input has these three as its members.",
-                "oneOf": [
-                    {
-                        "type": "object",
-                        "properties": {
-                            "flags": slots("Flags by the names in the file."),
-                            "args": slots("Arguments by the names in the file."),
-                            "stdin": {"$ref": "#/$defs/slot"}
-                        },
-                        "additionalProperties": false
-                    },
-                    expression("A JSONata expression from the operation's input to an object with flags, args and stdin.")
-                ]
+                "type": "object",
+                "properties": {
+                    "closed":{"const":true,"description":"Require an object containing only members named by this placement."},
+                    "flags": {"type":"object","additionalProperties":{"oneOf":[
+                        repeated.clone(),
+                        {"$ref":"#/$defs/slot"},
+                        {"type":"object","properties":{"withStdin":true},"required":["withStdin"],"additionalProperties":false}
+                    ]}},
+                    "args":{"type":"object","additionalProperties":{"oneOf":[{"$ref":"#/$defs/slot"},repeated]}},
+                    "stdin": {"$ref": "#/$defs/slot"}
+                },
+                "additionalProperties": false
             },
-            "output": expression("A JSONata expression from what the tool wrote to the operation's output. The variable status holds the exit status. For JSON Lines it runs for each line, on the value of that line, and there is no status yet."),
-            "failure": {
-                "description": "Which exit statuses other than 0 still give an output.",
-                "oneOf": [
-                    {"type": "array", "items": {"type": "integer", "minimum": 1}},
-                    expression("A JSONata expression that gives the output, or nothing if the call failed. The variable status holds the exit status. Not for JSON Lines.")
-                ]
-            }
+            "output": {
+                "oneOf":[
+                {"type":"object","required":["omitEmptyText"],"properties":{"omitEmptyText":{"const":true}},"additionalProperties":false},
+                {"type":"object","minProperties":1,"additionalProperties":false,
+                "properties":{
+                    "pointer":{"type":"string","pattern":"^(?:/(?:[^~/]|~[01])*)*$"},
+                    "receipt":{"const":true}
+                }}]
+            },
+            "failure": {"type":"array","items":{"type":"integer","minimum":1}}
         },
         "patternProperties": {"^x-": true},
         "additionalProperties": false,

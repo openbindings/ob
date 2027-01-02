@@ -2,8 +2,9 @@
  "cases": [
   {
    "id": "nobody-reads-and-the-host-is-full",
-   "about": "The caller takes no value, and the host holds ten. The feed has to wait with the next one. The case names no limit of time, and the run must end all the same.",
+   "about": "The caller takes no value, and the host holds ten. The feed has to wait with the next one. The case names no limit of time, and the run must end all the same. That it ends is the pattern's. That it never ends in success is the kind's (OG-034).",
    "rules": ["OG-032", "OG-034"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -11,7 +12,7 @@
      "operations": {"main": {}, "feed": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"feed": "feed"}, "edges": [["$input", "feed"], ["feed", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"feed": {"operation": "feed"}}, "edges": [["$input", "feed"], ["feed", "$output"]]}},
       "feed": {"operation": "feed", "source": "remote", "data": "feed"}
      }
     }
@@ -37,8 +38,9 @@
   },
   {
    "id": "nobody-reads-and-all-calls-have-ended",
-   "about": "The feed has given three values and ended well, and the caller takes none of them. The caller does not have all values, so this is no success. The run must end all the same.",
+   "about": "The feed has given three values and ended well, and the caller takes none of them. The caller does not have all values, so this is no success. The run must end all the same. That it ends is the pattern's. That it never ends in success is the kind's (OG-034).",
    "rules": ["OG-032", "OG-034"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -46,7 +48,7 @@
      "operations": {"main": {}, "feed": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"feed": "feed"}, "edges": [["$input", "feed"], ["feed", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"feed": {"operation": "feed"}}, "edges": [["$input", "feed"], ["feed", "$output"]]}},
       "feed": {"operation": "feed", "source": "remote", "data": "feed"}
      }
     }

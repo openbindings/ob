@@ -10,10 +10,8 @@ first. The two versions share a program name and use different commands.
 
 ## Install
 
-ob 0.2 is not released, so there is no package or download for it yet.
-Homebrew and the GitHub release page give you 0.1.0, which does not have the
-commands on this page. Build it from source instead. The practice
-service also needs Python 3.9 or later.
+Build ob from the source that includes the practice files below. The
+practice service also needs Python 3.9 or later.
 
 ### From source
 
@@ -75,17 +73,18 @@ a macOS or Linux shell. Check that you are running 0.2:
 
 ```console
 $ ob --version
-ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 424df1a)
+ob 0.2.0 (OpenBindings 0.2.0, revision 3d58b8d)
 $ ob kind
 KIND                       SUPPORTS               PROVIDER
-local.openapi-3.2.r4       check, pull, invoke    built in (preview)
-local.openapi-3.1.r3       check, pull, invoke    built in (preview)
-local.openapi-3.0.r3       check, pull, invoke    built in (preview)
-local.openapi-2.0.r3       check, pull, invoke    built in (preview)
-local.usage-7.7.r1         check, invoke          built in (preview)
-local.mcp.r1               check, pull, invoke    built in (preview)
-local.operation-graph.r1   invoke                 built in (preview)
-local.json-literal.r1      check, invoke          built in (preview)
+local.openapi-3.2.r5       check, pull, invoke    built in
+local.openapi-3.1.r4       check, pull, invoke    built in
+local.openapi-3.0.r4       check, pull, invoke    built in
+local.openapi-2.0.r4       check, pull, invoke    built in
+local.usage-7.7.r2         check, invoke          built in
+local.mcp.r1               check, pull, invoke    built in
+local.operation-graph.r1   invoke                 built in
+local.json-literal.r1      check, invoke          built in
+local.jsonata.r2           check, invoke          built in
 ```
 
 If `ob --version` says `unknown flag`, your shell found ob 0.1. Go back to the
@@ -94,9 +93,9 @@ checkout first, or to the folder with the built `ob`, and run the block with
 source this build can read and call. The first four are for HTTP APIs described
 with OpenAPI or Swagger, which this page uses. The fifth is for [command-line
 programs](command-line-programs.md), and the sixth for MCP servers. The seventh
-makes one operation out of [several others](operation-graphs.md), and the last
-answers with a fixed value. All are previews whose names and behavior can
-change.
+makes one operation out of [several others](operation-graphs.md), the eighth
+returns a fixed JSON value and the ninth evaluates a JSONata expression.
+Use the exact kind name shown by the installed program.
 
 ## Write a first document
 
@@ -125,7 +124,7 @@ Then check the file and look at the operation.
 
 ```console
 $ ob validate notes.obi.json
-notes.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)
+notes.obi.json: conformant (OpenBindings 0.2.0, revision 3d58b8d)
 $ ob show notes.obi.json addNote
 addNote
 
@@ -169,7 +168,7 @@ description to it.
 $ ob init tasks.obi.json --name Tasks
 wrote tasks.obi.json
 $ ob source add tasks.obi.json api --from tasks.openapi.json
-added source api (local.openapi-3.1.r3, 4 KB)
+added source api (local.openapi-3.1.r4, 4 KB)
 hint: ob source pull tasks.obi.json api pulls in what it offers
 ```
 
@@ -179,7 +178,7 @@ the operations it offers.
 
 ```console
 $ ob source pull tasks.obi.json api
-api   local.openapi-3.1.r3   read in full
+api   local.openapi-3.1.r4   read in full
   added       operations/listTasks, bindings/listTasks.api
   added       operations/createTask, bindings/createTask.api
   added       operations/getTask, bindings/getTask.api
@@ -200,7 +199,7 @@ a whole:
 
 ```console
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 424df1a)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 3d58b8d)
 $ ob show tasks.obi.json
 Tasks, declares OpenBindings 0.2.0
 
@@ -211,7 +210,7 @@ Operations
   whoAmI       realized through whoAmI.api       Show who is signed in
 
 Sources
-  api   local.openapi-3.1.r3   4 bindings
+  api   local.openapi-3.1.r4   4 bindings
 
 Bindings
   listTasks.api    listTasks    api
@@ -262,7 +261,7 @@ Input schema      {
                   }
 Output schema     {"$ref":"#/schemas/Task"}
 Examples          none
-Bindings          createTask.api   api   local.openapi-3.1.r3
+Bindings          createTask.api   api   local.openapi-3.1.r4
 Dependencies      none
 ```
 
@@ -271,7 +270,7 @@ A pull puts the request body under one input member named `payload`.
 ```console
 $ ob invoke tasks.obi.json createTask --input '{"payload":{"title":"Water the beds"}}'
 using binding createTask.api
-sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+about to send POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
 {"id":"t_2","title":"Water the beds"}
 ```
 
@@ -303,7 +302,7 @@ $ ob validate tasks.obi.json --operation createTask --input @request.json &&
 createTask
   input 1    satisfies
 using binding createTask.api
-sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+about to send POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
 createTask
   output 1   satisfies
 $ cat response.json
@@ -324,7 +323,7 @@ it:
 ```console
 $ ob invoke tasks.obi.json createTask --input '{"payload":{}}'
 using binding createTask.api
-sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+about to send POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
 error: POST /tasks: http://127.0.0.1:4010 answered with status 400, so the call did not succeed; the call may have taken effect (OA31-117). The service's response content may explain the status (openbindings.openapi.status)
   content: {"error": "send a JSON object with a title"}
 ```
@@ -404,12 +403,12 @@ First see whether the copy differs, then replace it and pull.
 
 ```console
 $ ob source add tasks.obi.json api --from tasks.openapi.json --replace --check
-would replace source api (local.openapi-3.1.r3, 4 KB)
+would replace source api (local.openapi-3.1.r4, 4 KB)
 $ ob source add tasks.obi.json api --from tasks.openapi.json --replace
-replaced source api (local.openapi-3.1.r3, 4 KB)
+replaced source api (local.openapi-3.1.r4, 4 KB)
 hint: ob source pull tasks.obi.json api pulls in what it offers
 $ ob source pull tasks.obi.json api
-api   local.openapi-3.1.r3   read in full
+api   local.openapi-3.1.r4   read in full
   current     bindings/createTask.api
   current     bindings/getTask.api
   current     bindings/listTasks.api
@@ -425,7 +424,7 @@ no content.
 ```console
 $ ob invoke tasks.obi.json deleteTask --input '{"id":"t_3"}'
 using binding deleteTask.api
-sending DELETE to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+about to send DELETE to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
 $ ob invoke tasks.obi.json listTasks
 using binding listTasks.api
 [{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
@@ -513,7 +512,7 @@ The word also works in the other commands, if no file in the folder has that nam
 
 ```console
 $ ob validate tasks
-/home/sam/ob-practice/tasks.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)
+/home/sam/ob-practice/tasks.obi.json: conformant (OpenBindings 0.2.0, revision 3d58b8d)
 ```
 
 The `--name Tasks` option on `ob init` gave the document its title.
@@ -556,276 +555,6 @@ using binding ob /home/sam/ob-practice/tasks.obi.json listTasks
 Continue with [your own description](#use-your-own-description) or
 [clean up](#clean-up).
 
-## Earlier registration preview
-
-The following examples document the earlier preview for people who tested it.
-For new work, use the file and shortcut commands above. The preview kept a
-separate copy of the document.
-
-### Register it
-
-Profiles share the list of registrations. Use the default profile to
-change a registration, manage its context or call it, including through
-a command you give it.
-
-`ob` can also keep a document under a name, as a registered interface, and give
-it commands without the file's name. This is a preview. It is still the document
-that you wrote: nothing is installed, and every call goes the same way as with
-`ob invoke`.
-
-```console
-$ ob runtime register tasks tasks.obi.json
-interface:tasks
-registered tasks from /home/sam/ob-practice/tasks.obi.json; it calls itself "Tasks"
-$ ob invoke interface:tasks listTasks
-using binding listTasks.api
-[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"}]
-```
-
-`interface:tasks` stands for the document in the commands that read one, from any
-folder. `ob describe` does not take it: use `ob runtime describe tasks`. `ob` keeps
-an exact copy, so a later change to `tasks.obi.json` does not reach it.
-
-### Expose it
-
-A registered interface has no command until you give it one. `expose` puts all
-its operations below a path that you choose:
-
-```console
-$ ob runtime expose tasks --at tasks
-ob tasks
-ob tasks now leads to every operation of interface:tasks
-$ ob tasks --help
-The registered interface tasks, which calls itself "Tasks"
-interface:tasks was registered from /home/sam/ob-practice/tasks.obi.json
-
-Usage: ob [ob's options] tasks [--exact] <command> [options]
-
-Commands:
-  create-task   Add a task
-  delete-task   Delete a task
-  get-task      Show one task
-  list-tasks    List every task
-  who-am-i      Show who is signed in
-
-Before the command:
-  --exact   Take the name only as an operation's exact key or alias. Use it in
-            scripts: a changed interface may give a spelled name to another
-            operation.
-
-ob's options go first, and 'ob invoke --help' describes them:
-  --binding, --context, --yes, --no-input, --format, --frames, --preflight, --timeout
-
-Run 'ob tasks <command> --help' for the options of a command.
-$ ob tasks create-task --help
-Add a task
-
-Usage: ob [ob's options] tasks create-task [options]
-
-It calls "createTask" of interface:tasks.
-interface:tasks was registered from /home/sam/ob-practice/tasks.obi.json
-
-Options:
-      --payload <json>         (required; or the options below it)
-      --payload.title <text>   (required)
-      --input <value>          The whole input as JSON, @FILE or -, in place of the options above
-$ ob tasks create-task --payload.title "Sweep the path"
-using binding createTask.api
-sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
-{"id":"t_4","title":"Sweep the path"}
-```
-
-The words beside the commands are the API's own. The pull took them from the
-`summary` of each operation in `tasks.openapi.json`. The options come from what
-each operation takes.
-
-At a terminal, `ob` asks for each required option that you leave out, one by
-one, before it calls anything. It does not show what you type for a password.
-A script gets an error that names the options instead, as does
-`ob --no-input tasks create-task`.
-
-`ob`'s own options go before the path, such as `ob --preflight tasks list-tasks`.
-`--at` with `register` does both steps in one.
-
-The Tab key completes these commands, their options and the values a schema
-lists. To try it in this terminal, load the script for your shell. In zsh:
-
-```sh
-autoload -Uz compinit && compinit
-eval "$(ob completion zsh)"
-```
-
-In bash:
-
-```sh
-eval "$(ob completion bash)"
-```
-
-Then type `ob tasks ` with the space, and press Tab. `ob completion --help` says
-how to keep it for new terminals, and also covers fish and PowerShell. The
-script stays the same when you register or remove an interface. On Windows it is
-tested in PowerShell only, not in a bash such as Git Bash.
-
-In a script, put `--exact` before the name, as in `ob tasks --exact listTasks`.
-It takes the name only as an operation's exact key or alias. Without it, a new
-version of the interface may give `list-tasks` to another operation, and the
-script would call that one.
-
-One operation can also have a command to itself, with or without the group:
-
-```console
-$ ob runtime expose tasks getTask --at task
-ob task
-ob task now leads to "getTask" of interface:tasks
-$ ob task --id t_2
-using binding getTask.api
-{"id":"t_2","title":"Water the beds"}
-```
-
-A path that `ob` or another interface already uses is refused.
-
-### Give the commands to a program
-
-A program or an agent may call these commands without knowing your registration.
-`describe` prints an OBI for it. That OBI holds what the operations take and
-give, and how to call each command:
-
-```console
-$ ob runtime describe tasks > tasks-commands.obi.json
-$ ob invoke tasks-commands.obi.json listTasks
-using binding ob tasks listTasks
-[{"id":"t_1","title":"Fix the gate"},{"id":"t_2","title":"Water the beds"},{"id":"t_4","title":"Sweep the path"}]
-```
-
-The caller needs an `ob` that has these commands. The OBI holds neither the
-address of the service nor your sign-in. `getTask` has two commands by now, so a
-caller chooses one of them with `--binding "ob task"`.
-
-Two things still reach a caller. The OBI copies schemas whole, with any note in
-them. And the message of a failed call can name the address of the service, the
-binding and the registered interface. Whoever has your account on this computer
-could look those up. If you offer the commands to others in another way, they
-get that text as well.
-
-Once you take a path away, a saved OBI may still name it. `ob` therefore asks
-before it gives the path away again, where such a call could now reach another
-interface or another operation. A script gets a refusal with exit status 3, and
-`--reuse` goes on.
-
-Calls below a path for every operation have `--exact`, so they reach their
-operation or none after any change of the same interface. In two cases only the
-question protects an old call: the path of a single operation carries no name,
-and another interface may have an operation with the same key. After a yes, the
-new interface or operation answers such a call, and its caller is not told.
-
-### Store a key for it
-
-What you store for a registered interface belongs to that registration alone,
-also when the same document is registered twice. `ob` says where the interface
-came from before you give it a key:
-
-```console
-$ ob --no-input tasks who-am-i
-using binding whoAmI.api
-error: whoAmI.api needs more context for api: Supply the credentials of one security alternative for http://127.0.0.1:4010. (CONTEXT_REQUIRED)
-  interface:tasks was registered from /home/sam/ob-practice/tasks.obi.json
-  missing login for operation whoAmI: bearerAuth (no credential)
-hint: ob invoke interface:tasks whoAmI --no-input --preflight prints what to supply; ob context set interface:tasks api - stores it
-$ echo '{"security":["bearerAuth"],"credentials":{"http://127.0.0.1:4010":{"bearerAuth":"example-token"}}}' > context.json
-$ ob context set interface:tasks api @context.json
-stored context for interface:tasks api
-$ rm context.json
-$ ob tasks who-am-i
-using binding whoAmI.api
-{"name":"Sam"}
-```
-
-### Put a new version in place
-
-To see this, open `tasks.obi.json` and add the line `"version": "2",` directly
-after the line with `"name"`. The registered copy stays as it is until you
-update it:
-
-```console
-$ ob runtime update tasks
-interface:tasks would change:
-  it calls itself "Tasks" "2", and not "Tasks"
-  the sign-in for the source "api" stays as it is, with the login "bearerAuth" that you chose
-Update interface:tasks? [y/N] y
-interface:tasks
-updated tasks to what /home/sam/ob-practice/tasks.obi.json had
-```
-
-`ob` first says what the new version would change: for example a command that
-now does something else, an address it did not use before, or a key that you
-have to give again. What comes first is a command that does something else and
-can still use a key you gave, with what is different, such as
-`method "delete", and not "get"`. The name and the commands stay, and so does the
-key unless the review says otherwise. `ob` keeps no earlier version, so keep
-your own file. A script gets the same review with exit status 3, and a digest that `--accept`
-takes to make that one change.
-
-### See, change and remove it
-
-```console
-$ ob runtime show tasks
-name           tasks
-calls itself   "Tasks" "2"
-origin         /home/sam/ob-practice/tasks.obi.json
-digest         sha256:bf43306ffa38d5097a94115f30951f8010e71287713715d4920452101d6f405a
-registered     2026-12-24T07:19:16Z
-updated        2026-12-24T07:21:40Z
-id             3f025f04a5c21b894db24ae90d0c7793
-command        ob tasks (every operation)
-command        ob task ("getTask")
-$ ob runtime unexpose tasks --at task
-removed ob task; interface:tasks stays registered
-$ ob runtime remove tasks
-removed interface tasks and the context stored for it
-```
-
-`unexpose` takes one path away and leaves the rest. `remove` takes the
-interface, its commands and what is stored for it, and leaves your file and the
-service as they are.
-
-### Bring back an interface that comes with ob
-
-`ob` has one interface inside it, as an example. `documents` checks a document.
-`restore` registers it with its commands, or repairs it, and needs no network:
-
-```console
-$ ob runtime restore documents
-interface:documents
-restored documents as it comes with this ob; its commands: docs
-$ ob docs --help
-The registered interface documents, which calls itself "documents" "1"
-interface:documents was registered from this ob, as documents
-
-Usage: ob [ob's options] docs [--exact] <command> [options]
-
-Commands:
-  validate   Check the text of one document, and report what is wrong with it.
-
-Before the command:
-  --exact   Take the name only as an operation's exact key or alias. Use it in
-            scripts: a changed interface may give a spelled name to another
-            operation.
-
-ob's options go first, and 'ob invoke --help' describes them:
-  --binding, --context, --yes, --no-input, --format, --frames, --preflight, --timeout
-
-Run 'ob docs <command> --help' for the options of a command.
-$ ob runtime remove documents
-removed interface documents
-```
-
-Other registered interfaces, their commands and their keys stay as they are. If
-something else uses its name or one of its commands, `ob` says so and changes
-nothing.
-
-`ob help runtime` has the rest, and `ob show interface:runtime` lists the
-operations that a program can call to manage registered interfaces.
-
 ## Use your own description
 
 The same steps work with an OpenAPI 3.0, 3.1 or 3.2 or Swagger 2.0 file, in
@@ -833,11 +562,16 @@ JSON or YAML, or with the URL of one. Replace `tasks.openapi.json` after
 `--from`. Three things to know:
 
 - `ob` does not sign in to read a description. Download one that needs a login
-  first. One in several files needs `--resource` for each other file, or a bundle
-  (`ob help adding-sources`).
+  first. For supported multi-file OpenAPI 3 descriptions, use a local file with
+  `--location` and supply each referenced file with `--resource`. Other layouts
+  need a reviewed bundle. See `ob help adding-sources`.
 - A description whose server address is relative, such as `/v1`, does not say
   which host to call. Add `--location` with the URL where the description is
-  published.
+  published. For a URL, `ob` uses the final location after redirects by default.
+  Review the servers before calling. Embedding a description or moving servers
+  into a bundle can change where a call goes and whether it needs a base URL
+  in context. Use `--dry-run` to preview an import. To keep the reviewed bytes,
+  use a local file and supply its intended `--location`.
 - `ob invoke` on your own service makes real requests. `--preflight` shows
   what a call needs without making it.
 

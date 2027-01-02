@@ -35,7 +35,9 @@ mod kept_server;
 mod reach;
 pub(super) use kept_server::{leads_to, left_out, logins_of, unused_choice, without_login};
 pub(super) use reach::{held, reach};
+pub(super) use says::says;
 mod review;
+mod says;
 mod series;
 mod servers;
 pub(super) use series::several_outputs;
@@ -234,8 +236,8 @@ impl DescriptionReader for Reader {
                 ))
                 .hint("omit --kind: --from takes the kind from the description")
             })?,
-            // Only --kind moves a source from the retired 3.2 kind.
-            (None, Some(kept)) if kept == super::RETIRED_32 => {
+            // Only --kind moves a source from a retired kind.
+            (None, Some(kept)) if super::RETIRED.contains(&kept) => {
                 return Err(Error::refuse(format!(
                     "source {key} has kind {kept}, which this ob does not support, and keeps it unless --kind names another; nothing was written"
                 ))

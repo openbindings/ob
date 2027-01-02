@@ -12,7 +12,7 @@ names what does the job now.
 
 | What | File |
 | --- | --- |
-| Each command's help page, arguments and options | `src/commands/documents.rs`, `sources.rs`, `service.rs`, `shortcuts.rs` and `runtime.rs` |
+| Each command's help page, arguments and options | `src/commands/documents.rs`, `sources.rs`, `service.rs` and `shortcuts.rs` |
 | The root help, and the summary `-h` cuts from a page | `src/commands/help.rs` |
 | Help topics, such as `ob help documents` | `src/install/help/`, and `src/kinds/openapi_r3/help.txt` |
 | `describe`, `completion` and `help`, rows several pages share, and the list of topics | `src/commands/mod.rs`, and `src/install/help/` for the pages of the last two |

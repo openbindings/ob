@@ -100,23 +100,24 @@ fn add(
     reg.register(p);
 }
 const HEADER: &str = "KIND                       SUPPORTS               PROVIDER\n";
-const BEFORE: &str = "local.openapi-3.2.r4       check, pull, invoke    built in (preview)
-local.openapi-3.1.r3       check, pull, invoke    built in (preview)
-local.openapi-3.0.r3       check, pull, invoke    built in (preview)
-local.openapi-2.0.r3       check, pull, invoke    built in (preview)
-local.usage-7.7.r1         check, invoke          built in (preview)
+const BEFORE: &str = "local.openapi-3.2.r5       check, pull, invoke    built in
+local.openapi-3.1.r4       check, pull, invoke    built in
+local.openapi-3.0.r4       check, pull, invoke    built in
+local.openapi-2.0.r4       check, pull, invoke    built in
+local.usage-7.7.r2         check, invoke          built in
 ";
-const GRAPH: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
+const GRAPH: &str = "local.operation-graph.r1   invoke                 built in\n";
 /// What ob has built in, as ob lists it.
 fn builtin() -> String {
     let (mcp, literal) = (crate::kinds::MCP_KIND, crate::kinds::LITERAL_KIND);
     format!(
-        "{BEFORE}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH}\
-         {literal:<27}check, invoke          built in (preview)\n"
+        "{BEFORE}{mcp:<27}check, pull, invoke    built in\n{GRAPH}\
+         {literal:<27}check, invoke          built in\n\
+         local.jsonata.r2           check, invoke          built in\n"
     )
 }
-const QUEUE: &str = "fixture.queue@1            invoke                 delegate d_0001\n";
-const BRIDGE: &str = "fixture.bridge@1           pull, invoke           delegate d_0002\n";
+const QUEUE: &str = "fixture.queue@1            invoke                 provider d_0001\n";
+const BRIDGE: &str = "fixture.bridge@1           pull, invoke           provider d_0002\n";
 
 /// J26, J27 and J29: with no delegate registered, the list is what this ob
 /// has built in.
@@ -183,7 +184,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
         Status::Done
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(v["kinds"].as_array().unwrap().len(), 8);
+    assert_eq!(v["kinds"].as_array().unwrap().len(), 9);
     let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation returns: test unavailable";
     assert_eq!(
         v["unasked"],
@@ -196,7 +197,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     assert_eq!(
         String::from_utf8(err.clone()).unwrap(),
         format!(
-            "warning: delegate d_down could not be asked: {down}\nhint: ask the owner of d_down to correct the operation's answer\n"
+            "warning: provider d_down could not be asked: {down}\nhint: ask the owner of d_down to correct the operation's answer\n"
         )
     );
     out.clear();
@@ -218,8 +219,8 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
     assert!(out.is_empty());
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "error: could not establish support for unknown: delegate d_other could not be asked, it did not answer\n\
-         hint: ob delegate list shows the registrations\n"
+        "error: could not establish support for unknown: provider d_other could not be asked, it did not answer\n\
+         hint: ob provider list shows the registrations\n"
     );
 }
 
@@ -316,7 +317,7 @@ async fn a_description_keeps_its_paragraphs_and_execution_reads_plainly() {
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.starts_with(
-            "example.bridge@1 (delegate d_91c2)\n  Bridge example.\n\n  It takes any string.\n\n  error: not ob's\n\nSupports   pull, invoke\n"
+            "example.bridge@1 (provider d_91c2)\n  Bridge example.\n\n  It takes any string.\n\n  error: not ob's\n\nSupports   pull, invoke\n"
         ),
         "{text}"
     );

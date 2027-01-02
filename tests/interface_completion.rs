@@ -1,4 +1,4 @@
-//! The Tab key for the commands of registered interfaces: what ob answers
+//! The Tab key for the commands of files and shortcuts: what ob answers
 //! the scripts of `ob completion`, and what real shells make of it.
 use serde_json::{Value, json};
 use std::{
@@ -19,7 +19,7 @@ impl Work {
     fn path(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
-    /// A program that finds this ob first, and only what this test registered.
+    /// A program that finds this ob first, and only what this test saved.
     fn program(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut folders = vec![folder_of_ob().to_owned()];
         folders.extend(std::env::split_paths(
@@ -37,15 +37,26 @@ impl Work {
         let run = self.program(env!("CARGO_BIN_EXE_ob")).args(args).output();
         good(run.unwrap())
     }
-    fn register(&self, name: &str, document: &Value, exposed: &[&[&str]]) {
-        fs::write(self.path("document.obi"), document.to_string()).unwrap();
-        self.ob(&["runtime", "register", name, "document.obi"]);
-        for exposed in exposed {
-            self.ob(&[&["runtime", "expose", name], *exposed].concat());
-        }
+    /// Writes the document to `file` and lets `word` stand for it.
+    fn shortcut(&self, word: &str, file: &str, document: &Value) {
+        fs::write(self.path(file), document.to_string()).unwrap();
+        self.ob(&["shortcut", "add", word, file]);
     }
-    fn record(&self, name: &str) -> PathBuf {
-        self.path(&format!("config/interfaces/{name}.obi"))
+    /// A file as ob shows it, which looks nothing up: Windows keeps the spelling a person
+    /// came by, even a short one such as RUNNER~1.
+    fn description(&self, file: &str) -> String {
+        let folder = self.0.path();
+        let folder = match cfg!(windows) {
+            true => folder.to_owned(),
+            false => folder.canonicalize().unwrap(),
+        };
+        // Tab descriptions show at most 100 characters, even in a deep temp folder.
+        let path = folder.join(file).display().to_string();
+        if path.chars().count() > 100 {
+            format!("{}...", path.chars().take(100).collect::<String>())
+        } else {
+            path
+        }
     }
     /// What a script gets for the last of these words: the lines, and whether
     /// words of ob's own can stand there too. Nothing is ever said beside it.
@@ -65,7 +76,7 @@ impl Work {
         let lines = String::from_utf8(run.stdout).unwrap();
         (lines.lines().map(str::to_owned).collect(), own)
     }
-    /// The words alone, where only a registered interface's can stand.
+    /// The words alone, where only an interface's can stand.
     fn words(&self, words: &[&str]) -> Vec<String> {
         let (lines, own) = self.asked(words);
         assert!(!own, "{words:?}");
@@ -97,42 +108,40 @@ fn tasks() -> Value {
         "bindings": {"b": {"operation": "listTasks", "source": "s"}}
     })
 }
-const GROUP: &[&str] = &["--at", "my tasks"];
-const ONE: &[&str] = &["listTasks", "--at", "find"];
 
 #[test]
 fn tab_knows_what_help_and_a_call_know() {
     let work = Work::new();
     assert_eq!(work.asked(&[""]), (vec![], true));
-    work.register("tasks", &tasks(), &[GROUP, ONE]);
-    // A path beside ob's own commands, and what it leads to.
-    let paths = ["find\t\"listTasks\" of interface:tasks", "my\t"].map(String::from);
-    assert_eq!(work.asked(&[""]), (paths.to_vec(), true));
-    assert_eq!(work.asked(&["help", ""]), (paths.to_vec(), true));
-    assert_eq!(work.asked(&["f"]).0, paths[..1]);
-    assert_eq!(
-        work.asked(&["my", ""]),
-        (
-            vec!["tasks\tevery operation of interface:tasks".into()],
-            false
-        )
-    );
+    work.shortcut("mine", "tasks.json", &tasks());
+    work.shortcut("find", "tasks.json", &tasks());
+    // Shortcuts beside ob's own commands, and what they lead to.
+    let whole = work.description("tasks.json");
+    let words = [format!("find\t{whole}"), format!("mine\t{whole}")];
+    assert_eq!(work.asked(&[""]), (words.to_vec(), true));
+    assert_eq!(work.asked(&["help", ""]), (words.to_vec(), true));
+    assert_eq!(work.asked(&["f"]).0, words[..1]);
     // The listing names a command that ob cannot call, and so does Tab.
     let commands = [
         "issues:close\t",
         "list-tasks\tList the tasks.",
         "show\tNamed as a command of ob",
     ];
-    for before in [&["my", "tasks"][..], &["help", "my", "tasks"]] {
+    for before in [
+        &["mine"][..],
+        &["help", "mine"],
+        &["tasks.json"],
+        &["help", "tasks.json"],
+    ] {
         let asked = work.asked(&[before, &[""]].concat());
         assert_eq!(asked, (commands.map(String::from).to_vec(), false));
     }
-    assert_eq!(work.words(&["my", "tasks", "--", "li"]), ["list-tasks"]);
-    // The same options at both paths, after ob's own ones too.
+    assert_eq!(work.words(&["mine", "--", "li"]), ["list-tasks"]);
+    // The same options by each name, after ob's own ones too.
     for path in [
-        &["my", "tasks", "listTasks"][..],
-        &["find"],
-        &["--context", "@x.json", "--preflight", "find"],
+        &["mine", "listTasks"][..],
+        &["tasks.json", "list-tasks"],
+        &["--context", "@x.json", "--preflight", "find", "list-tasks"],
     ] {
         let words = |rest: &[&str]| work.words(&[path, rest].concat());
         assert_eq!(
@@ -153,33 +162,37 @@ fn tab_knows_what_help_and_a_call_know() {
             ["--payload.title"]
         );
     }
-    assert_eq!(work.asked(&["find", "--s"]).0, ["--status\tWhich ones"]);
+    assert_eq!(
+        work.asked(&["mine", "list-tasks", "--s"]).0,
+        ["--status\tWhich ones"]
+    );
     // The value of one of ob's own options, and a word that help ignores.
     assert!(work.words(&["--context", ""]).is_empty());
-    assert!(work.words(&["help", "find", "--"]).is_empty());
+    assert!(work.words(&["help", "mine", "list-tasks", "--"]).is_empty());
     // ob's own commands and the lines that lead nowhere.
     for line in [
-        &["show", ""][..],
-        &["help", "show", ""],
+        &["help", "show", ""][..],
         &["nothing", ""],
         &["--context", "x", "validate", ""],
         &["Ab", ""],
     ] {
         assert_eq!(work.asked(line), (vec![], true), "{line:?}");
     }
-    // One path goes, and the other stays.
-    work.ob(&["runtime", "unexpose", "tasks", "--at", "find"]);
-    assert_eq!(work.asked(&[""]).0, ["my\t"]);
+    // A shortcut can stand where a command of ob takes an interface.
+    assert_eq!(work.asked(&["show", ""]), (words.to_vec(), true));
+    // One word goes, and the other stays.
+    work.ob(&["shortcut", "remove", "find"]);
+    assert_eq!(work.asked(&[""]).0, words[1..]);
     assert_eq!(work.asked(&["find", ""]), (vec![], true));
-    assert_eq!(work.words(&["my", "tasks", "list"]), ["list-tasks"]);
-    work.ob(&["runtime", "remove", "tasks"]);
-    assert_eq!(work.asked(&["my", "tasks", ""]), (vec![], true));
+    assert_eq!(work.words(&["mine", "list"]), ["list-tasks"]);
+    work.ob(&["shortcut", "remove", "mine"]);
+    assert_eq!(work.asked(&["mine", ""]), (vec![], true));
 }
 
-/// Tab offers the words of the version that is in place: the old ones up to
-/// the yes, and then the new ones. Nothing that is stored is ever among them.
+/// Tab offers the words of the file as it is now. Nothing that is stored is ever among
+/// them.
 #[test]
-fn tab_follows_an_update_and_shows_nothing_stored() {
+fn tab_follows_a_change_of_the_file_and_shows_nothing_stored() {
     let work = Work::new();
     let origin = "http://127.0.0.1:9";
     let key = json!({"type": "apiKey", "in": "header", "name": "X-Key"});
@@ -203,7 +216,7 @@ fn tab_follows_an_update_and_shows_nothing_stored() {
         json!({"listTasks": {"input": status(["open", "done"])}, "closeTask": {}}),
         "listTasks",
     );
-    // `listTasks` has another key now, and its command `find` follows it.
+    // `listTasks` has another key now, and its old name leads there.
     let new = version(
         json!({
             "findTasks": {"aliases": ["listTasks"], "input": status(["open", "later"])},
@@ -211,66 +224,50 @@ fn tab_follows_an_update_and_shows_nothing_stored() {
         }),
         "findTasks",
     );
-    work.register("tasks", &old, &[GROUP, ONE]);
+    work.shortcut("mine", "tasks.json", &old);
     let stored = json!({"credentials": {(origin): {"staff-login": "s3cr3t"}}});
     let login = json!({"security": ["staff-login"]});
     fs::write(work.path("key.json"), stored.to_string()).unwrap();
     fs::write(work.path("login.json"), login.to_string()).unwrap();
-    let set = ["context", "set", "interface:tasks", "api"];
+    let set = ["context", "set", "tasks.json", "api"];
     work.ob(&[&set[..], &["@key.json"]].concat());
     work.ob(&[&set[..], &["--operation", "listTasks", "@login.json"]].concat());
 
     // Every word and text that Tab gives, with those of these places apart.
     let offered = || {
-        let group = work.words(&["my", "tasks", ""]);
-        let values = work.words(&["find", "--status", ""]);
+        let group = work.words(&["mine", ""]);
+        let values = work.words(&["mine", "listTasks", "--status", ""]);
         let mut all = work.asked(&[""]).0;
         for command in &group {
-            all.extend(work.asked(&["my", "tasks", command, ""]).0);
-            all.extend(work.asked(&["my", "tasks", command, "--"]).0);
+            all.extend(work.asked(&["mine", command, ""]).0);
+            all.extend(work.asked(&["mine", command, "--"]).0);
         }
-        all.extend(work.asked(&["my", "tasks", ""]).0);
-        all.extend(work.asked(&["find", ""]).0);
+        all.extend(work.asked(&["mine", ""]).0);
+        all.extend(work.asked(&["tasks.json", ""]).0);
         let all = all.join("\n");
         for held in ["s3cr3t", "-login", "127.0.0.1", "X-Key"] {
             assert!(!all.contains(held), "{held}: {all}");
         }
-        (group, values, all)
+        (group, values)
     };
-    let before = offered();
-    assert_eq!(before.0, ["close-task", "list-tasks"]);
-    assert_eq!(before.1, ["open", "done"]);
-    assert!(before.2.contains("find\t\"listTasks\" of interface:tasks"));
+    let (group, values) = offered();
+    assert_eq!(group, ["close-task", "list-tasks"]);
+    assert_eq!(values, ["open", "done"]);
 
-    fs::write(work.path("document.obi"), new.to_string()).unwrap();
-    let refused = (work.program(env!("CARGO_BIN_EXE_ob")))
-        .args(["runtime", "update", "tasks"])
-        .output()
-        .unwrap();
-    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
-    assert_eq!(offered(), before);
-    let review = String::from_utf8(refused.stderr).unwrap();
-    let (_, digest) = review.split_once("--accept ").unwrap();
-    let digest = digest.split(' ').next().unwrap();
-    work.ob(&["runtime", "update", "tasks", "--accept", digest]);
-
-    let after = offered();
+    fs::write(work.path("tasks.json"), new.to_string()).unwrap();
+    let (group, values) = offered();
     // The name before is an alias now, and stays a word of its own.
-    assert_eq!(after.0, ["add-task", "find-tasks", "listTasks"]);
-    assert_eq!(after.1, ["open", "later"]);
-    assert!(after.2.contains("find\t\"findTasks\" of interface:tasks"));
-    assert_eq!(
-        work.words(&["my", "tasks", "listTasks", "--st"]),
-        ["--status"]
-    );
+    assert_eq!(group, ["add-task", "find-tasks", "listTasks"]);
+    assert_eq!(values, ["open", "later"]);
+    assert_eq!(work.words(&["mine", "listTasks", "--st"]), ["--status"]);
 }
 
-/// A file as the first word has the words that a registered interface of the same
-/// document has.
+/// A file as the first word has the words that a shortcut to the same document has,
+/// however its path is written.
 #[test]
 fn tab_knows_the_words_of_a_file() {
     let work = Work::new();
-    work.register("tasks", &tasks(), &[GROUP]);
+    work.shortcut("mine", "tasks.json", &tasks());
     fs::create_dir(work.path("api")).unwrap();
     for name in ["my tasks.json", "api/tasks"] {
         fs::write(work.path(name), tasks().to_string()).unwrap();
@@ -286,10 +283,10 @@ fn tab_knows_the_words_of_a_file() {
             &["list-tasks", "--status=o"],
         ] {
             let of = |path: &[&str]| work.asked(&[path, after].concat());
-            let registered = of(&["my", "tasks"]);
-            assert!(!registered.0.is_empty(), "{after:?}");
-            assert_eq!(of(&[file]), registered, "{file} {after:?}");
-            assert_eq!(of(&["--preflight", file]), registered);
+            let by_word = of(&["mine"]);
+            assert!(!by_word.0.is_empty(), "{after:?}");
+            assert_eq!(of(&[file]), by_word, "{file} {after:?}");
+            assert_eq!(of(&["--preflight", file]), by_word);
         }
         assert_eq!(work.words(&["help", file, "li"]), ["list-tasks"]);
     }
@@ -306,14 +303,7 @@ fn tab_knows_a_shortcut_and_what_it_stands_for() {
     fs::write(work.path("my tasks.json"), tasks().to_string()).unwrap();
     work.ob(&["shortcut", "add", "tt", "my tasks.json"]);
     work.ob(&["shortcut", "add", "gone", "my tasks.json"]);
-    // The folder as the system names it to ob, which looks nothing up: Windows keeps the
-    // spelling a person came by, even a short one such as RUNNER~1.
-    let folder = work.0.path();
-    let folder = match cfg!(windows) {
-        true => folder.to_owned(),
-        false => folder.canonicalize().unwrap(),
-    };
-    let whole = folder.join("my tasks.json").display().to_string();
+    let whole = work.description("my tasks.json");
     let both = [format!("gone\t{whole}"), format!("tt\t{whole}")];
     assert_eq!(work.asked(&[""]), (both.to_vec(), true));
     assert_eq!(work.asked(&["help", ""]).0, both);
@@ -350,8 +340,7 @@ fn tab_knows_a_shortcut_and_what_it_stands_for() {
         &["source", "add", "--from", "x"],
         &["invoke", "--timeout", "5s"],
         &["context", "set"],
-        &["runtime", "register", "name"],
-        &["delegate", "add"],
+        &["provider", "add"],
     ] {
         assert_eq!(
             work.asked(&[before, &["t"]].concat()),
@@ -376,40 +365,11 @@ fn tab_knows_a_shortcut_and_what_it_stands_for() {
             "{before:?}"
         );
     }
-    // An exposed command goes first, and is offered once.
-    work.register("other", &tasks(), &[&["--at", "gone"]]);
-    let offered = work.asked(&[""]).0;
-    let exposed = "gone\tevery operation of interface:other".to_owned();
-    assert_eq!(offered, [exposed, both[1].clone()]);
     // A file that is gone gives nothing, and nor does a damaged store.
     fs::remove_file(work.path("my tasks.json")).unwrap();
     assert_eq!(work.asked(&["tt", ""]), (vec![], false));
     fs::write(work.path("config/shortcuts/shortcuts.json"), "{").unwrap();
     assert_eq!(work.asked(&["tt", ""]), (vec![], true));
-}
-
-/// Neither a record nor a document that ob cannot use says anything, or
-/// takes the words of another registered interface away.
-#[test]
-fn what_ob_cannot_read_gives_no_word() {
-    let work = Work::new();
-    work.register("good", &tasks(), &[&["--at", "good"]]);
-    work.register("bad", &tasks(), &[&["--at", "bad"]]);
-    let whole = fs::read_to_string(work.record("bad")).unwrap();
-    // The document alone: its path is known.
-    fs::write(work.record("bad"), whole.replace("listTasks", "lostTasks")).unwrap();
-    assert!(work.words(&["bad", ""]).is_empty());
-    assert_eq!(work.asked(&[""]).0.len(), 2);
-    fs::write(work.record("bad"), "damaged").unwrap();
-    assert_eq!(work.asked(&["bad", ""]), (vec![], true));
-    assert_eq!(
-        work.asked(&[""]).0,
-        ["good\tevery operation of interface:good"]
-    );
-    assert_eq!(work.words(&["good", "li"]), ["list-tasks"]);
-    fs::remove_dir_all(work.path("config/interfaces")).unwrap();
-    fs::write(work.path("config/interfaces"), "no folder").unwrap();
-    assert_eq!(work.asked(&["good", ""]), (vec![], true));
 }
 
 /// The bytes of every file below a folder, by name.
@@ -449,7 +409,7 @@ fn tab_calls_nothing_and_writes_nothing() {
         "operations": {"web": {"input": input}, "local": {"input": input}},
         "sources": {
             "api": {"kind": openbindings_openapi::KIND_31, "data": {"document": api}},
-            "usage": {"kind": "local.usage-7.7.r1", "data": {"document": usage}}
+            "usage": {"kind": "local.usage-7.7.r2", "data": {"document": usage}}
         },
         "bindings": {
             "web.api": {"operation": "web", "source": "api", "data": {"path": "/open", "method": "get"}},
@@ -462,7 +422,7 @@ fn tab_calls_nothing_and_writes_nothing() {
         fs::write(work.path("program"), "#!/bin/sh\necho > \"$0.ran\"\n").unwrap();
         fs::set_permissions(work.path("program"), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    work.register("both", &document, &[&["--at", "both"]]);
+    work.shortcut("both", "document.obi", &document);
     let before = files(work.0.path());
     for words in [
         &[""][..],
@@ -528,7 +488,7 @@ fn hostile() -> Value {
 #[test]
 fn no_word_or_text_of_a_document_reaches_the_shell_raw() {
     let work = Work::new();
-    work.register("evil", &hostile(), &[&["--at", "evil"]]);
+    work.shortcut("evil", "document.obi", &hostile());
     for (words, expected) in [
         (&["evil", ""][..], &["safe", "saga:x"][..]),
         (
@@ -593,14 +553,14 @@ fn bash_completes_the_commands_of_interfaces() {
     let work = Work::new();
     let script = work.path("ob.bash");
     fs::write(&script, work.ob(&["completion", "bash"])).unwrap();
-    work.register("tasks", &tasks(), &[GROUP, ONE]);
+    work.shortcut("mine", "all.json", &tasks());
     fs::write(work.path("my orders.json"), tasks().to_string()).unwrap();
-    work.register("evil", &hostile(), &[&["--at", "evil"]]);
+    work.shortcut("evil", "document.obi", &hostile());
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
     work.ob(&["shortcut", "add", "docs", "my orders.json"]);
-    let lines: [(&str, &[&str]); 40] = [
+    let lines: [(&str, &[&str]); 38] = [
         // A shortcut, and the commands of its file.
         ("ob wor", &["word"]),
         ("ob word li", &["word", "list-tasks"]),
@@ -638,29 +598,30 @@ fn bash_completes_the_commands_of_interfaces() {
             &["~/my orders.json", "issues:close"],
         ),
         ("ob m", &["m"]),
-        ("ob my", &["my"]),
-        ("ob my t", &["my", "tasks"]),
-        ("ob my tasks l", &["my", "tasks", "list-tasks"]),
-        ("ob my tasks iss", &["my", "tasks", "issues:close"]),
-        ("ob my tasks issues:c", &["my", "tasks", "issues:close"]),
+        ("ob mi", &["mine"]),
+        ("ob mine l", &["mine", "list-tasks"]),
+        ("ob mine iss", &["mine", "issues:close"]),
+        ("ob mine issues:c", &["mine", "issues:close"]),
         (
-            "ob my tasks list-tasks --st",
-            &["my", "tasks", "list-tasks", "--status"],
+            "ob mine list-tasks --st",
+            &["mine", "list-tasks", "--status"],
         ),
         // Named as a command of ob, whose options are not offered.
-        ("ob my tasks show --eff", &["my", "tasks", "show", "--eff"]),
-        ("ob find --status o", &["find", "--status", "open"]),
-        ("ob find --status=o", &["find", "--status=open"]),
-        ("ob find --payload.d", &["find", "--payload.due-date"]),
+        ("ob mine show --eff", &["mine", "show", "--eff"]),
         (
-            "ob find --status=open --payload.t",
-            &["find", "--status=open", "--payload.title"],
+            "ob mine list-tasks --status=o",
+            &["mine", "list-tasks", "--status=open"],
         ),
-        ("ob --preflight fi", &["--preflight", "find"]),
         (
-            "ob help my tasks li",
-            &["help", "my", "tasks", "list-tasks"],
+            "ob mine list-tasks --payload.d",
+            &["mine", "list-tasks", "--payload.due-date"],
         ),
+        (
+            "ob mine list-tasks --status=open --payload.t",
+            &["mine", "list-tasks", "--status=open", "--payload.title"],
+        ),
+        ("ob --preflight mi", &["--preflight", "mine"]),
+        ("ob help mine li", &["help", "mine", "list-tasks"]),
         // ob's own commands stay as they were.
         ("ob val", &["validate"]),
         ("ob show document.o", &["show", "document.obi"]),
@@ -695,7 +656,7 @@ fn bash_completes_the_commands_of_interfaces() {
     for bash in bashes() {
         let run = (work.program(PYTHON).arg(support("completion_bash.py")))
             .args([&bash, &split, &work.0.path().to_owned()])
-            .args(["ob val", "ob my tasks l", "ob find --status o"])
+            .args(["ob val", "ob mine l", "ob mine list-tasks --status o"])
             .output()
             .unwrap();
         let received: Value = serde_json::from_str(&good(run)).unwrap();
@@ -703,19 +664,19 @@ fn bash_completes_the_commands_of_interfaces() {
             received,
             json!([
                 ["validate"],
-                ["my", "tasks", "list-tasks"],
-                ["find", "--status", "open"]
+                ["mine", "list-tasks"],
+                ["mine", "list-tasks", "--status", "open"]
             ])
         );
     }
-    // An interface that goes needs no new script.
-    work.ob(&["runtime", "remove", "tasks"]);
+    // A shortcut that goes needs no new script.
+    work.ob(&["shortcut", "remove", "mine"]);
     let run = (work.program(PYTHON).arg(support("completion_bash.py")))
         .args([Path::new("/bin/bash"), &script, work.0.path()])
-        .arg("ob fi")
+        .arg("ob mi")
         .output()
         .unwrap();
-    assert_eq!(good(run).trim(), r#"[["fi"]]"#);
+    assert_eq!(good(run).trim(), r#"[["mi"]]"#);
     assert!(!work.path("ran").exists());
 }
 
@@ -729,8 +690,8 @@ fn zsh_completes_the_commands_of_interfaces() {
     let work = Work::new();
     fs::create_dir(work.path("functions")).unwrap();
     fs::write(work.path("functions/_ob"), work.ob(&["completion", "zsh"])).unwrap();
-    work.register("tasks", &tasks(), &[GROUP, ONE]);
-    work.register("evil", &hostile(), &[&["--at", "evil"]]);
+    work.shortcut("mine", "all.json", &tasks());
+    work.shortcut("evil", "document.obi", &hostile());
     fs::write(work.path("my orders.json"), tasks().to_string()).unwrap();
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
@@ -759,20 +720,24 @@ fn zsh_completes_the_commands_of_interfaces() {
             &["open", "done"],
             &[],
         ),
-        ("ob ", &["my", "find ", "validate"], &["ob-complete"]),
-        ("ob fi", &["ob find "], &[]),
+        ("ob ", &["mine ", "word ", "validate"], &["ob-complete"]),
+        ("ob mi", &["ob mine "], &[]),
         (
-            "ob my tasks ",
+            "ob mine ",
             &["issues:close", "-- List the tasks."],
             &["More"],
         ),
-        ("ob my tasks iss", &["issues:close "], &[]),
-        ("ob my tasks show --eff", &[], &["--effective"]),
-        ("ob find --payload.d", &["--payload.due-date "], &[]),
-        ("ob find --status ", &["open", "done"], &[]),
-        ("ob find --status=o", &["--status=open "], &[]),
-        ("ob --preflight fi", &["--preflight find "], &[]),
-        ("ob help my tasks li", &["list-tasks "], &[]),
+        ("ob mine iss", &["issues:close "], &[]),
+        ("ob mine show --eff", &[], &["--effective"]),
+        (
+            "ob mine list-tasks --payload.d",
+            &["--payload.due-date "],
+            &[],
+        ),
+        ("ob mine list-tasks --status ", &["open", "done"], &[]),
+        ("ob mine list-tasks --status=o", &["--status=open "], &[]),
+        ("ob --preflight mi", &["--preflight mine "], &[]),
+        ("ob help mine li", &["list-tasks "], &[]),
         ("ob show document.o", &["document.obi "], &[]),
         (
             "ob evil ",
@@ -816,8 +781,8 @@ fn powershell_completes_the_commands_of_interfaces() {
     fs::write(work.path("ob.ps1"), work.ob(&["completion", "powershell"])).unwrap();
     let mut document = tasks();
     document["operations"]["a,b"] = json!({});
-    work.register("tasks", &document, &[GROUP, ONE]);
-    work.register("evil", &hostile(), &[&["--at", "evil"]]);
+    work.shortcut("mine", "all.json", &document);
+    work.shortcut("evil", "document.obi", &hostile());
     fs::write(work.path("orders.json"), tasks().to_string()).unwrap();
     work.ob(&["shortcut", "add", "word", "orders.json"]);
     work.ob(&["shortcut", "add", "docs", "orders.json"]);
@@ -825,7 +790,7 @@ fn powershell_completes_the_commands_of_interfaces() {
 $ErrorActionPreference = 'Stop'
 . ./ob.ps1
 foreach ($case in @(
-    @('ob fi', 'find'),
+    @('ob mi', 'mine'),
     @('ob wor', 'word'),
     @('ob word li', 'list-tasks'),
     @('ob show wor', 'word'),
@@ -839,12 +804,11 @@ foreach ($case in @(
     @('ob get x do', 'document.obi'),
     @('ob shortcut rem', 'remove'),
     @('ob val', 'validate'),
-    @('ob my ', 'tasks'),
-    @('ob my tasks li', 'list-tasks'),
-    @('ob my tasks a', "'a,b'"),
-    @('ob find --status ', 'done open'),
-    @('ob find --status=o', '--status=open'),
-    @('ob find --payload.d', '--payload.due-date'),
+    @('ob mine li', 'list-tasks'),
+    @('ob mine a', "'a,b'"),
+    @('ob mine list-tasks --status ', 'done open'),
+    @('ob mine list-tasks --status=o', '--status=open'),
+    @('ob mine list-tasks --payload.d', '--payload.due-date'),
     @('ob evil ', 'safe saga:x'),
     @('ob ./document.obi sa', 'safe saga:x'),
     @("ob './my orders.json' li", 'list-tasks')
@@ -924,12 +888,11 @@ fn scripts_offer_files_beside_shortcuts() {
         ("context set", true),
         ("context list", true),
         ("context remove", true),
-        ("delegate add", true),
-        ("runtime register", true),
+        ("provider add", true),
         ("shortcut add", true),
         ("shortcut remove", false),
         ("source", false),
-        ("delegate remove", false),
+        ("provider remove", false),
         ("kind", false),
         // The file to write.
         ("get", true),
@@ -951,15 +914,15 @@ fn fish_completes_the_commands_of_interfaces() {
     }
     let work = Work::new();
     fs::write(work.path("ob.fish"), work.ob(&["completion", "fish"])).unwrap();
-    work.register("tasks", &tasks(), &[GROUP, ONE]);
-    work.register("evil", &hostile(), &[&["--at", "evil"]]);
+    work.shortcut("mine", "all.json", &tasks());
+    work.shortcut("evil", "document.obi", &hostile());
     fs::write(work.path("my orders.json"), tasks().to_string()).unwrap();
     fs::create_dir(work.path("folder one")).unwrap();
     fs::write(work.path("folder.json"), "").unwrap();
     work.ob(&["shortcut", "add", "word", "my orders.json"]);
     work.ob(&["shortcut", "add", "docs", "my orders.json"]);
     for (line, expected) in [
-        ("ob fi", &["find"][..]),
+        ("ob mi", &["mine"][..]),
         ("ob wor", &["word"]),
         ("ob word li", &["list-tasks"]),
         ("ob show wor", &["word"]),
@@ -973,10 +936,9 @@ fn fish_completes_the_commands_of_interfaces() {
         ("ob source do", &[]),
         ("ob get x do", &["document.obi"]),
         ("ob list fol", &["folder one/"]),
-        ("ob my ", &["tasks"]),
-        ("ob my tasks li", &["list-tasks"]),
-        ("ob find --status ", &["done", "open"]),
-        ("ob find --status=o", &["--status=open"]),
+        ("ob mine li", &["list-tasks"]),
+        ("ob mine list-tasks --status ", &["done", "open"]),
+        ("ob mine list-tasks --status=o", &["--status=open"]),
         ("ob evil ", &["safe", "saga:x"]),
         // A file, which fish itself completes where no command begins so.
         ("ob docu", &["document.obi"]),

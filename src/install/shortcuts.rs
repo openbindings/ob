@@ -5,7 +5,7 @@
 use super::{
     Answer, Problem, Result, arg,
     folder::{Folder, READ, Records, Unreadable, WRITE},
-    interfaces::{names, operations, paths, run},
+    interfaces::{names, operations, paths},
     list::{Judged, judged},
     read, uncoded,
 };
@@ -26,9 +26,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs,
     io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
+    path::Path,
 };
 
 const CODE: &str = "ERR_SHORTCUT";
@@ -143,11 +142,9 @@ fn refusal(root: &Command, word: &str) -> Option<Problem> {
             false => problem,
         });
     }
-    // What ob has below `ob runtime` is a word of ob too.
-    let below = || root.find_subcommand("runtime")?.find_subcommand(word);
     let why = if root.find_subcommand(word).is_some() {
         format!("{word} is a command of ob, which a shortcut never hides")
-    } else if below().is_some() || paths::kept(word) {
+    } else if paths::kept(word) {
         format!("ob keeps the word {word} for itself")
     } else if commands::topic(word).is_some() {
         format!("ob help {word} is a help topic")
@@ -184,12 +181,12 @@ pub(crate) fn settled(
         match all.get_or_insert_with(self::all) {
             Ok(all) => {
                 if let Some(target) = all.get(word) {
-                    if obi::is_url(target) {
-                        obi::given_as(target, word);
-                    }
-                    // Only the first is changed. An address is refused.
+                    // Only the first is changed. An address is refused. A question
+                    // does not say again what this line does.
                     if changes && argument == "obi" && !obi::is_url(target) {
                         changed = Some(format!("{word} stands for {}", shown(target)));
+                    } else {
+                        obi::given_by_shortcut(target, word);
                     }
                     args[at + 1] = target.into();
                 }
@@ -230,6 +227,17 @@ fn taken(word: &str, target: &str, wanted: &str) -> Problem {
 /// commands present when shortcuts were introduced remain usable. A later
 /// command may have been a shortcut, so do not assume it is safe to run.
 pub(crate) fn conflict(word: &str) -> Option<Usage> {
+    // Both lookups require the same state directory. If it cannot even be
+    // located, report the existing registration error before reading stdin.
+    // A broken shortcut store still blocks this new command below.
+    if word == "provider"
+        && let Err(cause) = super::state_dir()
+    {
+        return Some(Usage {
+            message: super::trouble(cause).line(),
+            hint: Some("set OB_CONFIG_DIR to a private directory".into()),
+        });
+    }
     let target = match all() {
         Ok(mut entries) => entries.remove(word)?,
         Err(_) if paths::fixed(word) || matches!(word, "get" | "list" | "shortcut") => return None,
@@ -259,26 +267,10 @@ pub(crate) fn conflict(word: &str) -> Option<Usage> {
     })
 }
 
-/// Says that a new command of a registered interface goes before a shortcut.
-pub(super) fn passed(first: &str) -> Option<Warning> {
-    // Where ob cannot read them, the shortcut's own use says so.
-    let target = all().ok()?.remove(first)?;
-    let message = format!(
-        "ob {first} no longer leads to {}: that command goes before the shortcut {first}",
-        shown(&target)
-    );
-    let hint = "ob list shows your shortcuts, and how to free the word".to_owned();
-    Some(Warning::new(message).hints(vec![hint]))
-}
-
 pub(super) fn add(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
     let (word, given) = (arg(args, "word")?, arg(args, "obi")?);
     if let Some(refusal) = refusal(&commands::root(), word) {
         return Err(refusal);
-    }
-    if let Some((leads, free)) = run::holder(word) {
-        let message = format!("{leads}, and that goes before a shortcut");
-        return Err(uncoded(message).hint(format!("choose another word, or {free}")));
     }
     let target = target(given)?;
     // Before anything is read or fetched, and again where no other ob can write.
@@ -289,7 +281,6 @@ pub(super) fn add(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
     };
     stands(&read_in(&folder)?)?;
     let found = look(given, warnings)?;
-    let _interfaces = run::reserve_shortcut(word)?;
     let was_there = change(&folder, |all| {
         let was_there = stands(all)?;
         all.insert(word.to_owned(), target.clone());
@@ -325,10 +316,6 @@ pub(super) fn target(given: &str) -> Result<String> {
         return Err(uncoded(format!("{only}, not for standard input"))
             .hint("save the document to a file first".into()));
     }
-    if super::interfaces::is_interface(given) {
-        return Err(uncoded(format!("{only}, not for a registered interface"))
-            .hint("give the path of its file".into()));
-    }
     if obi::is_url(given) {
         return Ok(given.to_owned());
     }
@@ -340,32 +327,12 @@ pub(super) fn full_path(given: &str) -> Result<String> {
     if given.is_empty() || given.contains("://") {
         return Err(obi::missing(given));
     }
-    let whole = whole(Path::new(given)).map_err(|error| obi::unreadable(given, &error))?;
+    let whole = obi::whole(Path::new(given)).map_err(|error| obi::unreadable(given, &error))?;
     whole.into_os_string().into_string().map_err(|_| {
         uncoded("the full path of that file is not valid Unicode, so ob cannot save it")
             .hint("move the file to a folder with another name".into())
     })
 }
-/// The path from the root that opens the same file as `given` does now. A link in
-/// it stays a link, so the shortcut follows it as the path does. `..` goes with the
-/// folder before it, as a person reads it, but stays after a link: the system goes
-/// from where the link leads, which can be somewhere else.
-fn whole(given: &Path) -> io::Result<PathBuf> {
-    let mut path = PathBuf::new();
-    for part in std::path::absolute(given)?.components() {
-        if part != Component::ParentDir {
-            path.push(part);
-        } else if path.parent().is_some() {
-            let folder = path.file_name().is_some()
-                && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
-            if !(folder && path.pop()) {
-                path.push(part);
-            }
-        }
-    }
-    Ok(path)
-}
-
 /// What is there now, in a few words, once it is known to be an interface. The
 /// inner error is for an address that ob cannot reach at the moment: whether it is
 /// one shows when it is used, as it is read afresh then.
@@ -445,6 +412,7 @@ pub(super) fn remove(args: &ArgMatches) -> Result<Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn folder(dir: &tempfile::TempDir) -> Folder {
         Folder::at(dir.path().join("shortcuts"), &SHORTCUTS)
@@ -474,11 +442,8 @@ mod tests {
             let word = command.get_name();
             assert!(refused(word).unwrap().contains("command of ob"), "{word}");
         }
-        let below = root.find_subcommand("runtime").unwrap();
-        assert!(below.get_subcommands().count() > 8);
-        for word in below.get_subcommands().map(Command::get_name) {
-            assert!(refused(word).is_some(), "{word}");
-        }
+        assert!(root.find_subcommand("runtime").is_none());
+        assert!(refused("register").is_none());
         for word in ["get", "version", "login", "ob-tools", "runtime"] {
             assert!(refused(word).is_some(), "{word}");
         }
@@ -623,10 +588,10 @@ mod tests {
                 "shop",
             ),
         ] {
-            let whole = whole(&base.join(given)).unwrap();
+            let whole = obi::whole(&base.join(given)).unwrap();
             assert_eq!(whole.as_os_str(), base.join(path).as_os_str(), "{given}");
             assert_eq!(fs::read_to_string(whole).unwrap(), text, "{given}");
         }
-        assert_eq!(whole(Path::new("/../../x")).unwrap(), Path::new("/x"));
+        assert_eq!(obi::whole(Path::new("/../../x")).unwrap(), Path::new("/x"));
     }
 }

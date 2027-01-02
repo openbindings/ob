@@ -343,14 +343,23 @@ cmd source display_order=8 args_override_self=#false help="Add sources and pull 
         flag --prefix help="Store the prefix for this and later pulls. A plain pull writes every addition. With --add it takes only the ones you name and what they need" conflicts=--check requires=key {
             arg <prefix>
         }
-        flag --add help="Apply only this addition, with what it needs (repeatable by added binding key)" var=#true conflicts=--check requires=key {
+        flag --add help="Apply only this addition, with what it needs (repeatable by added binding key)" var=#true requires=key {
+            conflicts "--describe-service" "--check"
             arg <binding>
         }
         flag --yes help="Approve running what the source or binding names, without asking" default="false"
-        flag --apply help="Apply the proposals, or the named one: bindings/<key>, schemas/<key> or sources/<key> (repeatable)" var=#true conflicts=--check require_equals=#true value_optional=#true {
+        flag --apply help="Apply the proposals, or the named one: bindings/<key>, schemas/<key> or sources/<key> (repeatable)" var=#true require_equals=#true value_optional=#true {
+            conflicts "--describe-service" "--check"
             arg <entry>
         }
-        flag --prune help="Remove unmatched bindings after a full read with no unsupported omissions" conflicts=--check default="false"
+        flag --prune help="Remove unmatched bindings after a full read with no unsupported omissions" default="false" {
+            conflicts "--describe-service" "--check"
+        }
+        flag --describe-service help="Describe one OpenAPI service. Add callback operations and named dependencies. Review with --dry-run. No --check. No callback is sent." conflicts=--check requires=key default="false"
+        flag --callback-use help="Add only this callback pair this time. Copy from --describe-service --dry-run. Preview again after any edit. The parent pull still applies." {
+            requires key "--describe-service"
+            arg <selection>
+        }
         flag --check help="Write nothing; exit 1 when the check fails" conflicts=--dry-run default="false"
         flag "-q --quiet" help="With --check, print no report; answer through the exit status" requires=--check default="false"
         flag --context help="Context for this run, a JSON object, in place of the stored context" {
@@ -371,13 +380,14 @@ cmd source display_order=8 args_override_self=#false help="Add sources and pull 
         exit_code 1 "with --check: a stale entry (for a schema, only if the source's bindings reach it), a confirmed missing target in an exhaustive pull, another unmatched entry in a complete pull, a binding through which the kind refuses every call, or a conflict over what the source's bindings reach"
         exit_code 2 "bad arguments, an unknown source or entry, or unreadable input"
         exit_code 3 "refused, nothing written: the document cannot be changed, a named source cannot be pulled, or pruning requires a more complete pull"
-        exit_code 4 "no failure, but a source was skipped, the pull reached a limit on comparing, or --check found an unassessed entry without a passing note or an unmatched entry in a partial pull"
+        exit_code 4 "no failure, but a source was skipped, the pull reached a limit on comparing, or --check found an unassessed entry without a passing note or an unmatched entry in a partial pull. With --describe-service a callback use may need review or a name may be taken. Other changes can be saved even on exit 4. Inspect the file before retrying. With -F json check applied and the patch."
         complete uri type=none
         complete obi type=path
         complete key type=none
         complete prefix type=none
         complete binding type=none
         complete entry type=none
+        complete selection type=none
         complete @file|- type=none
         complete format type=none
     }
@@ -492,19 +502,19 @@ cmd kind display_order=11 args_override_self=#false help="See which kinds this o
             choices text json
         }
     }
-    arg "[kind]" help="An exact kind, such as local.openapi-3.1.r3; without one, ob lists the kinds it supports" required=#false
+    arg "[kind]" help="An exact kind, such as local.openapi-3.1.r4; without one, ob lists the kinds it supports" required=#false
     output text default=#true
     output json framing=json
     select "--format"
     exit_code 0 "listed, including when no kind is supported; or described"
     exit_code 1 "nothing supports the kind given"
     exit_code 2 "bad arguments"
-    exit_code 4 "no verdict: nothing that could be asked supports the kind, and a registered delegate could not be asked"
+    exit_code 4 "no verdict: nothing that could be asked supports the kind, and a registered provider could not be asked"
     complete kind type=none
     complete format type=none
 }
-cmd delegate display_order=12 args_override_self=#false help="Let other tools do jobs for ob" unknown_flags=error {
-    cmd add display_order=0 args_override_self=#false help="Register a delegate" unknown_flags=error {
+cmd provider display_order=12 args_override_self=#false help="Let other tools do jobs for ob" unknown_flags=error {
+    cmd add display_order=0 args_override_self=#false help="Register a provider" unknown_flags=error {
         flag --job help="A job to register it for: pull or invoke (required, repeatable)" required=#true var=#true {
             arg <job> {
                 choices pull invoke
@@ -518,7 +528,7 @@ cmd delegate display_order=12 args_override_self=#false help="Let other tools do
                 choices text json
             }
         }
-        arg <delegate-obi> help="The delegate's OBI: a path, - for standard input, or a URL (ob help documents)"
+        arg <provider-obi> help="The provider's OBI: a path, - for standard input, or a URL (ob help documents)"
         output text default=#true
         output json framing=json
         select "--format"
@@ -526,7 +536,7 @@ cmd delegate display_order=12 args_override_self=#false help="Let other tools do
         exit_code 1 "no OBI is published at the URL given"
         exit_code 2 "bad arguments (no --job, a job requested twice, a preference for a job not requested, a preference that is not a finite number), a file that does not exist, or a document ob cannot read"
         exit_code 3 "refused, nothing registered: the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an accepted interface of a requested job, or ob could not call it for one (ERR_DELEGATE): the job's operation, or listKinds, has no binding ob would call it through, which for invoke is every registration this ob is given"
-        complete delegate-obi type=path
+        complete provider-obi type=path
         complete job type=none
         complete "job=number" type=none
         complete format type=none
@@ -545,7 +555,7 @@ cmd delegate display_order=12 args_override_self=#false help="Let other tools do
         complete format type=none
     }
     cmd remove display_order=2 args_override_self=#false help="Remove a registration" unknown_flags=error {
-        arg <id> help="The registration's ID, as ob delegate list shows it"
+        arg <id> help="The registration's ID, as ob provider list shows it"
         exit_code 0 "removed, or already absent"
         exit_code 2 "bad arguments"
         complete id type=none
@@ -584,162 +594,14 @@ cmd shortcut display_order=14 args_override_self=#false help="Give a file or an 
         complete word type=none
     }
 }
-cmd runtime display_order=15 args_override_self=#false help="Register interfaces by name (preview)" unknown_flags=error {
-    cmd register display_order=0 args_override_self=#false help="Register an interface" unknown_flags=error {
-        flag --at help="Also give it commands below this path, as ob runtime expose does" {
-            arg <path>
-        }
-        flag --reuse help="Take a path that saved calls may still use for something else, without a question" default="false"
-        flag --no-input help="Ask nothing, even at a terminal" default="false"
-        flag "-F --format" help="Output format: text or json [default: text]" default=text {
-            arg <format> {
-                choices text json
-            }
-        }
-        arg <name> help="The name to register it under"
-        arg <obi> help="Its OBI: a path, - for standard input, a URL, or another registered interface (ob help documents)"
-        output text default=#true
-        output json framing=json
-        select "--format"
-        exit_code 0 registered
-        exit_code 1 "no OBI is published at the URL given"
-        exit_code 2 "bad arguments, a file that does not exist, or a document ob cannot read"
-        exit_code 3 "refused, nothing registered: the name or the path is taken, or a call saved for another interface could now reach this one (ERR_REGISTERED_INTERFACE), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
-        complete name type=none
-        complete obi type=path
-        complete path type=none
-        complete format type=none
-    }
-    cmd list display_order=1 args_override_self=#false help="List the registered interfaces" unknown_flags=error {
-        flag "-F --format" help="Output format: text or json [default: text]" default=text {
-            arg <format> {
-                choices text json
-            }
-        }
-        output text default=#true
-        output json framing=json
-        select "--format"
-        exit_code 0 "listed, including when nothing is registered"
-        exit_code 2 "bad arguments, or ob cannot read its directory of registered interfaces"
-        complete format type=none
-    }
-    cmd show display_order=2 args_override_self=#false help="Show what ob knows of a registered interface" unknown_flags=error {
-        flag "-F --format" help="Output format: text or json [default: text]" default=text {
-            arg <format> {
-                choices text json
-            }
-        }
-        arg <name> help="The registered interface's name, as ob runtime list shows it"
-        output text default=#true
-        output json framing=json
-        select "--format"
-        exit_code 0 shown
-        exit_code 2 "bad arguments, no such interface, or a registration ob cannot read"
-        complete name type=none
-        complete format type=none
-    }
-    cmd describe display_order=3 args_override_self=#false help="Print an OBI of a registered interface's commands" unknown_flags=error {
-        arg <name> help="The registered interface's name, as ob runtime list shows it"
-        exit_code 0 printed
-        exit_code 2 "bad arguments, no such interface, one without a command, or one whose commands ob cannot describe"
-        complete name type=none
-    }
-    cmd remove display_order=4 args_override_self=#false help="Remove a registered interface and what is stored for it" unknown_flags=error {
-        arg <name> help="The registered interface's name, as ob runtime list shows it"
-        exit_code 0 "removed, or already absent"
-        exit_code 2 "bad arguments, or something could not be read or removed"
-        complete name type=none
-    }
-    cmd expose display_order=5 args_override_self=#false help="Give a registered interface a command" unknown_flags=error {
-        flag --at help="The words after ob, such as tasks or \"notes check\"" required=#true {
-            arg <path>
-        }
-        flag --reuse help="Take a path that saved calls may still use for something else, without a question" default="false"
-        flag --no-input help="Ask nothing, even at a terminal" default="false"
-        flag "-F --format" help="Output format: text or json [default: text]" default=text {
-            arg <format> {
-                choices text json
-            }
-        }
-        arg <name> help="The registered interface's name, as ob runtime list shows it"
-        arg "[operation]" help="The one operation to put at the path, by its key or an alias. Without it, all of them go below the path" required=#false
-        output text default=#true
-        output json framing=json
-        select "--format"
-        exit_code 0 "the command is there, also when it was before"
-        exit_code 2 "bad arguments, no such interface or operation, or a registration ob cannot read"
-        exit_code 3 "refused, nothing changed: the path is ob's own or overlaps another, or a saved call could now reach something else (ERR_REGISTERED_INTERFACE)"
-        complete name type=none
-        complete operation type=none
-        complete path type=none
-        complete format type=none
-    }
-    cmd unexpose display_order=6 args_override_self=#false help="Take a command away from a registered interface" unknown_flags=error {
-        flag --at help="The path, as ob runtime show gives it" required=#true {
-            arg <path>
-        }
-        arg <name> help="The registered interface's name, as ob runtime list shows it"
-        exit_code 0 "removed, or already absent"
-        exit_code 2 "bad arguments, no such interface, or a registration ob cannot read"
-        complete name type=none
-        complete path type=none
-    }
-    cmd restore display_order=7 args_override_self=#false help="Bring back an interface that comes with ob" unknown_flags=error {
-        flag --at help="Give it commands below this path, and not the ones it starts with" {
-            arg <path>
-        }
-        flag --yes help="Replace a whole document with another version" default="false"
-        flag --reuse help="Take a path that saved calls may still use for something else, without a question" default="false"
-        flag --no-input help="Ask nothing, even at a terminal" default="false"
-        flag "-F --format" help="Output format: text or json [default: text]" default=text {
-            arg <format> {
-                choices text json
-            }
-        }
-        arg <name> help="The name of an interface that comes with ob"
-        output text default=#true
-        output json framing=json
-        select "--format"
-        exit_code 0 restored
-        exit_code 2 "bad arguments, no such interface comes with ob, or ob cannot open or read a file it needs, and then nothing is changed"
-        exit_code 3 "refused, nothing changed: its name or a command it starts with belongs to another interface, a call saved for another could now reach this one, or the saved document is whole and another version (ERR_REGISTERED_INTERFACE)"
-        complete name type=none
-        complete path type=none
-        complete format type=none
-    }
-    cmd update display_order=8 args_override_self=#false help="Replace a registered interface's document after a review" unknown_flags=error {
-        flag --accept help="Make the change with this digest, without a question" {
-            arg <digest>
-        }
-        flag --no-input help="Ask nothing, even at a terminal" default="false"
-        flag "-F --format" help="Output format: text or json [default: text]" default=text {
-            arg <format> {
-                choices text json
-            }
-        }
-        arg <name> help="The registered interface's name, as ob runtime list shows it"
-        arg "[obi]" help="The new document: a path, - for standard input, a URL, or another registered interface (ob help documents). Without it, ob reads the place it was registered from" required=#false
-        output text default=#true
-        output json framing=json
-        select "--format"
-        exit_code 0 "updated, or nothing differs"
-        exit_code 1 "no OBI is published at the URL"
-        exit_code 2 "bad arguments, no such interface, a document ob cannot read, or no place to read it from again"
-        exit_code 3 "refused, nothing changed: nobody said yes, --accept is for another change, or the registration was changed meanwhile (ERR_REGISTERED_INTERFACE), or the OBI declares another OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined (ERR_DOCUMENT_UNDETERMINED)"
-        complete name type=none
-        complete obi type=path
-        complete digest type=none
-        complete format type=none
-    }
-}
-cmd describe display_order=16 args_override_self=#false help="Print an interface for the commands of ob or of a local file" unknown_flags=error {
+cmd describe display_order=15 args_override_self=#false help="Print an interface for the commands of ob or of a local file" unknown_flags=error {
     arg "[obi]" help="A local interface file or a shortcut to a file" required=#false
     exit_code 0 "Wrote the command interface"
     exit_code 2 "Bad arguments, a command conflict or a file ob cannot read or describe"
     exit_code 3 "The file declares a version outside the 0.2 line, does not conform or cannot be judged"
     complete obi type=path
 }
-cmd completion display_order=17 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
+cmd completion display_order=16 args_override_self=#false help="Print a shell completion script" unknown_flags=error {
     arg <shell> help="bash, zsh, fish, or powershell" {
         choices bash zsh fish powershell
     }

@@ -94,6 +94,3 @@ before it to see what would run ('ob help programs').
 The Tab key completes the commands of a file, their options and the values a
 schema lists ('ob completion --help'), and your shortcuts. It only reads the
 file. After an address it offers nothing, since that would need the network.
-
-A registered interface can have such commands at a path without a dot or a
-slash, in any folder. This is a preview ('ob runtime --help').

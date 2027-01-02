@@ -90,7 +90,14 @@ struct Entry {
     unserved: bool,
 }
 impl Entry {
-    fn new(row: Row, doc: &Side, roles: &Roles, dep: Option<&Checked>, args: &ArgMatches) -> Self {
+    fn new(
+        row: Row,
+        required: &Side,
+        doc: &Side,
+        roles: &Roles,
+        dep: Option<&Checked>,
+        args: &ArgMatches,
+    ) -> Self {
         let operation = row
             .provided
             .as_deref()
@@ -139,6 +146,7 @@ impl Entry {
             }
         } else if !doc.doc.retains_native_chains()
             && result.row.provided.is_none()
+            && !required.consumed_only(&result.row.required)
             && arg(args, "obi") != "-"
             && !obi::read_only(arg(args, "obi"))
         {
@@ -327,7 +335,7 @@ pub(super) fn run(args: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let verdict = Verdict::collapse(rows.iter().map(|r| r.verdict));
     let entries: Vec<_> = rows
         .into_iter()
-        .map(|r| Entry::new(r, &provided, &roles, checked.as_ref(), args))
+        .map(|r| Entry::new(r, &required, &provided, &roles, checked.as_ref(), args))
         .collect();
     let answer = checked.as_ref().map_or(Serving::Cannot, Checked::answer);
     let status = if dep.is_some() {
@@ -431,9 +439,8 @@ fn binding_hints(args: &ArgMatches, entries: &[Entry]) -> Vec<String> {
 /// have no binding, in compat's hints and ob invoke's list (choice 74). A
 /// pull binds an operation a source offers to the document's operation
 /// whose key or alias identifies it with equal schemas (the pull's
-/// "reused"), so it comes first; then the editor. A pull changes the
-/// document, which a URL cannot be (R1) nor a registered interface, so
-/// either is given the editor alone.
+/// "reused"), so it comes first, then the editor. A pull changes the
+/// document. For a URL (R1) suggest only the editor.
 pub(crate) fn bind(obi: &str, unbound: &[&str]) -> Vec<String> {
     let (pull, editor) = match unbound {
         [] => return vec![],

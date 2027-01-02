@@ -24,10 +24,18 @@ fn invoke_and_validate_keep_binding_rule_details() {
         (
             "input",
             "false ? (1 +) : 2",
-            "input is not a JSONata expression",
+            "embedded expressions are retired. Use native placement or an ordinary operation",
         ),
-        ("output", "(", "output is not a JSONata expression"),
-        ("failure", "$ +", "failure is not a JSONata expression"),
+        (
+            "output",
+            "(",
+            "embedded expressions are retired. Use native placement or an ordinary operation",
+        ),
+        (
+            "failure",
+            "$ +",
+            "embedded expressions are retired. Use native placement or an ordinary operation",
+        ),
     ] {
         let mut doc = original.clone();
         doc["bindings"]["read.kiln"]["data"][member] = json!(value);
@@ -76,7 +84,7 @@ fn invoke_and_validate_keep_binding_rule_details() {
         }
     }
 
-    // The schema stops at /input, which has two forms. The kind says which place is wrong.
+    // The schema checks the map at /input. The kind says which place is wrong.
     for (input, at, cause) in [
         (
             json!({"boddy":"x"}),
@@ -757,10 +765,17 @@ fn media_and_unsafe_retry_reports_match_the_published_schema() {
 
 #[test]
 #[ignore = "requires a loopback socket to verify the request count and body"]
-fn expressions_across_the_three_previews() {
+fn native_receipts_and_explicit_computation_across_the_three_previews() {
     for version in ["3.0.4", "3.1.2", "3.2.1"] {
         let mut j = Journey::new(format!("expressions on {version}"), 1);
-        j.protect(&["synthetic-private-value"]);
+        // Identify the source by its index without logging the protected text.
+        // Keep the original marker for input and for any partial disclosure.
+        j.protect(&[
+            "synthetic-private-value-body",
+            "synthetic-private-value-header",
+            "synthetic-private-value-missing",
+            "synthetic-private-value",
+        ]);
         let service = &j.servers[0];
         let mut write = output("write", JSON, json!({"type":"object"}));
         body(&mut write, JSON, json!({"type":"object"}));
@@ -770,105 +785,169 @@ fn expressions_across_the_three_previews() {
         );
         let mut doc = j.obi();
         doc["operations"]["write"] = json!({"input":{"type":"object"},"output":{}});
-        let data = json!({"path":"/write", "method":"post",
-            "input":"{'body': {'nested': {'id': id}}}",
-            "output":"{'id': id, 'status': $status, 'epoch': $toMillis('0001-01-01Z')}",
-            "failure":"{'rejected': $status, 'wait': $headers.'retry-after'}"});
+        // Native placement is the only step allowed to see the wide id.
+        // Choose just the id and the public Retry-After field from either answer.
+        let data = json!({"path":"/write","method":"post",
+            "input":{"body":"request"},
+            "output":{"receipt":true,"pointer":"/id","headers":["Retry-After"]},
+            "failure":["429","500"]});
         doc["bindings"]["write.kiln"]["data"] = data.clone();
         j.file(DOC, doc.to_string());
         validate(&j);
-        let input = r#"{"id":9007199254740993,"secret":"synthetic-private-value"}"#;
+        let input =
+            r#"{"request":{"nested":{"id":9007199254740993}},"secret":"synthetic-private-value"}"#;
         let wire = || {
             Wire::new("POST", "/write", JSON).body(JSON, r#"{"nested":{"id":9007199254740993}}"#)
         };
         let invoke = |exit| call(&j, "write", &["--input", input, "-Fjson"], exit);
+        let ready = call(&j, "write", &["--preflight"], 0);
+        assert_eq!(ready.json()["binding"], "write.kiln");
+        for status in [200, 429] {
+            service.expect(
+                wire(),
+                Reply::new(
+                    status,
+                    r#"{"id":9007199254740993,"private":"synthetic-private-value-body"}"#,
+                )
+                .field("Content-Type", JSON)
+                .field("X-Private", "synthetic-private-value-header")
+                .field("Retry-After", "17"),
+            );
+            assert_eq!(
+                invoke(0).json(),
+                json!({"status":status,"body":9007199254740993_u64,"headers":{"retry-after":"17"}})
+            );
+        }
+        // A missing request member fails before dispatch. An absent selected
+        // response location fails after dispatch, even on a handled non-2xx.
+        let refused = call(&j, "write", &["--input", "{}", "-Fjson"], 3);
+        let report: Value = serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+        assert_eq!(report["code"], "ERR_REFUSED", "{report}");
+        assert_eq!(report["mayHaveTakenEffect"], false);
+        assert_eq!(
+            report["diagnostic"]["reason"], "openbindings.openapi.body-required-absent",
+            "{report}"
+        );
+        assert_eq!(report["diagnostic"]["remedy"]["target"], "/request");
+        for status in [200, 500] {
+            service.expect(
+                wire(),
+                Reply::new(status, r#"{"private":"synthetic-private-value-missing"}"#)
+                    .field("Content-Type", JSON),
+            );
+            let stopped = invoke(1);
+            let report: Value = serde_json::from_str(stopped.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "openbindings.openapi.response", "{report}");
+            assert_eq!(report["diagnostic"]["status"], status);
+            assert_eq!(
+                report["diagnostic"]["remedy"]["target"], "/output/pointer",
+                "{report}"
+            );
+            assert_eq!(report["mayHaveTakenEffect"], true);
+        }
+        // A decode failure comes before selection. Do not echo excluded
+        // content in diagnostics, even when the selected header exists.
+        for output in [
+            json!({"header":{"X-Id":"id"}}),
+            json!({"receipt":true,"body":false}),
+            json!({"pointer":"/id"}),
+        ] {
+            doc["bindings"]["write.kiln"]["data"]["output"] = output;
+            j.file(DOC, doc.to_string());
+            service.expect(
+                wire(),
+                Reply::new(200, r#"{"private":"synthetic-private-value-missing""#)
+                    .field("Content-Type", JSON)
+                    .field("X-Id", "ok"),
+            );
+            let stopped = invoke(1);
+            assert!(stopped.out.is_empty());
+            let report: Value = serde_json::from_str(stopped.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "openbindings.openapi.response");
+            assert_eq!(report["diagnostic"]["status"], 200);
+            assert_eq!(report["mayHaveTakenEffect"], true);
+        }
+        // Each old program is rejected in its own slot before any request.
+        for (member, failure) in [
+            ("input", "$error(secret)"),
+            ("output", "$error(id)"),
+            ("failure", "$error(id)"),
+        ] {
+            for expr in [
+                failure,
+                "($o:={'a':1};$clone:=function($v){$v};$o ~> |$|{'b':2}|)",
+                "($x:=1;$read:=function(){$x};[$x:=2,$read()][1])",
+                "($down:=function($n){$n=0 ? 0 : $down($n - 1)};$down(10000000))",
+            ] {
+                doc["bindings"]["write.kiln"]["data"] = data.clone();
+                doc["bindings"]["write.kiln"]["data"][member] = json!(expr);
+                j.file(DOC, doc.to_string());
+                for failed in [call(&j, "write", &["--preflight", "-Fjson"], 2), invoke(2)] {
+                    let report: Value =
+                        serde_json::from_str(failed.err.lines().last().unwrap()).unwrap();
+                    assert_eq!(report["code"], "ERR_BINDING_NOT_FOUND", "{report}");
+                    assert_eq!(report["mayHaveTakenEffect"], false);
+                    assert_eq!(
+                        report["problems"][0]["code"],
+                        "openbindings.openapi.binding-data-invalid"
+                    );
+                    assert_eq!(
+                        report["problems"][0]["remedy"]["target"],
+                        format!("/{member}")
+                    );
+                    assert_eq!(
+                        report["problems"][0]["location"]["pointer"],
+                        format!("/bindings/write.kiln/data/{member}")
+                    );
+                    failed.says(&["embedded expressions are retired", "OA31-024"]);
+                }
+            }
+        }
+        // Computations are explicit operations. Only a small id goes through
+        // the evaluator. The request still carries the exact original integer.
+        doc["bindings"]["write.kiln"]["data"] = data;
+        doc["sources"]["math"] = json!({"kind":"local.jsonata.r2"});
+        doc["sources"]["flow"] = json!({"kind":"local.operation-graph.r1"});
+        doc["operations"]["interpret"] = json!({});
+        doc["operations"]["record"] = json!({});
+        doc["bindings"]["record.flow"] = json!({"operation":"record","source":"flow","data":{
+            "nodes":{"send":{"operation":"write"},"read":{"operation":"interpret"}},
+            "edges":[["$input","send"],["send","read"],["read","$output"]]
+        }});
+        doc["bindings"]["interpret.math"] = json!({"operation":"interpret","source":"math","data":
+            "status=429 ? {'rejected':status,'wait':headers.'retry-after'} : {'id':body,'status':status,'epoch':$toMillis('0001-01-01Z')}"});
+        j.file(DOC, doc.to_string());
+        let record = || call(&j, "record", &["--input", input, "-Fjson"], 0);
         for (status, expected) in [
-            (
-                200,
-                json!({"id":9007199254740993_u64,"status":200, "epoch":978307200000_i64}),
-            ),
+            (200, json!({"id":7,"status":200,"epoch":978307200000_i64})),
             (429, json!({"rejected":429,"wait":"17"})),
         ] {
             service.expect(
                 wire(),
-                Reply::new(status, r#"{"id":9007199254740993}"#)
+                Reply::new(status, r#"{"id":7}"#)
                     .field("Content-Type", JSON)
                     .field("Retry-After", "17"),
             );
-            assert_eq!(invoke(0).json(), expected);
+            assert_eq!(record().json(), expected);
         }
-        // The wrapper survives forwarding through a built-in. A repeated
-        // callable argument gets its own identity even for the same function.
-        doc["bindings"]["write.kiln"]["data"]["output"] = json!(
+        doc["bindings"]["write.kiln"]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("output");
+        doc["bindings"]["interpret.math"]["data"] = json!(
             "($f:=function(){1};{'copy':($clone:=function($o){{'c':1}};{'a':1} ~> |$|{'b':2,'pos':($r:=/b*/;$r(a).start)}|),'same':$distinct($f)=$f,'wrapped':$contains((function(){$replace('abc','b',$distinct($string))})(),'async function')})"
         );
         j.file(DOC, doc.to_string());
         service.expect(wire(), json_reply(&json!({})));
         assert_eq!(
-            invoke(0).json(),
+            record().json(),
             json!({"same":false,"wrapped":true,"copy":{"c":1,"b":2,"pos":0}})
         );
         for (expression, expected) in [("missing", ""), ("null", "null")] {
-            doc["bindings"]["write.kiln"]["data"]["output"] = json!(expression);
+            doc["bindings"]["interpret.math"]["data"] = json!(expression);
             j.file(DOC, doc.to_string());
             service.expect(wire(), json_reply(&json!({})));
-            assert_eq!(invoke(0).out.trim(), expected);
-        }
-        for (member, status, failure) in [
-            ("input", 0, "$error(secret)"),
-            ("output", 200, "$error(id)"),
-            ("failure", 500, "$error(id)"),
-        ] {
-            for (expr, reason) in [
-                (failure, "expression-failed"),
-                (
-                    "($o:={'a':1};$clone:=function($v){$v};$o ~> |$|{'b':2}|)",
-                    "expression-declined",
-                ),
-                (
-                    "($x:=1;$read:=function(){$x};[$x:=2,$read()][1])",
-                    "expression-declined",
-                ),
-                (
-                    "($down:=function($n){$n=0 ? 0 : $down($n - 1)};$down(10000000))",
-                    "expression-limit",
-                ),
-            ] {
-                doc["bindings"]["write.kiln"]["data"] = data.clone();
-                doc["bindings"]["write.kiln"]["data"][member] = json!(expr);
-                j.file(DOC, doc.to_string());
-                let ready = call(&j, "write", &["--preflight"], 0);
-                assert_eq!(ready.json()["binding"], "write.kiln");
-                if status != 0 {
-                    service.expect(
-                        wire(),
-                        Reply::new(status, r#"{"id":"synthetic-private-value"}"#)
-                            .field("Content-Type", JSON),
-                    );
-                }
-                let stopped = invoke(if status == 0 { 3 } else { 1 });
-                let report: Value =
-                    serde_json::from_str(stopped.err.lines().last().unwrap()).unwrap();
-                assert_eq!(
-                    report["diagnostic"]["reason"],
-                    format!("openbindings.openapi.{reason}"),
-                    "{report}"
-                );
-                assert_eq!(
-                    report["diagnostic"]["remedy"]["target"],
-                    format!("/{member}")
-                );
-                assert_eq!(
-                    report["code"],
-                    if status == 0 {
-                        "ERR_REFUSED"
-                    } else {
-                        "openbindings.openapi.response"
-                    },
-                    "{report}"
-                );
-                assert_eq!(report["mayHaveTakenEffect"], status != 0, "{report}");
-            }
+            assert_eq!(record().out.trim(), expected);
         }
         j.finish();
     }

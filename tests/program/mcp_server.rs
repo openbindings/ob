@@ -21,6 +21,27 @@ fn main() {
     add("log", &format!("started {}\n", words.join("|")));
     let token = env::var("NOTES_TOKEN").unwrap_or_default();
     add("log", &format!("token {token}\n"));
+    if words[0] == "outer" || words[0] == "inner" {
+        let value = env::var("OB_PROGRAM_DEPTH").unwrap();
+        add("visits", &format!("{} {value}\n", words[0]));
+        if words[0] == "outer" {
+            let next = std::process::Command::new(&words[1])
+                .args([
+                    "invoke",
+                    "inner.json",
+                    "say",
+                    "--input",
+                    r#"{"title":"Plan"}"#,
+                    "--context",
+                    "@context.json",
+                ])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            fs::write("nested-error", next.stderr).unwrap();
+            fs::write("nested-success", next.status.success().to_string()).unwrap();
+        }
+    }
     let stays = words[0] == "stays";
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();

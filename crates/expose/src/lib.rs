@@ -226,7 +226,7 @@
 //! that offers its commands to others in another way passes that text on to them.
 //!
 //! Its one source is a small Usage file with the commands and their option `--input`, under the kind
-//! `local.usage-7.7.r1`. Callers give the program's name to their system, or say which file it is.
+//! `local.usage-7.7.r2`. Callers give the program's name to their system, or say which file it is.
 //!
 //! Some things are left out, and [`Description::left_out`] names each:
 //!
@@ -244,15 +244,9 @@
 //! required members is such a command, unless the host says
 //! [`bare_is_no_input`](Exposure::bare_is_no_input).
 //!
-//! An expression of the binding places the input, and the kind's evaluator limits its steps and its
-//! memory, as for any binding with an expression. Inputs of up to 5,000 values and 200 KB arrived in
-//! the forms tested, names of members counted as values. Very long numbers take more steps: 2,000
-//! whole numbers of 19 digits arrived, and 3,000 did not. The same holds for numbers far from 1,
-//! such as `1e300`. A larger input is refused before the program starts. The expression may write a
-//! number in other digits, such as `1.5` for `1.50`, and never as another number.
-//!
-//! The evaluator also refuses an input where it cannot tell two large numbers apart, such as
-//! `[10000000000000000000,10000000000000000001]`.
+//! The generated binding sends the supplied value as one JSON document on stdin.
+//! Missing input omits the input option or fails before launch if required.
+//! Normal input and process limits apply. Numbers never pass through an evaluator.
 //!
 //! A document with more than 100,000 schemas cannot be described, also where its commands work.
 //!
@@ -418,7 +412,20 @@ impl Exposure {
         self.bare = true;
         self
     }
-    /// Every operation, in the order of their keys. This reads no schema.
+    /// Keep the commands chosen by the host, retaining their original names,
+    /// aliases and document for schema resolution. Omitted commands are also
+    /// absent from reading, completion and generated descriptions.
+    #[must_use]
+    pub fn retain_commands(mut self, keep: impl Fn(&Operation) -> bool) -> Self {
+        self.entries.retain(|entry| {
+            self.document
+                .operation(&entry.key)
+                .as_ref()
+                .is_some_and(&keep)
+        });
+        self
+    }
+    /// Every retained operation, in the order of their keys. This reads no schema.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

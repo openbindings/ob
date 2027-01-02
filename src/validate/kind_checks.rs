@@ -62,7 +62,7 @@ impl Schemas {
                 format!(
                     "no provider describes {shown}"
                 ),
-            ).hint("run ob kind to list available kinds or register a delegate for it with ob delegate add")
+            ).hint("run ob kind to list available kinds or register a provider for it with ob provider add")
         };
         let Some(provider) = registry.get(kind) else {
             let ids: Vec<_> = registry
@@ -77,11 +77,11 @@ impl Schemas {
                     "delegate-unavailable",
                     format!(
                         "nothing that could be asked describes {shown}; {} {} could not be asked",
-                        if n == 1 { "delegate" } else { "delegates" },
+                        if n == 1 { "provider" } else { "providers" },
                         text::series(&ids, "and")
                     ),
                 )
-                .hint("restore the delegate and retry ob validate --kinds"),
+                .hint("restore the provider and retry ob validate --kinds"),
             };
             return Self::unavailable(None, why);
         };
@@ -103,7 +103,7 @@ impl Schemas {
                 let why = NoVerdict::new(
                     "delegate-unavailable",
                     format!(
-                        "delegate {} could not describe it: {}",
+                        "provider {} could not describe it: {}",
                         text::visible(origin),
                         bridge::unanswered(DESCRIBE_KIND, &error)
                     ),
@@ -118,7 +118,7 @@ impl Schemas {
                 .map_err(|why| {
                     let giver = match origin {
                         "built-in" => "ob".into(),
-                        id => format!("delegate {}", text::visible(id)),
+                        id => format!("provider {}", text::visible(id)),
                     };
                     NoVerdict::new(
                         "schema-undetermined",
@@ -206,9 +206,7 @@ impl Checks {
         listing: Option<&Output<'_>>,
         registry: &Registry,
     ) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = crate::network::Runtime::new()?;
         let mut cache = HashMap::new();
         let mut checks = Self::default();
         let mut unread: Vec<Unread> = Vec::new();
@@ -531,7 +529,7 @@ impl Checks {
                 .as_deref()
                 .filter(|id| *id != "built-in" && described);
             let data = match judge {
-                Some(id) => format!("{part} data, checked by delegate {}", text::visible(id)),
+                Some(id) => format!("{part} data, checked by provider {}", text::visible(id)),
                 None => format!("{part} data"),
             };
             if let Some(id) = judge {
@@ -677,7 +675,7 @@ impl Checks {
                 .map(|k| text::visible(k).into_owned())
                 .collect();
             line.push_str(&format!(
-                "; delegate {} gave the schemas of {}",
+                "; provider {} gave the schemas of {}",
                 text::visible(id),
                 text::series(&kinds, "and")
             ));
@@ -935,10 +933,7 @@ mod tests {
         };
         for (argument, pull) in [
             ("doc.obi", "ob source pull doc.obi"),
-            (
-                "interface:acme",
-                "ob show interface:acme -F json | ob source pull -",
-            ),
+            ("acme.json", "ob source pull acme.json"),
             (
                 "https://a.test/obi",
                 "ob show https://a.test/obi -F json | ob source pull -",
@@ -1056,13 +1051,13 @@ mod tests {
         let text = serde_json::json!({
             "openbindings": "0.2.0",
             "operations": {"order": {}, "a": {}, "b": {}},
-            "sources": {"graph": {"kind": kind}, "api": {"kind": "local.openapi-3.1.r3"}},
+            "sources": {"graph": {"kind": kind}, "compute": {"kind": "local.jsonata.r2"}},
             "bindings": {"order.graph": {"operation": "order", "source": "graph", "data": {
-                "nodes": {"a": "a", "b": "b"},
+                "nodes": {"a": {"operation": "a", "inputValueDistribution": "shared"}, "b": {"operation": "b"}},
                 "edges": [["$input", "a"], ["$input", "b"], ["b", "a"]]
             }}, "a.graph": {"operation": "a", "source": "graph", "data": {
-                "nodes": {"b": "b"}, "edges": [["$input", "b"], ["b", "$output"]]
-            }}, "b.api": {"operation": "b", "source": "api"}}
+                "nodes": {"b": {"operation": "b"}}, "edges": [["$input", "b"], ["b", "$output"]]
+            }}, "b.compute": {"operation": "b", "source": "compute", "data":"$"}}
         });
         let (loaded, doc) = read(&text.to_string());
         for job in ["", "pull"] {

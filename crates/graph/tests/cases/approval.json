@@ -15,7 +15,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "nodes": {"small": {"operation": "keepSmall"}, "large": {"operation": "keepLarge"}, "ask": {"operation": "askApprover"}, "both": {"operation": "combine", "inputValueDistribution": "shared"}, "approved": {"operation": "keepApproved"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
         "edges": [
          ["$input", "small"],
          ["$input", "large"],
@@ -176,7 +176,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "nodes": {"small": {"operation": "keepSmall"}, "large": {"operation": "keepLarge"}, "ask": {"operation": "askApprover"}, "both": {"operation": "combine", "inputValueDistribution": "shared"}, "approved": {"operation": "keepApproved"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
         "edges": [
          ["$input", "small"],
          ["$input", "large"],
@@ -291,7 +291,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "nodes": {"small": {"operation": "keepSmall"}, "large": {"operation": "keepLarge"}, "ask": {"operation": "askApprover"}, "both": {"operation": "combine", "inputValueDistribution": "shared"}, "approved": {"operation": "keepApproved"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
         "edges": [
          ["$input", "small"],
          ["$input", "large"],
@@ -401,7 +401,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "nodes": {"small": {"operation": "keepSmall"}, "large": {"operation": "keepLarge"}, "ask": {"operation": "askApprover"}, "both": {"operation": "combine", "inputValueDistribution": "shared"}, "approved": {"operation": "keepApproved"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
         "edges": [
          ["$input", "small"],
          ["$input", "large"],
@@ -541,7 +541,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "nodes": {"small": {"operation": "keepSmall"}, "large": {"operation": "keepLarge"}, "ask": {"operation": "askApprover"}, "both": {"operation": "combine", "inputValueDistribution": "shared"}, "approved": {"operation": "keepApproved"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
         "edges": [
          ["$input", "small"],
          ["$input", "large"],
@@ -653,9 +653,8 @@
   },
   {
    "id": "approval-two-ways-to-pay",
-   "about": "Two filters both let a refund of exactly 100 through. Two values meet at a payment that takes one. It is not called.",
+   "about": "Two filters both let a refund of exactly 100 through. `pay` has `shared`, so two values meet in one call of a payment that takes one. It is not called.",
    "rules": ["OG-023", "OG-030"],
-   "open": [1],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -667,7 +666,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "both": "combine", "approved": "keepApproved", "pay": "pay"},
+        "nodes": {"small": {"operation": "keepSmall"}, "large": {"operation": "keepLarge"}, "ask": {"operation": "askApprover"}, "both": {"operation": "combine", "inputValueDistribution": "shared"}, "approved": {"operation": "keepApproved"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
         "edges": [
          ["$input", "small"],
          ["$input", "large"],
@@ -765,21 +764,32 @@
   },
   {
    "id": "sign-in-on-a-way-not-taken",
-   "about": "A small refund never reaches the approver, whose sign-in is missing. A runner that knows it beforehand pays nothing. One that cannot know it pays.",
+   "about": "A small refund never reaches the approver, whose sign-in is missing. A runner that knows it beforehand pays nothing. One that cannot know it pays. `pay` has `shared`, so that two refunds would come to one call and not be paid twice.",
    "rules": ["OG-024", "OG-046"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
      "name": "Case",
      "operations": {"main": {}, "keepSmall": {}, "keepLarge": {}, "askApprover": {}, "pay": {}},
-     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
+     "sources": {
+      "graphs": {"kind": "openbindings.operation-graph@1"},
+      "local": {"kind": "example.local@1"},
+      "remote": {"kind": "example.remote@1"}
+     },
      "bindings": {
       "main": {
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"small": "keepSmall", "large": "keepLarge", "ask": "askApprover", "pay": "pay"},
-        "edges": [["$input", "small"], ["$input", "large"], ["large", "ask"], ["ask", "pay"], ["small", "pay"], ["pay", "$output"]]
+        "nodes": {"small": {"operation": "keepSmall"}, "large": {"operation": "keepLarge"}, "ask": {"operation": "askApprover"}, "pay": {"operation": "pay", "inputValueDistribution": "shared"}},
+        "edges": [
+         ["$input", "small"],
+         ["$input", "large"],
+         ["large", "ask"],
+         ["ask", "pay"],
+         ["small", "pay"],
+         ["pay", "$output"]
+        ]
        }
       },
       "keepSmall": {"operation": "keepSmall", "source": "local", "data": "keepSmall"},
@@ -812,7 +822,11 @@
      "expect": {
       "end": "success",
       "outputs": ["paid"],
-      "calls": {"keepSmall": [[{"id": "r50", "amount": 50}]], "keepLarge": [[{"id": "r50", "amount": 50}]], "pay": [[{"id": "r50", "amount": 50}]]},
+      "calls": {
+       "keepSmall": [[{"id": "r50", "amount": 50}]],
+       "keepLarge": [[{"id": "r50", "amount": 50}]],
+       "pay": [[{"id": "r50", "amount": 50}]]
+      },
       "effects": {"pay": 1}
      }
     },

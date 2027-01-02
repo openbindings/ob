@@ -97,6 +97,16 @@ fn action(signal: c_int) -> Option<libc::sigaction> {
 pub(crate) fn default_action(signal: c_int) -> Option<libc::sigaction> {
     action(signal).filter(|old| old.sa_sigaction == libc::SIG_DFL)
 }
+/// Lets the signals that would end ob do so again, once a call has ended. One that ob was
+/// started ignoring stays so.
+pub(crate) fn give_back() {
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
+        if action(signal).is_some_and(|now| now.sa_sigaction != libc::SIG_IGN) {
+            // SAFETY: this only takes a handler away.
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
+        }
+    }
+}
 /// Catch `signal`, if its action is the default: what it was, to put back.
 fn catch(signal: c_int, all: &[c_int], handler: Handler) -> Option<(c_int, libc::sigaction)> {
     let old = default_action(signal)?;

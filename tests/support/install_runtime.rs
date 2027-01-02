@@ -362,7 +362,7 @@ fn descriptor_and_job_roles_are_selected_independently() {
 }
 
 /// Asking no delegate whose answer cannot decide leaves the choice as the
-/// job's rule makes it (ob delegate --help), whatever the registrations'
+/// job's rule makes it (ob provider --help), whatever the registrations'
 /// order, jobs, preferences and answers (R14 I3).
 #[test]
 fn what_is_not_asked_never_changes_the_choice() {
@@ -698,7 +698,7 @@ fn a_delegates_frames_end_in_their_first_terminal_or_an_unknown_outcome() {
         ("no frame and then a lost connection", &[], End::Lost, 0, UNKNOWN),
         ("a refusal before any frame", &[], End::Refused, 0, Some(r#"{"code":"ERR_REFUSED"}"#)),
         ("a refusal after an output", &[OUTPUT], End::Refused, 1, UNKNOWN),
-        ("a delegate that goes on after its error", &[FAILED, COMPLETE], End::Never, 0, FAILURE),
+        ("a provider that goes on after its error", &[FAILED, COMPLETE], End::Never, 0, FAILURE),
     ];
     let runtime = runtime().unwrap_or_else(|_| panic!("runtime"));
     for (name, frames, end, outputs, expected) in cases {
@@ -1123,7 +1123,7 @@ fn a_delegate_call_that_never_began_keeps_the_carrying_kinds_reason() {
                 assert_eq!(
                     carrier
                         .unasked
-                        .is_some_and(|said| said.starts_with("delegate d_0001 could not be asked")),
+                        .is_some_and(|said| said.starts_with("provider d_0001 could not be asked")),
                     unasked,
                     "{data}"
                 );
@@ -1318,7 +1318,8 @@ fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
             tokio::time::pause();
-            tokio::time::timeout(
+            let began = tokio::time::Instant::now();
+            let answer = tokio::time::timeout(
                 bridge::DEADLINE * 12,
                 choose(
                     install_fake::registry(Local::default()),
@@ -1327,12 +1328,15 @@ fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
                     "example.slow@1",
                 ),
             )
-            .await
+            .await;
+            assert_eq!(began.elapsed().as_secs(), 5);
+            answer
         });
     let (table, _, warnings) = answer.unwrap_or_else(|_| {
-        panic!("ob kind was still waiting on an unresponsive delegate past its deadline")
+        panic!("ob kind was still waiting on an unresponsive provider past its deadline")
     });
-    assert!(warnings.contains("could not be asked"), "{warnings}");
+    let told = "could not be asked: it did not answer within 5 seconds";
+    assert!(warnings.contains(told), "{warnings}");
     assert!(table.contains("could be asked"), "{table}");
 }
 
@@ -1392,7 +1396,7 @@ fn review_an_invoke_delegate_without_check_source_is_admitted() {
             "invoke"
         )
         .is_ok(),
-        "a delegate without checkSource was refused"
+        "a provider without checkSource was refused"
     );
 }
 
@@ -1452,7 +1456,7 @@ fn every_could_not_be_asked_warning_says_why() {
                     None => String::new(),
                 };
                 format!(
-                    "warning: delegate {} could not be asked: {}{code}\n",
+                    "warning: provider {} could not be asked: {}{code}\n",
                     text("provider"),
                     text("message")
                 )
@@ -1503,15 +1507,15 @@ fn every_could_not_be_asked_warning_says_why() {
         // what the kind tells ob through its hooks: a refusal's reason, for
         // a call that sent no value, or what the call's requests showed.
         format!(
-            "warning: delegate d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
-             warning: delegate d_0002 could not be asked: it did not answer within 5 seconds\n\
-             warning: delegate d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent (fixture.openapi.unreachable)\n\
-             warning: delegate d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare (fixture.openapi.status)\n\
-             warning: delegate d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived (fixture.openapi.http)\n\
-             warning: delegate d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n\
-             warning: delegate d_0009 could not be asked: its {listing} call failed: the call was not sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
-             warning: delegate d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500 (test.status)\n"
+            "warning: provider d_0001 could not be asked: no binding of its {listing} uses a kind this ob invokes built in\n\
+             warning: provider d_0002 could not be asked: it did not answer within 5 seconds\n\
+             warning: provider d_0003 could not be asked: its {listing} call failed (ERR_EXECUTION_FAILED)\n\
+             warning: provider d_0005 could not be asked: its {listing} call failed: Could not connect to 127.0.0.1:9, so the request was not sent (fixture.openapi.unreachable)\n\
+             warning: provider d_0006 could not be asked: its {listing} call failed: The API returned HTTP status 500, which the operation does not declare (fixture.openapi.status)\n\
+             warning: provider d_0007 could not be asked: its {listing} call failed: The exchange with 127.0.0.1:9 failed before a response arrived (fixture.openapi.http)\n\
+             warning: provider d_0008 could not be asked: its {listing} call failed: the test transport carries no call without a value (ERR_REFUSED)\n\
+             warning: provider d_0009 could not be asked: its {listing} call failed: the call was not sent to http://127.0.0.1:9: connection or TLS establishment failed (ERR_EXECUTION_FAILED)\n\
+             warning: provider d_0010 could not be asked: its {listing} call failed: http://127.0.0.1:9 answered with status 500 (test.status)\n"
         )
     );
     let executing = Local {
@@ -1522,7 +1526,7 @@ fn every_could_not_be_asked_warning_says_why() {
     assert_eq!(
         ask(executing, vec![bound("d_0004", None)]),
         format!(
-            "warning: delegate d_0004 could not be asked: its {listing} is bound through {}, whose calls execute, and ob runs nothing to ask a delegate\n",
+            "warning: provider d_0004 could not be asked: its {listing} is bound through {}, whose calls execute, and ob runs nothing to ask a provider\n",
             install_fake::KIND
         )
     );
@@ -1551,12 +1555,12 @@ fn registration_refuses_a_job_whose_only_route_executes() {
         .expect_err("refused");
     let kind = install_fake::KIND;
     let ran = format!(
-        "is bound through {kind}, whose calls execute, and ob runs nothing to ask a delegate"
+        "is bound through {kind}, whose calls execute, and ob runs nothing to ask a provider"
     );
     assert_eq!(
         refusal.text(),
         format!(
-            "cannot register for pull: ob could not call 2 of the delegate's operations; \
+            "cannot register for pull: ob could not call 2 of the provider's operations; \
              nothing was registered (ERR_DELEGATE)\n  {PULL_SOURCE} {ran}\n  \
              openbindings.kind-descriptor.listKinds {ran}"
         )
@@ -1564,11 +1568,11 @@ fn registration_refuses_a_job_whose_only_route_executes() {
     // A route whose calls execute is a route failure, so the refusal says
     // how ob reaches a delegate.
     assert!(
-        matches!(refusal.hints.as_slice(), [hint] if hint.starts_with("registering calls nothing; ")),
+        matches!(refusal.hints.as_slice(), [hint] if hint.starts_with("registering invokes no job; ")),
         "{:?}",
         refusal.hints
     );
-    assert_eq!(calls.get(), 0, "a registration called the delegate");
+    assert_eq!(calls.get(), 0, "a registration called the provider");
     let Ok(warnings) = manage::reach(
         &document,
         &jobs,
@@ -1839,7 +1843,7 @@ fn a_malformed_answer_is_named_by_where_it_fails_the_held_output_schema() {
                 bridge::undescribed("d_0001", "test.remote@1", &error),
                 (
                     format!(
-                        "could not describe test.remote@1 through delegate d_0001: {}",
+                        "could not describe test.remote@1 through provider d_0001: {}",
                         fails(DESCRIBE_KIND)
                     ),
                     "ask the owner of d_0001 to correct the operation's answer".to_owned()
@@ -1891,4 +1895,80 @@ fn resolve_is_not_definite_while_a_delegate_could_not_be_asked() {
             .0
             .ends_with("invoke   none       nothing supports the kind\n")
     );
+}
+
+/// A check can ask for an answer its own declared input precludes. The
+/// initial call stands. Neither way of supplying an answer may send it.
+#[test]
+fn provider_check_withholds_an_excluded_answer_after_a_real_challenge() {
+    use openbindings_context::Context;
+    use openbindings_kind_description::{CheckFailure, CheckResult, KindError};
+    use serde_json::{Value, json};
+    let local = Local::default();
+    let calls = local.calls.clone();
+    let answered = local.prompted.clone();
+    let doc = install_fake::bridge_document("Gated", "1", "test.gated@1", &[CHECK_SOURCE]);
+    let mut value: Value = serde_json::from_slice(&doc.as_bytes()).unwrap();
+    let mut op = value["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove(CHECK_SOURCE)
+        .unwrap();
+    op["aliases"] = json!([CHECK_SOURCE]);
+    op["input"] = json!({"not":{"required":["context"]}});
+    value["operations"]["localCheck"] = op;
+    value["bindings"][CHECK_SOURCE]["operation"] = "localCheck".into();
+    let held = openbindings::validate_document(value.to_string())
+        .unwrap()
+        .conformant()
+        .unwrap();
+    assert!(!jobs::conflicting_check(&held));
+    let remote = bridge::Delegate::new(
+        "d_gated".into(),
+        held,
+        Rc::new(install_fake::registry(local)),
+    );
+    let answer =
+        Context::try_from(JsonValue::parse(r#"{"answer":"for this bridge only"}"#).unwrap())
+            .unwrap();
+    let check = CheckSourceRequest::new("test.gated@1", None, None).unwrap();
+    runtime()
+        .unwrap_or_else(|_| panic!("runtime"))
+        .block_on(async {
+            let Ok(CheckResult::Challenge(first)) = remote
+                .check_source(check.clone(), CancellationToken::new())
+                .await
+            else {
+                panic!("expected the first check to reach the provider");
+            };
+            assert_eq!(calls.get(), 1);
+            let grant =
+                crate::install::answer::Answer::check("d_gated", &check, Some(&answer)).unwrap();
+            let ordinary = crate::install::answer::run(
+                grant,
+                remote.check_source(check.clone(), CancellationToken::new()),
+            )
+            .await;
+            let explicit = remote
+                .prompted_check(
+                    "remote",
+                    check.clone(),
+                    first.challenge(),
+                    CancellationToken::new(),
+                    |_, _, _| Some(answer.clone()),
+                )
+                .await;
+            for error in [ordinary.err(), explicit.err()] {
+                let Some(KindError::Provider(CheckFailure::Operational(e))) = error else {
+                    panic!("expected a local refusal");
+                };
+                assert!(e.get_ref().unwrap().is::<bridge::ExcludedCheck>());
+            }
+            assert_eq!((calls.get(), answered.get()), (1, 0));
+            assert!(matches!(
+                remote.check_source(check, CancellationToken::new()).await,
+                Ok(CheckResult::Challenge(_))
+            ));
+            assert_eq!((calls.get(), answered.get()), (2, 0));
+        });
 }

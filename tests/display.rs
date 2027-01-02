@@ -193,7 +193,7 @@ fn an_edits_diff_its_report_and_its_document() {
     let pulled = json!({
         "openbindings": "0.2.0",
         "operations": {},
-        "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api("http://x.invalid")}}}
+        "sources": {"api": {"kind": "local.openapi-3.1.r4", "data": {"document": api("http://x.invalid")}}}
     });
     dir.put("pull.obi.json", &pulled);
     dir.check(&["source", "pull", "pull.obi.json", "--dry-run"], "", 0);
@@ -256,7 +256,7 @@ fn values_frames_and_preflight() {
         &json!({
             "openbindings": "0.2.0",
             "operations": {"list": {}, "secret": {}},
-            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api(&origin)}}},
+            "sources": {"api": {"kind": "local.openapi-3.1.r4", "data": {"document": api(&origin)}}},
             "bindings": {"list.api": binding("list"), "secret.api": binding("secret")}
         }),
     );

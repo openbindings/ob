@@ -177,6 +177,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
+name = "bounded-jsonata"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151"
+dependencies = [
+ "base64 0.23.1",
+ "exact-json-value",
+ "wasmi",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -401,7 +411,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dynamic-openapi-client"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=ece3145e933bdee43f674022297a8791ceb76bc2#ece3145e933bdee43f674022297a8791ceb76bc2"
+source = "git+https://github.com/endpin/sightread-openapi?rev=a6bff965896038842b1a2821f1963ebe0675b636#a6bff965896038842b1a2821f1963ebe0675b636"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -417,7 +427,7 @@ dependencies = [
 [[package]]
 name = "dynamic-openapi-client-reqwest"
 version = "0.0.0"
-source = "git+https://github.com/openbindings/openapi-client?rev=ece3145e933bdee43f674022297a8791ceb76bc2#ece3145e933bdee43f674022297a8791ceb76bc2"
+source = "git+https://github.com/endpin/sightread-openapi?rev=a6bff965896038842b1a2821f1963ebe0675b636#a6bff965896038842b1a2821f1963ebe0675b636"
 dependencies = [
  "bytes",
  "dynamic-openapi-client",
@@ -459,6 +469,21 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "exact-json-value"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
+dependencies = [
+ "base64 0.23.1",
+ "itoa",
+ "jsonschema-value",
+ "num-bigint",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "zmij",
 ]
 
 [[package]]
@@ -1073,6 +1098,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "mcp-protocol"
+version = "0.0.0"
+dependencies = [
+ "exact-json-value",
+ "serde_json",
+]
+
+[[package]]
 name = "mcp-streamable-http"
 version = "0.0.0"
 dependencies = [
@@ -1127,6 +1160,14 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "multipart-wire"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151"
+dependencies = [
+ "base64 0.23.1",
 ]
 
 [[package]]
@@ -1262,20 +1303,12 @@ name = "ob-usage"
 version = "0.0.0"
 dependencies = [
  "ob-tool",
- "ob-usage-reader",
  "openbindings",
- "openbindings-jsonata",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "ob-usage-reader"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "wasmi",
+ "usage-argv",
+ "usage-lib",
+ "usage-plan",
 ]
 
 [[package]]
@@ -1300,10 +1333,10 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openbindings"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
- "openbindings-internal-json",
+ "exact-json-value",
  "openbindings-internal-schema",
  "serde",
  "serde_json",
@@ -1311,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "openbindings-cli"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -1319,6 +1352,7 @@ dependencies = [
  "clap_usage",
  "dynamic-openapi-client",
  "dynamic-openapi-client-reqwest",
+ "exact-json-value",
  "fancy-regex",
  "flate2",
  "fluent-uri",
@@ -1337,10 +1371,10 @@ dependencies = [
  "openbindings",
  "openbindings-context",
  "openbindings-http-discovery",
- "openbindings-internal-json",
  "openbindings-invocation",
  "openbindings-json-literal",
  "openbindings-json-schema-evaluator",
+ "openbindings-jsonata-binding",
  "openbindings-kind-description",
  "openbindings-mcp",
  "openbindings-mcp-http",
@@ -1367,16 +1401,16 @@ dependencies = [
 
 [[package]]
 name = "openbindings-context"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
  "openbindings",
 ]
 
 [[package]]
 name = "openbindings-http-discovery"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
  "fluent-uri",
  "openbindings",
@@ -1387,43 +1421,28 @@ dependencies = [
 
 [[package]]
 name = "openbindings-internal-cancellation"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
  "openbindings",
 ]
 
 [[package]]
-name = "openbindings-internal-json"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
-dependencies = [
- "base64 0.23.1",
- "itoa",
- "jsonschema-value",
- "num-bigint",
- "num-traits",
- "serde",
- "serde_json",
- "zmij",
-]
-
-[[package]]
 name = "openbindings-internal-schema"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
+ "exact-json-value",
  "fluent-uri",
  "jsonschema",
- "openbindings-internal-json",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "openbindings-invocation"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
  "futures-core",
  "openbindings",
@@ -1435,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "openbindings-json-literal"
-version = "0.0.0"
+version = "0.2.0"
 dependencies = [
  "openbindings",
  "openbindings-invocation",
@@ -1444,12 +1463,12 @@ dependencies = [
 
 [[package]]
 name = "openbindings-json-schema-evaluator"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
+ "exact-json-value",
  "jsonschema",
  "openbindings",
- "openbindings-internal-json",
  "openbindings-internal-schema",
  "regex",
  "regex-automata",
@@ -1460,17 +1479,28 @@ dependencies = [
 
 [[package]]
 name = "openbindings-jsonata"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=f3952af617e894fc6a5671f3200d40ed47bc012f#f3952af617e894fc6a5671f3200d40ed47bc012f"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151"
+dependencies = [
+ "bounded-jsonata",
+ "openbindings",
+]
+
+[[package]]
+name = "openbindings-jsonata-binding"
+version = "0.2.0"
 dependencies = [
  "openbindings",
- "wasmi",
+ "openbindings-invocation",
+ "openbindings-jsonata",
+ "openbindings-kind-description",
+ "serde_json",
 ]
 
 [[package]]
 name = "openbindings-kind-description"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
  "openbindings",
  "openbindings-context",
@@ -1481,27 +1511,26 @@ dependencies = [
 name = "openbindings-mcp"
 version = "0.0.0"
 dependencies = [
+ "mcp-protocol",
  "openbindings",
  "openbindings-invocation",
+ "openbindings-json-schema-evaluator",
  "openbindings-kind-description",
  "openbindings-source-pull",
- "serde_json",
 ]
 
 [[package]]
 name = "openbindings-mcp-http"
 version = "0.0.0"
 dependencies = [
+ "mcp-protocol",
  "mcp-streamable-http",
- "openbindings",
- "openbindings-invocation",
- "openbindings-mcp",
 ]
 
 [[package]]
 name = "openbindings-openapi"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=f3952af617e894fc6a5671f3200d40ed47bc012f#f3952af617e894fc6a5671f3200d40ed47bc012f"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",
@@ -1510,9 +1539,9 @@ dependencies = [
  "granit-parser",
  "icu_normalizer",
  "jsonschema-regex",
+ "multipart-wire",
  "openbindings",
  "openbindings-invocation",
- "openbindings-jsonata",
  "openbindings-kind-description",
  "openbindings-schema-comparison",
  "openbindings-source-pull",
@@ -1520,28 +1549,29 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sse-blocks",
  "url",
 ]
 
 [[package]]
 name = "openbindings-schema-comparison"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
+ "exact-json-value",
  "openbindings",
- "openbindings-internal-json",
  "openbindings-internal-schema",
 ]
 
 [[package]]
 name = "openbindings-source-pull"
-version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c"
 dependencies = [
+ "exact-json-value",
  "openbindings",
  "openbindings-context",
  "openbindings-internal-cancellation",
- "openbindings-internal-json",
 ]
 
 [[package]]
@@ -2165,6 +2195,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
+name = "sse-blocks"
+version = "0.2.0"
+source = "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151"
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2475,6 +2510,15 @@ dependencies = [
  "unicode-width",
  "usage-argv",
  "winnow",
+]
+
+[[package]]
+name = "usage-plan"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wasmi",
 ]
 
 [[package]]

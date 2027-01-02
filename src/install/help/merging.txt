@@ -1,55 +1,48 @@
 How ob merges operations
-
-New operations bring their bindings, sources and referenced schemas.
-Use --no-bindings for operations and schemas alone. For an operation
-you already have, matching names and schemas can hide different jobs.
-Review the source and use the exact binding key from <from>.
+New operations bring their bindings, sources and referenced schemas. Use
+--no-bindings for operations and schemas alone. For an operation you already
+have, matching names and schemas can hide different jobs. Review the source and
+use the exact binding key from <from>.
 
   ob merge tasks.json regional.json --attach list.eu --attach add.eu
 
-Repeat --attach for each binding you want to add or replace on existing
-operations. Other bindings for those operations stay out. An identical
-binding needs no --attach. Its source is checked separately.
-With no --attach, ob refuses a new attachment to an existing
-operation (exit 3). Use --ours to leave
-those bindings out or --no-bindings to omit all bindings. --operation
-selects operations only. --theirs can settle a conflict but still needs
---attach for an existing operation. --attach also works with --ours
-where the binding and operation do not conflict.
+Repeat --attach for each new or changed binding on an existing operation.
+ob checks sources separately. An identical binding needs no --attach.
+Without --attach, a new attachment is refused (exit 3). --ours leaves it out.
+--operation selects operations only. --theirs still needs --attach except
+for an updated binding as described below. Combine --attach with --ours
+where neither operation nor binding conflicts.
+A new operation brings all its bindings even with --attach. If a binding key
+belongs to another operation, --theirs replaces that binding. A warning names
+any operation left without one.
 
-A new operation still brings all its bindings, even with --attach.
-If one has the key of a binding for another operation, --theirs takes
-the incoming binding. A warning names an operation left without one.
+Try --dry-run first. When only the attachment remains to decide, ob names the
+binding, its source and both operations. Where the operation conflicts too, the
+hint has --theirs with each --attach that it needs. With -F json, each entry of
+conflicts has their keys in attach. Once you choose, the preview shows the
+patch and lists skipped bindings.
 
-Try --dry-run first. When only the attachment remains to decide, ob
-names the binding, its source and both operations. Where the operation
-conflicts too, the hint has --theirs with each --attach that it needs.
-With -F json, each entry of conflicts has their keys in attach. Once you
-choose, the preview shows the patch and lists skipped bindings.
+ob never silently rebinds or rewrites a copied schema reference. A reference
+can reach into another operation of <from>, by JSON Pointer, such as
+#/operations/listTasks/output, or through an $id declared there. When the
+result keeps <obi>'s own version of that operation (it is not being copied, it
+is skipped as already compatible, or --ours keeps it), <obi> must hold an
+identical schema at that place, or under that $id. Otherwise ob refuses (exit
+3) and names the reference; when the operation was not being copied, it hints
+--operation with that operation, which then follows the conflict rules below.
 
-ob never silently rebinds or rewrites a copied schema reference. A
-reference can reach into another operation of <from>, by JSON Pointer,
-such as #/operations/listTasks/output, or through an $id declared there.
-When the result keeps <obi>'s own version of that operation (it is not
-being copied, it is skipped as already compatible, or --ours keeps it),
-<obi> must hold an identical schema at that place, or under that $id.
-Otherwise ob refuses (exit 3) and names the reference; when the operation
-was not being copied, it hints --operation with that operation, which
-then follows the conflict rules below.
+When a copied operation reaches a named schema <obi> holds differently, --ours
+refuses (exit 3), names the reference, and hints renaming one schema with the
+references to it. --theirs refuses to replace a named schema or an operation's
+input or output that outside operations use. Merge also refuses to bring in an
+$id that makes an outside operation's external reference resolve inside the
+document. ob names the operations and hints an edit: rename a schema, make an
+operation's schema a named one, or change the incoming $id, with the references
+to it. Where naming those operations with --operation also works, ob hints it
+too. A compatible schema can still change a contract outside the merge.
 
-When a copied operation reaches a named schema <obi> holds differently,
---ours refuses (exit 3), names the reference, and hints renaming one
-schema with the references to it. --theirs refuses to replace a named
-schema or an operation's input or output that outside operations use.
-Merge also refuses to bring in an $id that makes an outside operation's
-external reference resolve inside the document. ob names the operations
-and hints an edit: rename a schema, make an operation's schema a named
-one, or change the incoming $id, with the references to it. Where
-naming those operations with --operation also works, ob hints it too.
-A compatible schema can still change a contract outside the merge.
-
-Where <obi> already has an entry (the same key; for an operation, one
-that the incoming operation's key or one of its aliases identifies):
+Where <obi> already has an entry (the same key; for an operation, one that the
+incoming operation's key or one of its aliases identifies):
 
   - an identical entry is left as it is;
   - an operation whose input and output schemas are already compatible
@@ -63,88 +56,95 @@ that the incoming operation's key or one of its aliases identifies):
     ob lists every conflict and writes nothing, unless you choose a side:
     --ours keeps what <obi> has, --theirs takes what <from> has.
 
-If a binding brings a source whose key already names a different kind
-or different data, ob refuses the merge (exit 3), even with --ours or
---theirs. Either choice could direct a binding to the wrong service or
-program. An identical source stays in place.
+A publisher's newer document often has the same source with other data.
 
-To keep both, work on a separate copy of <from>. Give its source a new
-key and update the bindings that name it. Preview the merge with
---dry-run. Check the target of each binding and any remaining conflicts.
+  ob merge tasks.json newer.json --dry-run
+  ob merge tasks.json newer.json --theirs
 
-Replacing a source is a separate edit. It can redirect existing calls,
-break bindings or drop stored context even if a later merge fails.
-Copying only the kind and data leaves out fields such as x-ob-pull.
-Review existing bindings with ob source pull --check where supported.
-See 'ob help adding-sources'.
+The first shows what --theirs would change: the route, server or program of
+each call, what callers send and get, and the sign-ins that stay in use. It
+writes nothing, and exits 3 while there is a conflict. Where both documents
+differ, ob cannot tell your edit from the publisher's change. --theirs takes
+the publisher's side of each conflict, so read the preview first. Operations
+that only <obi> has stay as they are.
 
-When an incoming operation's identifiers identify more than one
-operation of <obi>, ob refuses (exit 3) and names them.
+--theirs takes a source and the bindings that use it if the source keeps its
+kind and the calls still go to the same servers or run the same program.
+Otherwise, or where ob cannot tell, each of those bindings also needs --attach.
+The refusal shows the change and the whole command. Equal names alone do not
+show that two documents are of one service.
 
-Where the match was by alias and the keys differ, --theirs keeps <obi>'s
-key, so the bindings and dependencies that name it stay valid, and takes
-<from>'s other fields. By key or by alias, the operation keeps its own
-aliases and gains every identifier <from> gives it, its key and its
-aliases, except the kept key, so each name that identified it in either
-document still identifies it. There is no option to replace the aliases
-instead: like git's -X theirs, --theirs settles only what conflicts, and
-dropping a name stays an edit of your own. An operation left as
-identical or skipped as already compatible gains those identifiers too
-under --theirs, and nothing else of <from>'s. The summary lists the
-fields of each replaced operation, binding or source that the entry
-taken from <from> does not have, and each operation --theirs changed
-through a schema it replaced that still differs from <from>'s, with the
-slot (createPayment still differs from pay.obi.json in its input); a
-warning names each binding <obi> keeps for an operation whose schemas
---theirs changed, with ob source pull --check, and each dependency that
-consumes one.
+ob refuses to replace a source (exit 3) that other operations of <obi> use too,
+where the merge brings no new binding for them: with --operation, or where
+their calls could go elsewhere. It names those operations. --ours keeps your
+source, and is refused where a new binding would then call it instead of the
+one of <from>.
 
-An operation left as identical or skipped as already compatible can
-take a binding you selected with --attach only when the operations are
-compatible both ways. Each must serve the other's callers. A binding
-claims to carry out <from>'s operation. To serve <obi>'s callers, it
-must take <obi>'s inputs and stay inside <obi>'s outputs. A slot only
-one document describes cannot establish that. Where this check fails,
-merge leaves out the binding and says why. Where possible, it suggests
-taking the incoming schemas with --theirs. You can also write the
-binding in your editor. Binding and source keys that collide follow the
-conflict rules above. Every binding merge brings in for an operation
-matched by alias, copied with it under --theirs or brought in this way,
-is written to name <obi>'s key. Merge copies a binding's data as it is,
-and brings nothing that the data names. A warning names each step of a
-new graph whose operation is not in <obi>, or was there before the merge
-and is not the same as in <from>. It covers only steps that name an
-operation: no dependencies, no graphs within, no schemas behind a $ref.
-Several bindings for an operation that had one give a warning too, since
-a call must then choose one with --binding.
+To keep both sources, work on a separate copy of <from>. Give its source a new
+key and update the bindings that name it. Preview the merge with --dry-run.
+Check the target of each binding and any remaining conflicts. See 'ob help
+adding-sources' to replace a source by itself.
 
-Both documents must conform, because merging relies on what they mean:
-see 'ob help documents'. Like every command that changes a document,
-merge never writes a result that violates a rule, warns about an example
-it makes fail, and changes <obi> in place, or filters - to standard
-output (only one of <obi> and <from> may be -); --dry-run prints the
-change instead of writing it.
+A merge changes only the file. Whether a stored sign-in still goes with a call
+is decided at the call. See 'ob help sign-ins'.
+
+When an incoming operation's identifiers identify more than one operation of
+<obi>, ob refuses (exit 3) and names them.
+
+Where the match was by alias and the keys differ, --theirs keeps <obi>'s key,
+so the bindings and dependencies that name it stay valid, and takes <from>'s
+other fields. By key or by alias, the operation keeps its own aliases and gains
+every identifier <from> gives it, its key and its aliases, except the kept key,
+so each name that identified it in either document still identifies it. There
+is no option to replace the aliases instead: like git's -X theirs, --theirs
+settles only what conflicts, and dropping a name stays an edit of your own. An
+operation left as identical or skipped as already compatible gains those
+identifiers too under --theirs, and nothing else of <from>'s. The summary lists
+the fields of each replaced operation, binding or source that the entry taken
+from <from> does not have, and each operation --theirs changed through a schema
+it replaced that still differs from <from>'s, with the slot (createPayment
+still differs from pay.obi.json in its input); a warning names each binding
+<obi> keeps for an operation whose schemas --theirs changed, with ob source
+pull --check, and each dependency that consumes one.
+
+An operation left as identical or skipped as already compatible can take a
+binding you selected with --attach only when the operations are compatible both
+ways. Each must serve the other's callers. A binding claims to carry out
+<from>'s operation. To serve <obi>'s callers, it must take <obi>'s inputs and
+stay inside <obi>'s outputs. A slot only one document describes cannot
+establish that. Where this check fails, merge leaves out the binding and says
+why. Where possible, it suggests taking the incoming schemas with --theirs. You
+can also write the binding in your editor. Binding and source keys that collide
+follow the conflict rules above. Every binding merge brings in for an operation
+matched by alias, copied with it under --theirs or brought in this way, is
+written to name <obi>'s key. Merge copies a binding's data as it is, and brings
+nothing that the data names. A warning names each step of a new graph whose
+operation is not in <obi>, or was there before the merge and is not the same as
+in <from>. It covers only steps that name an operation: no dependencies, no
+graphs within, no schemas behind a $ref. Several bindings for an operation that
+had one give a warning too, since a call must then choose one with --binding.
+
+Both documents must conform, because merging relies on what they mean: see 'ob
+help documents'. Like every command that changes a document, merge never writes
+a result that violates a rule, warns about an example it makes fail, and
+changes <obi> in place, or filters - to standard output (only one of <obi> and
+<from> may be -); --dry-run prints the change instead of writing it.
 
 A summary on standard error says what was added, what was skipped as
 already compatible, which bindings were not brought, what --ours kept in a
 conflict, which entries were replaced, and which aliases were added, and
 with --dry-run what would be (would add operation acme.tasks.deleteTask).
-With -F json, the report adds these arrays: added (the locations
-of the entries added, the bindings and sources brought for operations
-<obi> already had included), skipped (the keys of the operations skipped
-as already compatible, none of whose schemas the merge changes),
-bindingsSkipped (the locations in <from> of the bindings not brought,
-because their operation is compatible one way only, a slot only one
-document states was not compared, --ours kept <obi>'s operation in a
-conflict, or you left the binding out), replaced (the locations of the
-entries replaced), kept (the locations in <obi> of the entries --ours
-kept in a conflict), aliasesAdded
-(the locations of the aliases added to operations <obi> already had, by
---theirs) and differs (each operation --theirs leaves differing from
-<from>, with entry and slots, as ob source pull's). When there is nothing
-to bring in, the result is "no change". A merge refused for its conflicts
-prints, with -F json, a report of its own: applied false and conflicts,
-each with part, key, reason, message and locations, attach where --attach
-is needed, and for an operation the issues and notCompared ob compat gives.
+With -F json, the report lists the following arrays.
+  added lists new locations, including bindings and sources for old operations.
+  skipped lists compatible operations whose schemas stayed unchanged.
+  bindingsSkipped lists bindings in <from> left out by your choice, by --ours,
+    by compatibility in only one direction or by an unexamined schema slot.
+  replaced lists replaced locations. kept lists conflicts kept by --ours.
+  aliasesAdded lists aliases --theirs added to existing operations.
+  differs lists operations --theirs leaves different, with entry and slots as
+    in ob source pull.
+An empty merge says "no change". On conflict -F json gives applied false and
+conflicts with part, key, reason, message, locations, any required attach,
+and for operations the issues and notCompared from ob compat.
 
 See 'ob help compatibility' for how ob compares the schemas.

@@ -20,7 +20,7 @@ flags = [f'--remap-path-prefix={path}={name}' for path, name in
          [(sysroot, '/rust'), (cargo_home, '/cargo'), (GUEST.parent, '/usage-reader')]]
 subprocess.run(['cargo', 'build', '--locked', '--release', '--target', TARGET], cwd=GUEST, check=True, env={
     **os.environ, 'CARGO_TARGET_DIR': str(target), 'CARGO_ENCODED_RUSTFLAGS': '\x1f'.join(flags)})
-built = (target / TARGET / 'release/ob_usage_guest.wasm').read_bytes()
+built = (target / TARGET / 'release/usage_plan_guest.wasm').read_bytes()
 if sys.argv[1:] == ['--check']:
     if built != MODULE.read_bytes():
         sys.exit(f'{MODULE} is not what this source builds')

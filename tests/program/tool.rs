@@ -44,6 +44,9 @@ fn main() {
     // Only notes does. A tool of the ob that it calls has work of its own.
     if tool.name == "notes" && tool.has("notes.calls") {
         tool.add("starts", &depth());
+        if tool.read("starts").lines().count() > 8 {
+            exit(91);
+        }
         tool.calls("notes.calls");
     }
     match tool.name.as_str() {
@@ -125,6 +128,13 @@ impl Tool {
                 }
                 self.calls("feed.calls");
             }
+            "counts" => {
+                for line in 1..=300 {
+                    say(&format!("\"{line:4096}\"\n"));
+                }
+                eprintln!("feed: no more");
+                exit(4);
+            }
             "floods" => {
                 for line in 1..=20_000 {
                     say(&format!("\"{line:4096}\"\n"));
@@ -145,6 +155,7 @@ impl Tool {
         let ended = Command::new(lines.next().unwrap())
             .args(lines)
             .current_dir(&self.here)
+            .env("OB_CONFIG_DIR", self.at("config"))
             .stderr(said.unwrap())
             .status();
         exit(ended.unwrap().code().unwrap());
@@ -152,7 +163,7 @@ impl Tool {
 }
 
 fn depth() -> String {
-    env::var("OB_PROGRAM_DEPTH").unwrap()
+    env::var("OB_PROGRAM_DEPTH").unwrap_or_else(|_| "absent".into())
 }
 fn wait(ends: impl Fn() -> bool) {
     while !ends() {
@@ -206,7 +217,10 @@ impl Script {
                 let token = env::var("TOKEN").unwrap_or_default();
                 say(&format!("{}\n", self.with[0].replace("$TOKEN", &token)));
             }
-            "reads" => say(&format!("got <{}>\n", io::read_to_string(io::stdin()).unwrap())),
+            "reads" => say(&format!(
+                "got <{}>\n",
+                io::read_to_string(io::stdin()).unwrap()
+            )),
             "acme" => self.acme(),
             "tells" => self.tells(),
             "gives" => gives(Path::new(&self.with[0])),

@@ -3,8 +3,8 @@
 An OpenBindings interface document (OBI) can describe a program on your
 computer as well as a service. `ob` then runs the program for each call. Its
 arguments, options and standard input come from the operation's input, and what
-it writes becomes the output. This works on macOS, Linux and Windows, and the
-kind it uses, `local.usage-7.7.r1`, is a preview.
+it writes becomes the output. This works on macOS, Linux and Windows, using
+the kind `local.usage-7.7.r2`.
 
 Two texts are involved:
 
@@ -35,19 +35,21 @@ export PATH="$PWD:$PATH"
 
 ```console
 $ ob invoke notes.obi.json addNote --input '{"title":"Fix the gate","tags":["home","garden"],"body":"The latch sticks."}'
-using binding addNote.cli
+using binding addNote.graph
 "note 1"
 $ ob invoke notes.obi.json findNotes --input '{"word":"gate"}'
 using binding findNotes.cli
 [{"title":"Fix the gate","tags":["home","garden"],"body":"The latch sticks."}]
 ```
 
-`--preflight` shows what a call would run, and runs nothing:
+Direct use of `writeNote` can add a note and expose raw stdout. Review
+access separately. Never call it as a preview.
 
-```console
-$ ob invoke notes.obi.json addNote --input '{"title":"Oil the hinge","tags":["home"]}' --preflight
-{"binding":"addNote.cli","source":"cli","challenge":null,"run":{"delivery":"process","deliveryReason":"it is another program than this ob","environment":null,"file":"/home/sam/ob-notes/notes","folder":"/home/sam/ob-notes","stdin":null,"words":["add","--tag","home","Oil the hinge"]}}
-```
+Inspect `ob invoke notes.obi.json addNote --input '{"title":"Oil the hinge","tags":["home"]}' --preflight`.
+The graph calls `writeNote` and passes its stdout to `readNoteID`. Check the
+program and folder before proceeding. The calculation sees the returned
+text. If it fails, the note may already be in the notebook. Do not add it
+again without checking.
 
 ## Write the source
 
@@ -89,9 +91,12 @@ ob init mine.obi.json --name Notes
 ob source add mine.obi.json cli --from notes.usage.kdl
 ```
 
+This command adds only the Usage source. The complete example also
+declares sources for the graph and the standalone calculation.
+
 The source holds the text of the file. When the file changes, give the second
 command again with `--replace`. If `ob` does not take a file,
-`--kind local.usage-7.7.r1` makes it say why.
+`--kind local.usage-7.7.r2` makes it say why.
 
 There is no pull for this kind. You write the operations and their bindings in
 the file, and choose names that would still make sense without this program.
@@ -103,7 +108,7 @@ operation into `operations` of `mine.obi.json`. The file has no `bindings` yet,
 so add `"bindings": { ... }` beside `sources` and put the binding there.
 
 ```json
-"addNote": {
+"writeNote": {
   "input": {
     "type": "object",
     "properties": {
@@ -111,15 +116,16 @@ so add `"bindings": { ... }` beside `sources` and put the binding there.
       "tags": { "type": "array", "items": { "type": "string" } },
       "body": { "type": "string" }
     },
-    "required": ["title"]
+    "required": ["title"],
+    "additionalProperties": false
   },
   "output": { "type": "string" }
 }
 ```
 
 ```json
-"addNote.cli": {
-  "operation": "addNote",
+"writeNote.cli": {
+  "operation": "writeNote",
   "source": "cli",
   "data": {
     "command": "add",
@@ -127,8 +133,7 @@ so add `"bindings": { ... }` beside `sources` and put the binding there.
       "args": { "title": "title" },
       "flags": { "tag": "tags" },
       "stdin": "body"
-    },
-    "output": "$trim($)"
+    }
   }
 }
 ```
@@ -149,17 +154,27 @@ member of the operation's input.
 | `stdin` | Standard input, as text. With `"stdinFraming": "json"`, the value is written as JSON. Neither gets a line end that the value does not have |
 
 - `{"const": "20"}` in place of a member's name gives the same value in every
-  call.
-- A member the caller leaves out gives no word. If the program requires that
-  argument or option, `ob` refuses the call and starts nothing.
-- A call ignores a member that the map does not name, and a warning says which.
+  call. An empty map or one with constants alone needs no input.
+  Earlier previews could refuse a supplied non-object. Now even `false`,
+  `null` and arrays can start the command. For example,
+  `{"stdin":{"const":"now"}}` writes `now` once for a call with `false` followed by `null`.
+  Two separate calls each write `now`.
+  A map with any lookup requires an object when you supply a value.
+  This includes optional arguments and an argument mapped from the
+  literal member name `*`. Member names must be unique throughout.
+- A member the caller leaves out gives no word. If a required argument or option
+  is missing from the assembled command, `ob` refuses the call before launch.
+- A map normally ignores members it does not name. Set `"closed":true` on a
+  map of named reads to require an object and refuse unknown names. A direct
+  call with an open map can warn about ignored members.
   `ob validate notes.obi.json --kinds` lists those that the operation declares,
   and `ob validate notes.obi.json --operation addNote --input '{"title":"Fix"}'`
   checks an input against the operation before a call.
-- The value of an argument or option must be text. For a number, and for
-  anything else a map cannot say, make `input` a JSONata expression that gives
-  an object with `args`, `flags` and `stdin`:
-  `"{'args': {'word': word}, 'flags': {'limit': $string(limit)}}"`.
+- Supply text for a word. To convert a number to text, ask the caller for
+  text or use a separate operation. To pass one JSON value unchanged, use
+  `"input":{"stdin":{"whole":true}}` and `"stdinFraming":"json"`. Add
+  `"required":true` beside `whole` if absence must prevent launch. JSON
+  null still supplies a value.
 - `ob` writes values that start with a hyphen so that the program does not take
   them for options. No shell reads the words, so nothing needs quoting.
 - On Windows, never give `cmd` a word from the input. It reads its words again by
@@ -179,8 +194,8 @@ line](#one-output-for-each-line) of JSON Lines.
 | JSON, where the Usage file declares an output for it | `"format": "json"`, with that output's name. `ob` adds the option that selects it |
 | JSON, where the file declares no outputs | `"stdoutFraming": "json"` |
 | An output for each line of JSON Lines | Nothing, where the Usage file declares the output with `framing="jsonl"`. Where it declares no outputs, `"stdoutFraming": "jsonl"` |
-| Something made from either | `output`, a JSONata expression. `$` is what the program wrote |
-| A number that the program prints | `"output": "$number($trim($))"`, since the text usually ends with a line end |
+| The ID in a decoded JSON object | `"output":{"pointer":"/id"}` |
+| The exit status and complete stdout | `"output":{"receipt":true}` with text or JSON framing |
 
 ### One output for each line
 
@@ -198,7 +213,7 @@ than the command:
 
 ```console
 $ ob invoke notes.obi.json addNote --input '{"title":"Oil the hinge","tags":["home"]}'
-using binding addNote.cli
+using binding addNote.graph
 "note 2"
 $ ob invoke notes.obi.json listNotes
 using binding listNotes.cli
@@ -211,9 +226,17 @@ runs. So this also suits a program that goes on, such as one that follows a log.
 Many programs hold back what they write to anything but a terminal: have yours
 flush each line, as `notes` does.
 
-An `output` expression runs for each line, and `$` is that line's value. A line
-for which it gives nothing has no output, so
-`"output": "'garden' in tags ? $"` lists only the notes with that label.
+To return the title of each note, add `"output":{"pointer":"/title"}` to
+the binding data. A missing title fails the call. A title of JSON null is
+a value. Earlier titles remain delivered.
+
+To filter notes, use a separate operation. For example, a standalone
+JSONata operation can evaluate `'garden' in tags ? $` on one note.
+Connect `listNotes` to it with an Operation Graph and select
+`independent` on the receiving node. Each delivered note starts its
+own evaluation. A note without that label yields no output. The graph
+can start downstream work before the program exits. Check that the
+operation may receive the note and that acting on each result is safe.
 
 If the program fails in the end, so does the call. The outputs it has given
 stand.
@@ -260,10 +283,27 @@ error: findNotes.cli did not complete; the call may have taken effect: notes fin
     notes.json is not a notebook
 ```
 
-`output` does not apply to a status in that list, except with JSON Lines, whose
-lines come before the status. Where such a status needs an output of its own,
-make `failure` a JSONata expression. It gives the output, or nothing if the call
-failed, and `$status` holds the status. JSON Lines take only the list.
+A listed status uses the same selection as zero. To distinguish them,
+request a receipt holding `exit` and `stdout`. This shares those details
+with the next operation. Use it only where that disclosure is intended.
+JSON Lines can arrive before exit and cannot carry a final receipt.
+A failed command can already have acted.
+
+## Several values in one call
+
+Suppose a command takes a variadic argument `file` and your binding maps
+`{"args":{"file":"file"}}` from the input. Give the call
+`{"file":["a","a"]}` and then `{"file":"b c"}`. The program starts once.
+Its three argument words are `a`, `a` and `b c`. If the command permits
+only two words, it never starts. The planner applies the command's limits,
+flag conflicts and separators to the assembled arguments.
+
+This can start a program where an older build refused a second input.
+For one launch per occurrence, use an independent receiving node instead.
+For text stdin, giving `"A"` and then `"B"` writes `AB` without a separator.
+Two empty texts give an empty input. A constant stdin place supplies its
+value once. If a later contribution is invalid, the program never starts.
+Two JSON texts cannot both fill the single JSON stdin value.
 
 ## Check it
 
@@ -271,37 +311,35 @@ These commands check what you wrote:
 
 ```sh
 ob validate mine.obi.json --kinds
-ob invoke mine.obi.json addNote --input '{"title":"Fix the gate"}' --preflight
+ob invoke mine.obi.json writeNote --input '{"title":"Fix the gate"}' --preflight
 ```
 
 The first finds a command, argument or option that the Usage file does not have.
 If it says `0 bindings`, it has checked none: your binding is not in the file.
-The second shows the exact words. `ob kind local.usage-7.7.r1` lists everything a
-binding can hold, and `ob kind local.usage-7.7.r1 -F json` has it as a schema.
+The second shows the exact words. `ob kind local.usage-7.7.r2` lists everything a
+binding can hold, and `ob kind local.usage-7.7.r2 -F json` has it as a schema.
 
 ### What `ob` does not carry out
 
-`ob` does not carry out every part of Usage 7.7. It refuses a call that needs
-such a part, and the program does not start. Some that you can meet:
+A counted flag such as `flag "-v --verbose" count=#true var=#true` accepts
+a whole number from zero up. A count of two sends `--verbose --verbose`.
 
-| In the Usage file | What `ob` does |
-| --- | --- |
-| An option that is counted, as in `-vvv`: `flag "-v --verbose" count=#true var=#true` | Refuses a call that gives the option. Calls without it work |
-| An option that can stand with or without a value: `flag "--color [when]" default_missing="always"` | The same |
-| `include "other.kdl"` | Cannot call any binding of this source |
+For `flag "--color [when]" default_missing="always"`, leave out the flag
+or give it text. For example, `{"flags":{"color":"never"}}` sends
+`--color=never`. Empty text sends `--color=`. You cannot yet ask for the
+bare `--color` that supplies `always`.
+A flag with an optional value and no long spelling remains unsupported.
+An `include "other.kdl"` anywhere in the file prevents all calls through
+that source.
 
-`ob validate --kinds` accepts all three files. It warns of `include` and says
-nothing of the options, so try a call that gives every option you bind.
-`--preflight` is enough for that.
-The rules of the kind have the [complete
-list](https://github.com/openbindings/spec/blob/f0f6a59adbb9a02d9fa7a833270780395e2efcd6/binding-specs/usage-7.7/openbindings.usage-7.7.md#121-what-is-left-out).
+Try each option you bind with `--preflight` before sharing a file.
+See the [Usage rules for these cases](https://github.com/openbindings/spec/blob/8366b7b92b48275e22f4e52e18f131a78bd375b3/binding-specs/usage-7.7/openbindings.usage-7.7.md#121-what-is-left-out).
 
 ## What to know before you share one
 
-- `ob` runs the program of an OBI in your own file without a question. From an
-  address it starts none: whoever uses your OBI saves it first with `ob get`. For
-  an OBI registered from an address, `ob` shows the program, the words and the
-  input first, and asks.
+- `ob` can run a program named in a local OBI without asking. It starts
+  no program from an address. Save the OBI with `ob get` and check the
+  file and the program it names before calling it.
 - The program can do whatever you can do.
 - An OBI does not bring the program with it. Whoever uses it needs a program of
   that name in their `PATH`, or gives its file as context:

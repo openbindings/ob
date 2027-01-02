@@ -229,6 +229,31 @@ async fn a_described_call_is_the_call_that_was_asked_for() {
     }
 }
 
+/// Kilnbook A11. 450,000 UTF-8 bytes in a note, 600,000 bytes once
+/// quoted for JSON. Both ways must deliver it once and without loss.
+#[tokio::test(flavor = "current_thread")]
+async fn a_large_whole_value_reaches_the_described_command() {
+    let note = JsonValue::string(&"é\"".repeat(150_000)).unwrap();
+    let input = format!(r#"{{"member":9007199254740993,"note":{}}}"#, note.text());
+    let program = Program::new(
+        r#""operations":{"add":{"input":{"type":"object","required":["note"],"properties":{"note":{"type":"string"}}}}}"#,
+        "op\n",
+    );
+    let told = program.described();
+    for way in WAYS {
+        let (outputs, end) = call(&program, &told.document, ("add", Some(&input)), way, 9).await;
+        assert_eq!(end, DONE, "{way:?}");
+        assert_eq!(outputs.len(), 1);
+        assert!(outputs[0] == input, "{way:?} changed the value");
+        let calls = program.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].strip_prefix("add\t") == Some(&*input),
+            "{way:?} changed the call"
+        );
+    }
+}
+
 /// No input is not `{}` and not `null`. Where the command could not tell, nothing starts.
 #[tokio::test(flavor = "current_thread")]
 async fn no_input_is_never_made_into_one() {
@@ -535,24 +560,20 @@ fn places_that_cannot_all_be_described_are_refused() {
     assert!(refused("tool", "=op\na=o2\n").contains("is below the command"));
 }
 
-/// The expression that places an input has limits. What is past them is refused, and not cut.
-/// The first input is within what the text of the crate says, the second far past it.
+/// A generated binding places the whole value on stdin. The number of items
+/// in one value does not impose an expression evaluator's work limit.
 #[tokio::test(flavor = "current_thread")]
-async fn an_input_that_is_too_large_starts_nothing() {
+async fn a_large_value_reaches_one_call_intact() {
     let program = Program::new(r#""operations":{"op":{}}"#, "=op\n");
     let told = program.described().document;
-    for (length, arrives) in [(4_000, true), (100_000, false)] {
+    for length in [4_000, 100_000] {
         let input = format!("[{}{{}}]", "{},".repeat(length - 1));
         let (outputs, end) = call(&program, &told, ("op", Some(&input)), Way::Process, 9).await;
-        let what = format!("a list of {length} times {{}}, which ended as {end:?}");
-        let (wanted, times) = match arrives {
-            true => (DONE, 1),
-            false => (End::Refused(ob_usage::Class::NotSupported), 0),
-        };
-        assert_eq!(end, wanted, "{what}");
-        let same = outputs.iter().all(|output| *output == input);
-        let came = (outputs.len(), program.calls().len(), same);
-        assert_eq!(came, (times, times, true), "{what}");
+        assert_eq!(end, DONE, "a list of {length} objects");
+        let calls = program.calls();
+        assert_eq!((calls.len(), outputs.len()), (1, 1));
+        assert!(calls[0].strip_prefix("op\t") == Some(input.as_str()));
+        assert!(outputs[0] == input);
     }
 }
 
@@ -568,6 +589,12 @@ fn an_input_is_read_whole_or_not_at_all() {
     assert_eq!(read(Input::None, b"1"), Ok(None));
     assert_eq!(read(words(&["-"]), b" 1.50\n"), Ok(Some("1.50".into())));
     assert_eq!(read(words(&["null"]), b"1"), Ok(Some("null".into())));
+    // The host's actual eight-byte input limit applies even to complete JSON.
+    assert_eq!(
+        read(words(&["-"]), b"12345678"),
+        Ok(Some("12345678".into()))
+    );
+    assert!(read(words(&["-"]), b"123456789").is_err());
     for (given, stdin) in [
         (&["-"][..], &b""[..]),
         (&["-"], b"1 2"),

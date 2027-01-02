@@ -56,11 +56,11 @@ pub fn callable_pull() -> String {
         paths[format!("/{name}")] = json!({ "post": post });
         let mut data = json!({"path": format!("/{name}"), "method": "post"});
         if name != "listKinds" {
-            data["input"] = json!({"body": "*"});
+            data["input"] = json!({"body": {"whole":true}});
         }
         obi["bindings"][name] = json!({"operation": key, "source": "http", "data": data});
     }
-    obi["sources"] = json!({"http": {"kind": "local.openapi-3.1.r3", "data": {"document": {
+    obi["sources"] = json!({"http": {"kind": "local.openapi-3.1.r4", "data": {"document": {
         "openapi": "3.1.0", "info": {"title": "Puller", "version": "1"},
         "servers": [{"url": "http://127.0.0.1:9"}], "paths": paths}}}});
     obi.to_string()

@@ -21,12 +21,10 @@ use mcp_streamable_http::{
     host::{Ending, Reach, Unopened},
     message::{Id, Message},
 };
-use openbindings::{JsonObject, JsonValue};
+use mcp_protocol::{JsonObject, JsonValue};
 #[cfg(feature = "serve")]
-use openbindings_invocation::Context;
-#[cfg(feature = "serve")]
-use openbindings_mcp::link::Opened;
-use openbindings_mcp::{
+use mcp_protocol::link::Opened;
+use mcp_protocol::{
     ask::{Answerer, Offers},
     common::Common,
     data::Server,
@@ -476,7 +474,7 @@ impl Connector for HttpConnector {
     /// The context is not asked. Whoever set [`HttpConnector::client`] has chosen. Without `serve` the default of the kind holds, which has
     /// no client either.
     #[cfg(feature = "serve")]
-    fn client(&self, _: Option<&Context>) -> Option<Opened> {
+    fn client(&self, _: Option<&JsonObject>) -> Option<Opened> {
         self.client.as_ref()?.open()
     }
 

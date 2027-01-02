@@ -81,6 +81,24 @@ pub(super) fn explain<T: Transport>(
                         .as_ref()
                         .is_some_and(|coding| coding.invalid_gzip);
                 // The host can still explain the coding if the kind did not.
+                // A failed selection must not print the body it was meant to
+                // narrow. The reply may have failed to decode before lookup.
+                // Keep ordinary unmapped status diagnostics and their masks.
+                let restricted = error
+                    .is_some_and(|e| e.code() == openbindings_openapi::CODE_RESPONSE)
+                    && hints
+                        .and_then(CallHints::binding)
+                        .and_then(|binding| binding.value().get("data")?.get("output"))
+                        .is_some_and(|output| {
+                            output.get("pointer").is_some()
+                                || output.get("body").and_then(|v| v.as_bool()) == Some(false)
+                                // A member map applies only to a final 2xx.
+                                // Without a body placement, only the named
+                                // headers belong in the result.
+                                || ((200..300).contains(&response.status())
+                                    && output.get("receipt").is_none()
+                                    && output.get("body").is_none())
+                        });
                 let (reason, failed) = (!invalid_body)
                     .then(|| response_message(diagnostic, response.status(), &mask))
                     .unzip();
@@ -90,9 +108,8 @@ pub(super) fn explain<T: Transport>(
                     reason,
                     failed: failed.unwrap_or_default(),
                     retry_after: response.retry_after(),
-                    // The response is the expression's input. Do not repeat it in
-                    // diagnostics, even when evaluation failed after dispatch.
                     content: match diagnostic.response_reason() {
+                        _ if restricted => None,
                         Some(
                             ResponseReason::ExpressionFailed
                             | ResponseReason::ExpressionLimit
@@ -146,7 +163,8 @@ pub(super) fn explain<T: Transport>(
             {
                 let had = format!("status {status} came with content");
                 // A keepalive contributes bytes without supplying an item.
-                let detail = "A stream can contain no records, or the output expression may have filtered the response.";
+                let detail =
+                    "A stream can contain no records even when the response includes bytes.";
                 if let Some(fields) = explanation.left_out(binding, &had, detail) {
                     fields.insert("status".into(), status.into());
                 }
@@ -1829,8 +1847,15 @@ fn describe(
                 .response()
                 .is_some_and(|response| response.status() < 400))
     {
+        // A valid expression can exceed this evaluator's ability to
+        // project an exact answer. Keep the location and effect evidence.
+        let recovery = match diagnostic.response_reason() {
+            Some(openbindings_openapi::ResponseReason::ExpressionDeclined) => "expression-declined",
+            Some(openbindings_openapi::ResponseReason::ExpressionLimit) => "expression-limit",
+            _ => code,
+        };
         explanation.hints.extend(call_remedy(
-            code,
+            recovery,
             remedy,
             hints,
             mask,
@@ -2019,8 +2044,9 @@ fn reported_target(kind: &str, target: &str, mask: &MessageMask) -> String {
     }
 }
 
-/// The step where OA31-098 rules out the query API key of every login, because its name
-/// is no token or the path's own query already has it. No edit of the caller helps.
+/// OA31-098 can rule out every login when a fixed query literal occupies
+/// the key name without supplying an effective parameter. The caller cannot
+/// change the fixed query.
 pub(super) const QUERY_KEY_STEP: &str = "ob cannot send an API key in the query under this name. The service would have to offer another login or another name for the key";
 
 /// Render a kind-relative target in the document and command the caller uses.
@@ -2122,7 +2148,18 @@ fn call_remedy(
                     format!("/bindings/{key}/data{target}")
                 },
             );
-            let step = if code == "request-media-unchosen" {
+            let step = if matches!(code, "expression-declined" | "expression-limit") {
+                let why = if code == "expression-limit" {
+                    "the evaluator reached a resource limit"
+                } else {
+                    "the evaluator could not determine the result"
+                };
+                if response {
+                    format!("{why} at {pointer}. Check earlier outputs and the call report before retrying")
+                } else {
+                    format!("{why} at {pointer}")
+                }
+            } else if code == "request-media-unchosen" {
                 let types = match binding.and_then(forms::open_form_has_file) {
                     Some(true) => {
                         format!("{}, the type that sends a file as a file", forms::MULTIPART)
@@ -2171,7 +2208,14 @@ fn call_remedy(
                 "supply {member} with --context @FILE, or store it with ob context set{left_out}"
             )
         }
-        "input" if code == "second-input" => "supply at most one value with --input".into(),
+        "input" if hints.is_some_and(CallHints::step_input) => {
+            if code == "second-input" {
+                "correct the conflicting contributions to the receiving step".into()
+            } else {
+                format!("correct {} in the input to the receiving step", target_path(&target))
+            }
+        }
+        "input" if code == "second-input" => "correct the conflicting contributions in --input".into(),
         "input" => format!(
             "correct {} in the call input supplied with --input",
             target_path(&target)
@@ -2343,7 +2387,9 @@ fn undeclared_media_hint(status: u16, hints: Option<&dyn CallHints>, mask: &Mess
 /// The source command supplies a quoted location and its other operands.
 pub fn embedding_hint(location: &str, add: impl FnOnce(&str) -> String) -> String {
     let command = add(&format!(" --from {location}"));
-    format!("--from fetches the description at the location and embeds it:\n    {command}")
+    format!(
+        "--from embeds a copy. Check where calls will go after redirects. A preview with --dry-run makes no edit. Applying fetches the URL again:\n    {command}"
+    )
 }
 
 #[cfg(test)]

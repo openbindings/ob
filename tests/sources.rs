@@ -22,7 +22,7 @@ const V2: &str = include_str!("fixtures/sources/v2.json");
 /// v1 with a search operation over a changed Task.
 const V3: &str = include_str!("fixtures/sources/v3.json");
 const BASE: &str = r#"{"openbindings":"0.2.0","name":"Tasks","version":"1.0.0","operations":{}}"#;
-const KIND: &str = "local.openapi-3.1.r3";
+const KIND: &str = "local.openapi-3.1.r4";
 
 type Files = Arc<Mutex<HashMap<String, String>>>;
 
@@ -244,8 +244,7 @@ fn a_source_that_cannot_be_read_says_why() {
     assert_eq!(
         r.stderr,
         format!(
-            "error: {message} ({code})\nhint: --from fetches the description at the location \
-             and embeds it:\n    ob source add missing.json httpApi --from {location} --replace\n"
+            "error: {message} ({code})\nhint: --from embeds a copy. Check where calls will go after redirects. A preview with --dry-run makes no edit. Applying fetches the URL again:\n    ob source add missing.json httpApi --from {location} --replace\n"
         )
     );
     let r = s.ob(&["source", "pull", "missing.json"]).code(4);
@@ -848,9 +847,9 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = s.ob(&["source", "pull", "t.json"]).code(4);
     assert!(
         r.stderr.contains(
-            "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
+            "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; provider d_0001 could not be asked\n"
         ) && r.stderr.ends_with(
-            "\nhint: ob delegate list shows the registrations. Restore the unavailable delegate before retrying the pull\n"
+            "\nhint: ob provider list shows the registrations. Restore the unavailable provider before retrying the pull\n"
         ),
         "{}",
         r.stderr
@@ -864,7 +863,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     // The skipped row's JSON message is the cause alone, as its text row.
     assert_eq!(
         report["sources"][0]["message"],
-        "nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked"
+        "nothing that could be asked supports example.text@1 for pull; provider d_0001 could not be asked"
     );
     // With -q, not even the warning that names the delegate (R11).
     let r = s.ob(&["source", "pull", "t.json", "--check", "-q"]).code(4);
@@ -874,7 +873,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = s.ob(&["source", "pull", "t.json", "text"]).code(3);
     assert!(
         r.stderr.contains(
-            "error: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked, so nothing was written\n"
+            "error: nothing that could be asked supports example.text@1 for pull; provider d_0001 could not be asked, so nothing was written\n"
         ),
         "{}",
         r.stderr
@@ -888,10 +887,10 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     };
     let unestablished = |kind: &str| {
         format!(
-            "\nerror: nothing that could be asked supports {kind} for check; delegate d_0001 could not be asked, so nothing was written\n"
+            "\nerror: nothing that could be asked supports {kind} for check; provider d_0001 could not be asked, so nothing was written\n"
         )
     };
-    let registrations = "hint: ob delegate list shows the registrations\n";
+    let registrations = "hint: ob provider list shows the registrations\n";
     let r = add("example.text@1");
     assert!(
         r.stderr.ends_with(&format!(
@@ -904,10 +903,10 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = add("openapi");
     assert!(
         r.stderr.ends_with(&format!(
-            "{}hint: did you mean local.openapi-3.2.r4?\n\
-             hint: did you mean local.openapi-3.1.r3?\n\
-             hint: did you mean local.openapi-3.0.r3?\n\
-             hint: did you mean local.openapi-2.0.r3?\n{registrations}",
+            "{}hint: did you mean local.openapi-3.2.r5?\n\
+             hint: did you mean local.openapi-3.1.r4?\n\
+             hint: did you mean local.openapi-3.0.r4?\n\
+             hint: did you mean local.openapi-2.0.r4?\n{registrations}",
             unestablished("openapi")
         )),
         "{}",
@@ -1087,6 +1086,36 @@ fn a_source_prefix_survives_replacement_and_applies_to_new_operations() {
 }
 
 #[test]
+fn a_slash_in_a_pull_prefix_is_part_of_the_name_and_escaped_only_in_the_pointer() {
+    let s = Session::new();
+    s.put("doc", BASE);
+    s.put("api.json", V1);
+    s.ob(&[
+        "source", "add", "doc", "http api", "--from", "api.json", "--pull", "--prefix", "billing/",
+    ])
+    .code(0);
+    let doc = s.json("doc");
+    assert_eq!(
+        doc["sources"]["http api"]["x-ob-pull"]["prefix"],
+        "billing/"
+    );
+    assert_eq!(
+        doc["bindings"]["billing/listTasks.http api"]["operation"],
+        "billing/listTasks"
+    );
+    assert!(doc["schemas"]["billing/Task"].is_object());
+    assert!(
+        doc["operations"]["billing/listTasks"]
+            .to_string()
+            .contains("#/schemas/billing~1Task")
+    );
+    assert!(doc["operations"].get("listTasks").is_none());
+    let before = s.text("doc");
+    s.ob(&["source", "pull", "doc", "http api"]).code(0);
+    assert_eq!(s.text("doc"), before);
+}
+
+#[test]
 fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
     let s = Session::new();
     s.put("doc", BASE);
@@ -1097,21 +1126,6 @@ fn a_bad_pull_prefix_names_its_origin_and_leaves_the_document_alone() {
     assert!(r.stderr.contains("--prefix"), "{}", r.stderr);
     assert_eq!(s.text("doc"), before);
 
-    // The kind has its own naming convention. A slash in an OBI key
-    // is legal, while this generator declines a slash in a prefix.
-    s.put("api.json", V1);
-    let r = s
-        .ob(&[
-            "source", "add", "doc", "http api", "--from", "api.json", "--pull", "--prefix",
-            "billing/",
-        ])
-        .code(2);
-    assert!(
-        r.stderr.contains("openbindings.openapi.key-prefix-invalid"),
-        "{}",
-        r.stderr
-    );
-    assert_eq!(s.text("doc"), before);
     // A prefix belongs to one source, so a pull of every source cannot set it.
     let before = s.text("doc");
     let r = s
@@ -1283,7 +1297,7 @@ fn draft_refresh_preserves_an_escaped_schema_key_and_its_neighbors() {
 #[test]
 fn a_swagger_header_pattern_locates_a_constraint_without_requiring_replacement() {
     const DOC: &str = "call.obi.json";
-    const SWAGGER: &str = "local.openapi-2.0.r3";
+    const SWAGGER: &str = "local.openapi-2.0.r4";
     const UTF: &str = "text/plain; charset=utf-8";
     const POINTER: &str = "/paths/~1op/post/parameters/1/pattern";
     const HINT: &str = "check which declared media types satisfy the Content-Type pattern";

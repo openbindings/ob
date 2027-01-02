@@ -1,0 +1,17 @@
+[
+  {"id":"LT-hours","data":["09:00","17:00"],"input":[],"output":[["09:00","17:00"]]},
+  {"id":"LT-empty","data":[],"input":[null,false],"output":[[]]},
+  {"id":"LT-null","data":null,"input":[1,2],"output":[null]},
+  {"id":"LT-false","data":false,"input":[true],"output":[false]},
+  {"id":"LT-empty-text","data":"","input":[],"output":[""]},
+  {"id":"LT-zero","data":0,"input":[false],"output":[0]},
+  {"id":"LT-exact","data":[9007199254740993,null,9007199254740993],"input":[{},{}],"output":[[9007199254740993,null,9007199254740993]]},
+  {"id":"LT-scale","data":{"x":1e400,"d":0.10000000000000000000001,"t":1e-900},"input":[],"output":[{"x":1e400,"d":0.10000000000000000000001,"t":1e-900}]},
+  {"id":"LT-text","data":"$error('unread')","input":[1,2,3],"output":["$error('unread')"]},
+  {"id":"LT-opaque","data":{"$ref":"relative.json","constructor":null,"__proto__":true,"":"\u0000🦊"},"input":[],"output":[{"$ref":"relative.json","constructor":null,"__proto__":true,"":"\u0000🦊"}]},
+  {"id":"LT-object","data":{},"input":[["first","second"]],"output":[{}]},
+  {"id":"LT-absent","input":[],"output":[],"reject":"binding-data"},
+  {"id":"LT-source-null","sourceData":null,"data":null,"input":[],"output":[],"reject":"source-data"},
+  {"id":"LT-source-object","sourceData":{},"data":1,"input":[1],"output":[],"reject":"source-data"},
+  {"id":"LT-both","sourceData":false,"input":[],"output":[],"reject":"source-data"}
+]

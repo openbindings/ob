@@ -48,7 +48,7 @@ The jobs, and the command for each:
                          read an OBI by URL find it from the origin alone
   call an operation      ob invoke; ob context set for what a call needs
                          beyond its input
-  this installation      ob kind; ob delegate
+  this installation      ob kind; ob provider
 
 Writing by hand. For any other change, such as an operation of your own,
 you write the document in your editor, or a script writes it with jq,
@@ -107,11 +107,11 @@ after pruning its last binding:
 Run ob validate tasks.new.json to check references, then ob show tasks.new.json
 to check for schemas with zero references.
 
-Changing a source's key, kind or data detaches its stored context. Editing
-its description or pull settings keeps that context available
-(ob context --help). To claim a shared
-contract's operation for one of yours, add the contract's name to your
-operation's aliases; ob compat checks schema compatibility.
+Changing a source's key or kind detaches its stored context. After a change of
+its data, a call uses the sign-ins that the source still uses as before
+(ob help sign-ins). To claim a shared contract's operation for one of yours, add
+the contract's name to your operation's aliases; ob compat checks schema
+compatibility.
 
 What ob show includes
 

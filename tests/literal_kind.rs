@@ -145,7 +145,7 @@ fn a_fixed_answer_that_nobody_reads_had_no_effect() {
     document["sources"]["steps"] = json!({"kind": "local.operation-graph.r1"});
     let edges = json!([["$input", "a"], ["a", "$output"]]);
     document["bindings"]["all"] = json!({"operation": "all", "source": "steps",
-        "data": {"nodes": {"a": "hours"}, "edges": edges}});
+        "data": {"nodes": {"a": {"operation": "hours"}}, "edges": edges}});
     desk.write(FILE, &document.to_string());
     for (name, effect) in [("hours", false), ("all", true)] {
         for more in [&[][..], &["--frames"], &["-F", "json"]] {
@@ -205,7 +205,7 @@ fn a_tool_without_input_is_not_called_after_unusable_input() {
 #[test]
 fn a_step_answers_whatever_reaches_it() {
     let desk = Desk::new();
-    let nodes = json!({"look": "look", "hours": "hours"});
+    let nodes = json!({"look": {"operation": "look"}, "hours": {"operation": "hours"}});
     let edges = json!([["$input", "look"], ["look", "hours"], ["hours", "$output"]]);
     let document = json!({
         "openbindings": "0.2.0",
@@ -291,7 +291,7 @@ fn a_binding_without_an_answer_is_told_with_what_to_do() {
     }
 }
 
-/// What the update of a registered interface says of a binding with other data.
+/// How the kind compares answers when the binding data changes.
 #[test]
 fn an_update_tells_another_answer_and_no_other_spelling() {
     let mut registry = Registry::default();

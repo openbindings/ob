@@ -46,7 +46,7 @@
       "id": "get",
       "usage": "ob get [options] <address> [<file>]",
       "summary": "Save a published document to a file",
-      "description": "Fetch the OBI at an address and save it exactly as it was served. An\norigin, such as https://api.example.com, is looked up at\n/.well-known/openbindings; any other address is the document's own. The\nlimits, redirects and warnings are those of every command that reads a\nURL (ob help documents).\n\nob then says how many operations the document has, which servers its\ncalls go to and which programs they start, as far as it can tell from\nthe document alone. It calls none of them.\n\nThe file is yours from then on: ob starts the programs of a saved\ndocument without asking first (ob help programs). Look at the document\nbefore you call it.\n\nWithout <file>, the name is the last part of the address, such as\ntasks.obi.json, with .obi.json added where it does not end in .json. For\nan origin, or where that part cannot be a file name on every system, it\nis the host's: api.example.com.obi.json, or localhost-8080.obi.json with\na port. The file is in the current folder.\n\nA document that breaks a rule of OpenBindings is saved with a warning.\nWhat is no OBI, or declares a version outside the 0.2 line, is not\nsaved. A failed or interrupted fetch leaves no file and changes none.",
+      "description": "Fetch the OBI at an address and save it exactly as it was served. An\norigin, such as https://api.example.com, is looked up at\n/.well-known/openbindings; any other address is the document's own. The\nlimits, redirects and warnings are those of every command that reads a\nURL (ob help documents).\n\nob then says how many operations the document has, which servers its\ncalls go to and which programs they start, as far as it can tell from\nthe document alone. It calls none of them.\n\nThe file is yours from then on: ob starts the programs of a saved\ndocument without asking first (ob help programs). Look at the document\nbefore you call it.\n\nWithout <file>, the name is the last part of the address, such as\ntasks.obi.json, with .obi.json added where it does not end in .json. For\nan origin, or where that part cannot be a file name on every system, it\nis the host's: api.example.com.obi.json, or localhost-8080.obi.json with\na port. The file is in the current folder.\n\nA document that breaks a rule of OpenBindings is saved with a warning.\nWhat is no OBI, or declares a version outside the 0.2 line, is not\nsaved. A failed or interrupted fetch leaves no file and changes none.\n\nAn existing file stays unless you give --force. ob then first says what\nchanges in it: what each call sends and where, inputs, outputs and\nstored sign-ins. Your own edits are lost. To keep them, save under\nanother name and use ob merge (ob help merging).",
       "examples": "  # The document a service publishes, as api.example.com.obi.json\n  ob get https://api.example.com\n\n  # A document at its own address, under a name you choose\n  ob get https://example.com/apis/tasks.obi.json tasks.obi.json\n\n  # Fetch it again over the file you have\n  ob get https://api.example.com tasks.obi.json --force\n\n  # Print it instead of writing a file\n  ob get https://api.example.com -",
       "exitStatus": "  0    the document was saved\n  1    no OBI is published at the origin given\n  2    bad arguments, a URL that does not exist or asks for a sign-in,\n       something that is no OBI, a network failure, or a file ob cannot\n       write\n  3    refused: the file exists and --force was not given, or the\n       document declares a version outside the 0.2 line; nothing was\n       written\n  See 'ob help exit-codes'.",
       "arguments": [
@@ -170,7 +170,7 @@
       "id": "validate",
       "usage": "ob validate [options] <obi>...",
       "summary": "Check a document, values, or examples",
-      "description": "Check each document against the rules of OpenBindings 0.2, OBI-01 to\nOBI-16, and, once it conforms, with --kinds its sources' and bindings'\ndata against their kinds' schemas and with --examples its examples; or,\nwith --operation and --input or --output, check values against an\noperation's input and output schemas.\n\nDocument results:\n\n  conformant                  every rule is met\n  non-conformant              some rule is violated\n  conformance undetermined    some rule could not be decided and none failed\n\nFindings share a line when only their rule differs, naming the rules\n(OBI-01 to OBI-16). The last line gives the result and the rules ob used:\n\n  tasks.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)\n\nUse --kinds --examples together to check both. Use --operation with\n--examples for one operation's examples, or with --input or --output\nto check your own values against that operation's schemas. A file or\nstandard input can hold several JSON values separated by whitespace.\n\nSee 'ob help validation' for findings, value results and JSON reports.",
+      "description": "Check each document against the rules of OpenBindings 0.2, OBI-01 to\nOBI-16, and, once it conforms, with --kinds its sources' and bindings'\ndata against their kinds' schemas and with --examples its examples; or,\nwith --operation and --input or --output, check values against an\noperation's input and output schemas.\n\nDocument results:\n\n  conformant                  every rule is met\n  non-conformant              some rule is violated\n  conformance undetermined    some rule could not be decided and none failed\n\nFindings share a line when only their rule differs, naming the rules\n(OBI-01 to OBI-16). The last line gives the result and the rules ob used:\n\n  tasks.obi.json: conformant (OpenBindings 0.2.0, revision 3d58b8d)\n\nUse --kinds --examples together to check both. Use --operation with\n--examples for one operation's examples, or with --input or --output\nto check your own values against that operation's schemas. A file or\nstandard input can hold several JSON values separated by whitespace.\n\nSee 'ob help validation' for findings, value results and JSON reports.",
       "examples": "  # Check a document against the rules\n  ob validate tasks.obi.json\n\n  # In CI: every document in a directory, and the one a service publishes\n  ob validate api/*.json https://api.example.com -q\n\n  # A release gate: the rules, the kind data and the examples in one run\n  ob validate tasks.obi.json --kinds --examples\n\n  # A test fixture that holds two OBIs\n  ob validate fixture.json --at /left --at /right\n\n  # Check an input and a recorded output in one run\n  ob validate tasks.obi.json --operation getTask \\\n    --input '{\"id\":\"t_1\"}' --output @task.json",
       "exitStatus": "  0    every document conforms, and every kind data entry, example and\n       value checked satisfies its schema\n  1    a document is non-conformant; some kind data or example value\n       fails its kind's check or its schema; some value fails its\n       schema; or no OBI is published at an origin given\n  2    bad arguments, such as --input without --operation, or a value\n       that is not JSON; a name, file or URL that does not exist, or an\n       --at pointer that reaches no value; a network failure\n  3    refused: a document declares a version outside the 0.2 line; for\n       values, the document is non-conformant\n  4    no verdict: a document is undetermined; or nothing fails, but a\n       kind could not be asked, a result is undefined or no-verdict, or,\n       for values, a side has no schema to check\n  With several documents, the most serious status wins: 2, then 3, then\n  1, then 4, then 0.\n  See 'ob help exit-codes'.",
       "arguments": [
@@ -414,8 +414,8 @@
       "id": "merge",
       "usage": "ob merge [options] <obi> <from>",
       "summary": "Bring operations in from another document",
-      "description": "Copy operations from <from> into <obi>, with the named schemas, bindings\nand sources they need. Each keeps its key and aliases, so an operation\ncopied from a shared contract claims correspondence with it. --ours or\n--theirs settles a conflict. To claim a shared contract's name for an\noperation you already have instead, add the name to its aliases in your\neditor; ob compat checks the claim.\n\nUse --operation to copy selected operations. New operations bring their\nbindings and sources. For an operation you already have, use --attach\nwith each incoming binding key you want to add or replace. Without it,\nob refuses the attachment unless you use --ours to leave it out.\n--theirs alone never authorizes it. Use --no-bindings to copy just\noperations and schemas. Dependencies stay in the original document.\n\nob leaves identical entries in place and skips operations that are\nalready compatible and have the schemas the incoming operations state.\nIf entries conflict, choose --ours to keep yours or --theirs to take\nthe incoming entries where possible. A source with the same key and\ndifferent data still needs an edit before the merge can proceed.\n\nUse --dry-run to see what would change. See 'ob help merging' for\nconflicts, references, aliases and reports.",
-      "examples": "  # Copy in the operation that Acme's shared contract adds\n  ob merge tasks.obi.json acme-tasks.obi.json \\\n    --operation acme.tasks.deleteTask --no-bindings\n\n  # Preview: add what is missing, keep your own where they conflict\n  ob merge tasks.obi.json acme-tasks.obi.json --ours --dry-run\n\n  # Start a new document from a shared contract\n  ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json",
+      "description": "Copy operations from <from> into <obi>, with the named schemas, bindings\nand sources they need. Each keeps its key and aliases, so an operation\ncopied from a shared contract claims correspondence with it. --ours or\n--theirs settles a conflict. To claim a shared contract's name for an\noperation you already have instead, add the name to its aliases in your\neditor; ob compat checks the claim.\n\nUse --operation to copy selected operations. New operations bring their\nbindings and sources. For an operation you already have, use --attach\nwith each incoming binding key you want to add or replace. Without it,\nob refuses the attachment unless you use --ours to leave it out.\n--theirs alone authorizes only a newer version of a binding you have,\nwhose calls still go to the same servers or program. Use --no-bindings\nto copy just operations and schemas. Dependencies stay in the original\ndocument.\n\nob leaves identical entries in place and skips operations that are\nalready compatible and have the schemas the incoming operations state.\nIf entries conflict, choose --ours to keep yours or --theirs to take\nthe incoming entries where possible. That is also how to take a\npublisher's newer version of a source.\n\nUse --dry-run to see what would change. See 'ob help merging' for\nconflicts, sources, references, aliases and reports.",
+      "examples": "  # Copy in the operation that Acme's shared contract adds\n  ob merge tasks.obi.json acme-tasks.obi.json \\\n    --operation acme.tasks.deleteTask --no-bindings\n\n  # Preview: add what is missing, keep your own where they conflict\n  ob merge tasks.obi.json acme-tasks.obi.json --ours --dry-run\n\n  # See what the publisher's newer version changes, then take it\n  ob merge tasks.obi.json newer.obi.json --dry-run\n  ob merge tasks.obi.json newer.obi.json --theirs\n\n  # Start a new document from a shared contract\n  ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json",
       "exitStatus": "  0    merged, or \"no change\"\n  1    no document is published at the origin given as <from>\n  2    bad arguments, a name that does not exist, or unreadable input\n  3    refused, nothing written: a conflict, a reference that would\n       change meaning, an unsafe schema change, or a document that\n       does not conform or uses an unsupported version\n  See 'ob help exit-codes'.",
       "arguments": [
         {
@@ -657,7 +657,7 @@
       "id": "",
       "usage": "ob source <command> [options]",
       "summary": "Add sources and pull what they offer",
-      "description": "A source is the document's name for something its bindings realize\noperations through, read under one kind: an entry under a key in sources,\nwith an exact kind, which names how the source's data and its bindings'\ndata are read, and optional data, whatever the kind defines for it: an\nembedded description such as an OpenAPI document, the URL of one read on\nevery use, the command line of a server, or nothing at all. Bindings name\na source and carry data of their own, read under the same kind.\n\nadd puts a source in a document the way its kind describes: ob shows the\nkind's own schema for the data, fills it from your answers or --data, and\nhas the kind check and complete the entry before writing it. pull reads a\nsource under its kind and brings what it offers into the document: new\noperations, the schemas they need and bindings naming the source, applied\ndirectly, with proposals for what it would change and a report of what it\nleft out. ob show <obi> sources/<key> shows one source. To rename or\nremove a source, edit the document, with the bindings that name it, and\nrun ob validate, which finds a binding left naming a source that is gone.\nChanging a source's key, kind or data detaches its stored context.\nEditing its description or pull settings keeps that context available\n(ob context --help).\n\nWhat a source's data means, and what the kind consults to read it, is the\nkind's definition. ob never interprets it: it shows the kind's schemas,\nrecords what the kind returns, and keeps the data exactly as stored.\nob kind lists the kinds this ob supports, and for which operations:\ncheck (ob source add), pull (ob source pull) and invoke (ob invoke);\nob help interfaces says where those names come from. The\ndescriptor ob consults for a kind, for its schemas and its check, is the\none of the provider ob would pull the kind with, or, where nothing pulls\nit, invoke it with (ob help kind-support).",
+      "description": "A source is the document's name for something its bindings realize\noperations through, read under one kind: an entry under a key in sources,\nwith an exact kind, which names how the source's data and its bindings'\ndata are read, and optional data, whatever the kind defines for it: an\nembedded description such as an OpenAPI document, the URL of one read on\nevery use, the command line of a server, or nothing at all. Bindings name\na source and carry data of their own, read under the same kind.\n\nadd puts a source in a document the way its kind describes: ob shows the\nkind's own schema for the data, fills it from your answers or --data, and\nhas the kind check and complete the entry before writing it. pull reads a\nsource under its kind and brings what it offers into the document: new\noperations, the schemas they need and bindings naming the source, applied\ndirectly, with proposals for what it would change and a report of what it\nleft out. ob show <obi> sources/<key> shows one source. To rename or\nremove a source, edit the document, with the bindings that name it, and\nrun ob validate, which finds a binding left naming a source that is gone.\nChanging a source's key or kind detaches its stored context. After a\nchange of its data, a call uses the sign-ins that the source still uses\nas before (ob help sign-ins).\n\nWhat a source's data means, and what the kind consults to read it, is the\nkind's definition. ob never interprets it: it shows the kind's schemas,\nrecords what the kind returns, and keeps the data exactly as stored.\nob kind lists the kinds this ob supports, and for which operations:\ncheck (ob source add), pull (ob source pull) and invoke (ob invoke);\nob help interfaces says where those names come from. The\ndescriptor ob consults for a kind, for its schemas and its check, is the\none of the provider ob would pull the kind with, or, where nothing pulls\nit, invoke it with (ob help kind-support).",
       "examples": "",
       "exitStatus": "",
       "arguments": [],
@@ -857,8 +857,8 @@
           "usage": "ob source pull [options] <obi> [<key>...]",
           "summary": "Pull what a source offers into the document",
           "description": "A plain pull adds the new operations each named source offers, the schemas\nthey need and the bindings naming the source. Changes wait as proposals for\n--apply, and bindings the source no longer offers for --prune.\n\nWith no source key, a plain pull writes additions from every source it can\npull. Use --add for a named addition or --apply=<entry> for one proposal.\nUse --apply=<entry> for breaking or unverified output changes.\n\n  stale        the source still offers the entry but would change it\n  unmatched    ob found no match for the entry in what it read\n  unassessed   the source could not judge the entry\n\nEach pull compares the supplied sources with the current document. Review\nthe proposals and leave an adapted entry alone or name a change to apply.\nUse --dry-run to preview the combined edit in source order. With --check\neach source sees the original document. An offer outside the bindings'\nreach can be omitted without failing the check.\nSee 'ob help pulling-sources' for verdicts and legacy settings.",
-          "examples": "  # Apply two of the proposals the last pull listed\n  ob source pull tasks.obi.json httpApi --apply=bindings/createTask.httpApi \\\n      --apply=schemas/Task\n\n  # Remove the bindings the source no longer offers\n  ob source pull tasks.obi.json httpApi --prune\n\n  # In CI: fail when the document no longer matches its sources\n  ob source pull tasks.obi.json --check\n\n  # In CI: also fail when an embedded source's description has changed\n  # For a local bundle, see ob help adding-sources.\n  ob source add tasks.obi.json httpApi \\\n      --from https://api.example.com/openapi.json --replace --check &&\n    ob source pull tasks.obi.json httpApi --check",
-          "exitStatus": "  0    pulled or no change; with --check, the check passed\n  1    with --check: a stale entry (for a schema,\n       only if the source's bindings reach it), a confirmed missing target\n       in an exhaustive pull, another unmatched entry in a complete pull,\n       a binding through which the kind refuses every call, or a conflict\n       over what the source's bindings reach\n  2    bad arguments, an unknown source or entry, or unreadable input\n  3    refused, nothing written: the document cannot be changed, a named\n       source cannot be pulled, or pruning requires a more complete pull\n  4    no failure, but a source was skipped, the pull reached a limit on\n       comparing, or --check found an unassessed entry without a passing\n       note or an unmatched entry in a partial pull\n\n  For example, OpenAPI can report an unmatched target-absent row for\n  POST /notes while another Path Item is unread. For that row --check\n  gives exit 4.\n  See 'ob help exit-codes'.",
+          "examples": "  # Apply two of the proposals the last pull listed\n  ob source pull tasks.obi.json httpApi --apply=bindings/createTask.httpApi \\\n      --apply=schemas/Task\n\n  # In CI: fail when the document no longer matches its sources\n  ob source pull tasks.obi.json --check\n\n  # In CI: also fail when an embedded source's description has changed\n  # For a local bundle, see ob help adding-sources.\n  ob source add tasks.obi.json httpApi \\\n      --from https://api.example.com/openapi.json --replace --check &&\n    ob source pull tasks.obi.json httpApi --check",
+          "exitStatus": "  0    pulled or no change; with --check, the check passed\n  1    with --check: a stale entry (for a schema,\n       only if the source's bindings reach it), a confirmed missing target\n       in an exhaustive pull, another unmatched entry in a complete pull,\n       a binding through which the kind refuses every call, or a conflict\n       over what the source's bindings reach\n  2    bad arguments, an unknown source or entry, or unreadable input\n  3    refused, nothing written: the document cannot be changed, a named\n       source cannot be pulled, or pruning requires a more complete pull\n  4    no failure, but a source was skipped, the pull reached a limit on\n       comparing, or --check found an unassessed entry without a passing\n       note or an unmatched entry in a partial pull.\n       With --describe-service a callback use may need review or a name\n       may be taken. Other changes can be saved even on exit 4. Inspect\n       the file before retrying. With -F json check applied and the patch.\n\n  With another Path Item unread, for an unmatched target-absent row\n  such as POST /notes, --check gives exit 4.\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "obi",
@@ -988,6 +988,24 @@
               "takesValue": true,
               "optionalValue": true,
               "repeatable": true,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "describe-service",
+              "short": null,
+              "takesValue": false,
+              "optionalValue": false,
+              "repeatable": false,
+              "required": false,
+              "default": null
+            },
+            {
+              "name": "callback-use",
+              "short": null,
+              "takesValue": true,
+              "optionalValue": false,
+              "repeatable": false,
               "required": false,
               "default": null
             }
@@ -1135,7 +1153,7 @@
       "id": "",
       "usage": "ob context <command> [options]",
       "summary": "Store what calls need beyond their input",
-      "description": "Context helps a binding reach a service. Examples include credentials,\napprovals and configuration. A kind describes missing context in a\nCONTEXT_REQUIRED challenge with a message and a JSON Schema. ob obtains\nthe values for the call and never writes them into the interface.\nThe operation input describes what to do. Context is what the binding\nneeds to do it.\n\nTo switch accounts in a POSIX shell, run export OB_PROFILE=work. Check\nwhat ob remembers with ob context list. With OB_PROFILE unset or set\nto default, ob uses your default profile. A new profile starts empty.\nUse 1 to 32 lowercase ASCII letters, digits or hyphens, starting with\na letter. Older versions of ob may ignore OB_PROFILE and use your\ndefault context. A setting for one command ends with that command.\nKeep the same OB_PROFILE and OB_CONFIG_DIR for follow-up commands.\n\nProfiles share files, shortcuts, delegate registrations and client IDs.\nAnyone running ob as you can select any of your profiles. Calling an\ninterface: name (including interface:runtime) or changing an interface\nregistration requires the default profile. Source edits can make records\nstale in any profile. ob changes records only in the selected one.\n\nTo preview clearing context, use the source key from ob context list.\nFor example, if the key is httpApi, run\n  ob context remove tasks.obi.json httpApi --dry-run\nOmit --dry-run to remove it. This leaves other profiles alone and does\nnot sign you out at the service.\n\nAt a terminal, ob invoke asks for missing values. For oauth2 it offers\nbrowser sign-in using an HTTPS or loopback HTTP authorization or metadata\nURL, showing the known hosts. If unavailable, ob explains why and asks\nfor a token directly. See ob help openapi for sign-in and login choices.\n\nob offers to store an answer once used, or immediately for --preflight.\nA later challenge can replace that answer. A choice can apply to one\noperation or every operation of the API. A script can use ob context set\nwith --operation or --all-operations. Operation choices take precedence.\nIf a choice no longer applies, ob asks or stops without substituting one.\nThe kind decides when a login choice is needed. OpenAPI can use the only\nusable login when its credentials are available. If rejected, ob\nasks again at a terminal when it can request just those credentials.\nOtherwise it returns the challenge with the commands to supply them.\n\nAn answer you decline to store serves this run alone. The same goes for\nvalues from --context @FILE or --context - on ob invoke, ob source add\nand ob source pull. They replace stored context for that run. ob never\nmerges the two. If ob cannot separate a new answer from temporary values,\nit keeps that answer temporary too. It can still offer to store an\nindependent answer.\n\nWithout a terminal, ob invoke stops for missing context (exit 3). It\ngives the ob context set command, or --context for one call, and the\nob invoke --preflight command that prints the schema if that would give\nthe same challenge. A preflight challenge does not consider the input.\n\nob stores context per absolute path or URL and exact source entry (key,\nkind and data, with absent data distinct from null). A document read from\nstandard input has no stored context. Listings and commands include a\nURL's query, so keep secrets out of it. Checks and pulls use the source\nobject. ob context list marks stale records and shows how to remove them.\n\nIf one stale record matches a source under another path, ob invoke can\noffer to move it, including choices, when first asked for context at a\nterminal. A copy whose original still has that entry gets no such offer.\nThis applies to files only.\n\nob source add --replace keeps the record for unchanged kind and data.\nOtherwise it removes it unless --keep-context or a yes at a terminal\nkeeps what can still be used without changing kind or redirecting a\ncredential. See ob help adding-sources. ob source pull --apply drops a\nrecord when it changes the source entry.\n\nob uses the macOS Keychain or Linux Secret Service where available.\nOtherwise ob uses private files in its per-user config directory. By\ndefault Windows encrypts each file. The store and files must be yours\nalone (directory mode 0700, file mode 0600 and no access list, or a\nWindows access list for you alone). ob checks no directory above the\nstore. OB_CONFIG_DIR selects another directory for all per-user state,\nincluding delegate registrations and client IDs. There ob stores context\nas plain files. See ob help documents.\n\nStored context and --context never go to delegates. A delegate acquires\nits own context. A delegate reached over HTTP through the built-in kinds\ncannot ask for it. In CI configure the delegate separately. See ob help\ndelegation.",
+      "description": "Context helps a binding reach a service. Examples include credentials,\napprovals and configuration. A kind describes missing context in a\nCONTEXT_REQUIRED challenge with a message and a JSON Schema. ob obtains\nthe values for the call and never writes them into the interface.\nThe operation input describes what to do. Context is what the binding\nneeds to do it.\n\nTo switch accounts in a POSIX shell, run export OB_PROFILE=work. Check\nwhat ob remembers with ob context list. With OB_PROFILE unset or set\nto default, ob uses your default profile. A new profile starts empty.\nUse 1 to 32 lowercase ASCII letters, digits or hyphens, starting with\na letter. Older versions of ob may ignore OB_PROFILE and use your\ndefault context. A setting for one command ends with that command.\nKeep the same OB_PROFILE and OB_CONFIG_DIR for follow-up commands.\n\nProfiles share files, shortcuts, provider registrations and client IDs.\nAnyone running ob as you can select any of your profiles. Source edits\ncan make records stale in any profile. ob changes only the selected profile.\n\nTo preview clearing context, use the source key from ob context list.\nFor example, if the key is httpApi, run\n  ob context remove tasks.obi.json httpApi --dry-run\nOmit --dry-run to remove it. This leaves other profiles alone and does\nnot sign you out at the service.\n\nAt a terminal, ob invoke asks for missing values. For oauth2 it offers\nbrowser sign-in using an HTTPS or loopback HTTP authorization or metadata\nURL, showing the known hosts. If unavailable, ob explains why and asks\nfor a token directly. See ob help openapi for sign-in and login choices.\n\nob offers to store an answer once used, or immediately for --preflight.\nA later challenge can replace that answer. A choice can apply to one\noperation or every operation of the API. A script can use ob context set\nwith --operation or --all-operations. Operation choices take precedence.\nIf a choice no longer applies, ob asks or stops without substituting one.\nThe kind decides when a login choice is needed. OpenAPI can use the only\nusable login when its credentials are available. If rejected, ob\nasks again at a terminal when it can request just those credentials.\nOtherwise it returns the challenge with the commands to supply them.\n\nAn answer you decline to store serves this run alone. The same goes for\nvalues from --context @FILE or --context - on ob invoke, ob source add\nand ob source pull. They replace stored context for that run. ob never\nmerges the two. If ob cannot separate a new answer from temporary values,\nit keeps that answer temporary too. It can still offer to store an\nindependent answer.\n\nWithout a terminal, ob invoke stops for missing context (exit 3). It\ngives the ob context set command, or --context for one call, and the\nob invoke --preflight command that prints the schema if that would give\nthe same challenge. A preflight challenge does not consider the input.\n\nob stores context per absolute path or URL and exact source entry (key,\nkind and data, with absent data distinct from null). A document read from\nstandard input has no stored context. Listings and commands include a\nURL's query, so keep secrets out of it. Checks and pulls use the source\nobject. ob context list marks stale records and shows how to remove them.\n\nIf one stale record matches a source under another path, ob invoke can\noffer to move it, including choices, when first asked for context at a\nterminal. A copy whose original still has that entry gets no such offer.\nThis applies to files only.\n\nob source add --replace keeps the record for unchanged kind and data.\nOtherwise it removes it unless --keep-context or a yes at a terminal\nkeeps what can still be used without changing kind or redirecting a\ncredential. See ob help adding-sources. ob source pull --apply drops a\nrecord when it changes the source entry.\n\nob uses the macOS Keychain or Linux Secret Service where available.\nOtherwise ob uses private files in its per-user config directory. By\ndefault Windows encrypts each file. The store and files must be yours\nalone (directory mode 0700, file mode 0600 and no access list, or a\nWindows access list for you alone). ob checks no directory above the\nstore. OB_CONFIG_DIR selects another directory for all per-user state,\nincluding provider registrations and client IDs. There ob stores context\nas plain files. See ob help documents.\n\nBuilt-in providers can use stored context or --context. A registered\nprovider gets neither. It acquires its own context and cannot ask for\nit through a built-in HTTP binding. In CI configure the registered\nprovider separately. See ob help delegation.",
       "examples": "",
       "exitStatus": "",
       "arguments": [],
@@ -1205,7 +1223,7 @@
           "id": "context-list",
           "usage": "ob context list [options] [<obi> [<source>]]",
           "summary": "List the sources that have stored context",
-          "description": "List the documents and sources with stored context. Give a document to\nlist its sources, or a document and source to list one record. Each row\nnames the members of the source context and of each operation's choices.\nWhen the record matches its source entry, the kind can show the public\nvalues of choices it declares. All other values are masked. A record\nwhose kind ob cannot identify shows only member names at every depth.\n\nA path under the current directory is shown relative to it. Other paths\nand URLs are absolute. -F json prints contexts, each with document (the\nabsolute path or URL), source and context. Masked objects keep their\nmember names, but a URL in one is shown without its userinfo and the\nvalues of its query. Other masked values, including arrays, appear as\n{\"masked\":true}. The choices object, when present, lists each operation's\ncontext the same way.\n\nSTALE is yes when the document or source is gone or the source's kind or\ndata changed. It is no when the record still matches, and not checked for a\nURL or a document ob cannot read. A hint shows how to remove a stale\nrecord or preview its removal. Keep OB_PROFILE and OB_CONFIG_DIR the\nsame when following a hint. With -F json, stale is true or false, or\nabsent when not checked. A record with no members shows - for them.\nA warning names any record ob cannot read and says what to do about it.\nob lists the others.\n\nGiven a document, or a document and a source, for which nothing is stored,\nob reads the document: one it cannot read, or a source key it does not\nhave, is an error (exit 2), and the key gets the close key or the list, as\nob context set gives them.",
+          "description": "List the documents and sources with stored context. Give a document to\nlist its sources, or a document and source to list one record. Each row\nnames the members of the source context and of each operation's choices.\nWhen the record matches its source entry, the kind can show the public\nvalues of choices it declares. All other values are masked. A record\nwhose kind ob cannot identify shows only member names at every depth.\n\nA path under the current directory is shown relative to it. Other paths\nand URLs are absolute. -F json prints contexts, each with document (the\nabsolute path or URL), source and context. Masked objects keep their\nmember names, but a URL in one is shown without its userinfo and the\nvalues of its query. Other masked values, including arrays, appear as\n{\"masked\":true}. The choices object, when present, lists each operation's\ncontext the same way.\n\nSTALE is yes when the document or source is gone or the source's kind or\ndata changed. It is no when the record still matches, and not checked for a\nURL or a document ob cannot read. If only choices are stale, it names their\noperations, which are gone (staleChoices in JSON). A hint shows how to\nremove a stale record or preview its removal. Keep OB_PROFILE and\nOB_CONFIG_DIR the same when following a hint. With -F json, stale is true or\nfalse, or absent when not checked. A record with no members shows - for them.\nA warning names any record ob cannot read and says what to do about it.\nob lists the others.\n\nGiven a document, or a document and a source, for which nothing is stored,\nob reads the document: one it cannot read, or a source key it does not\nhave, is an error (exit 2), and the key gets the close key or the list, as\nob context set gives them.",
           "examples": "  # Every stored context, with credentials masked\n  ob context list\n\n  # Which members are stored for one source\n  ob context list tasks.obi.json httpApi\n\n  # Each document and source with stored context, for a script\n  ob context list -F json | jq -r '.contexts[] | \"\\(.document) \\(.source)\"'",
           "exitStatus": "  0    listed, including when nothing is stored\n  1    nothing is stored, and no OBI is published at the origin given as\n       <obi>\n  2    bad arguments; or nothing is stored, and <obi> cannot be read or\n       has no source <source>\n  3    refused: nothing is stored, and <obi> declares a version outside\n       the 0.2 line\n  See 'ob help exit-codes'.",
           "arguments": [
@@ -1286,15 +1304,15 @@
       "id": "kind",
       "usage": "ob kind [options] [<kind>]",
       "summary": "See which kinds this ob supports, or describe one",
-      "description": "With no kind, list the kinds this ob supports and the operations it\nsupports each for. Given a kind, describe it: what it reads, what its\ncheck, its pull and a call under it do, the schemas of its data, and the\nprovider ob would use for each job.\n\nA source's kind names how to read its data and the data in its bindings.\nNames match exactly, including case. A kind may support checking,\npulling or calling independently.\n\nThe built-in previews call HTTP APIs described in OpenAPI 2.0, 3.0, 3.1 and 3.2,\ncommand-line tools described in Usage 7.7, and MCP servers. One more\nmakes an operation out of others of the same document, for ob invoke alone.\nAnother answers with the data of its binding.\nOther kinds come through delegates.\n\nSee 'ob help kind-support' for providers, kind descriptions and reports.",
-      "examples": "  # Every kind this ob supports, and for what\n  ob kind\n\n  # A built-in kind (a preview): what it reads, does and stores\n  ob kind local.openapi-3.1.r3\n\n  # Its source-data schema, which ob source add prompts from\n  ob kind local.openapi-3.1.r3 -F json | jq .sourceData\n\n  # The kinds ob can invoke, for a script\n  ob kind -F json | jq -r \\\n      --arg op openbindings.binding-invoker.invokeBinding \\\n      '.kinds[] | select(.supports | index($op)).kind'",
-      "exitStatus": "  0    listed, including when no kind is supported; or described\n  1    nothing supports the kind given\n  2    bad arguments\n  4    no verdict: nothing that could be asked supports the kind, and a\n       registered delegate could not be asked\n  See 'ob help exit-codes'.",
+      "description": "With no kind, list the kinds this ob supports and the operations it\nsupports each for. Given a kind, describe it: what it reads, what its\ncheck, its pull and a call under it do, the schemas of its data, and the\nprovider ob would use for each job.\n\nA source's kind names how to read its data and the data in its bindings.\nNames match exactly, including case. A kind may support checking,\npulling or calling independently.\n\nThe built-in previews call HTTP APIs described in OpenAPI 2.0, 3.0, 3.1 and 3.2,\ncommand-line tools described in Usage 7.7, and MCP servers. One more\nmakes an operation out of others of the same document, for ob invoke alone.\nJSON Literal answers with its binding data. JSONata evaluates an expression.\nRegistered providers can support other kinds.\n\nSee 'ob help kind-support' for providers, kind descriptions and reports.",
+      "examples": "  # Every kind this ob supports, and for what\n  ob kind\n\n  # A built-in kind (a preview): what it reads, does and stores\n  ob kind local.openapi-3.1.r4\n\n  # Its source-data schema, which ob source add prompts from\n  ob kind local.openapi-3.1.r4 -F json | jq .sourceData\n\n  # The kinds ob can invoke, for a script\n  ob kind -F json | jq -r \\\n      --arg op openbindings.binding-invoker.invokeBinding \\\n      '.kinds[] | select(.supports | index($op)).kind'",
+      "exitStatus": "  0    listed, including when no kind is supported; or described\n  1    nothing supports the kind given\n  2    bad arguments\n  4    no verdict: nothing that could be asked supports the kind, and a\n       registered provider could not be asked\n  See 'ob help exit-codes'.",
       "arguments": [
         {
           "name": "kind",
           "required": false,
           "repeated": false,
-          "help": "An exact kind, such as local.openapi-3.1.r3; without one, ob lists the kinds it supports"
+          "help": "An exact kind, such as local.openapi-3.1.r4; without one, ob lists the kinds it supports"
         }
       ],
       "flags": [
@@ -1311,30 +1329,30 @@
       "children": null
     },
     {
-      "path": "ob delegate",
+      "path": "ob provider",
       "id": "",
-      "usage": "ob delegate <command> [options]",
+      "usage": "ob provider <command> [options]",
       "summary": "Let other tools do jobs for ob",
-      "description": "A delegate is another tool, described by its own OpenBindings document.\nRegister it to let ob use it for a job, such as pulling sources of a kind\nthis installation does not support on its own.\n\nA delegate can add support for pulling a source or calling a binding.\nThis build can register pull delegates. Invoke delegates need a\nstreaming binding, which the built-in kinds do not provide.\n\nHigher preference for the job comes first. At equal preference, built-in\nsupport comes first, then the earlier registration. Run ob kind <kind>\nto see which provider ob would use.\n\nSet OB_CONFIG_DIR to use a separate directory in CI. See\n'ob help delegation' for the job requirements, selection rules and setup.",
+      "description": "A provider can be built in or registered. Register another tool by\ngiving ob its OpenBindings document. Registration keeps a local copy.\nIt does not send an offer to an Interface Receiver.\n\nA provider can add support for pulling a source or calling a binding.\nThis build can register pull providers. Invoke providers need a\nstreaming binding, which the built-in kinds do not provide.\n\nHigher preference for the job comes first. At equal preference, built-in\nsupport comes first, then the earlier registration. Run ob kind <kind>\nto see which provider ob would use.\n\nSet OB_CONFIG_DIR to use a separate directory in CI. See\n'ob help delegation' for the job requirements, selection rules and setup.",
       "examples": "",
       "exitStatus": "",
       "arguments": [],
       "flags": [],
       "children": [
         {
-          "path": "ob delegate add",
+          "path": "ob provider add",
           "id": "delegate-add",
-          "usage": "ob delegate add [options] --job <job>... <delegate-obi>",
-          "summary": "Register a delegate",
-          "description": "Register another tool as a delegate for one or more jobs. ob reads the\ntool's OBI, which must be conformant (ob help documents), keeps a copy\nexactly as given, and checks, for each job requested, that the OBI's\noperations correspond to one of the job's accepted interfaces\n(ob help delegation). Admission proceeds on the delegate's correspondence\nclaim: it is refused only when an accepted interface's operation key\nidentifies no operation of the OBI, or a comparison establishes that two\ncontracts are incompatible, or when ob could not call the delegate for the\njob: the job's operation, or listKinds, has no binding ob would call it\nthrough, as ob help delegation says (for invoke, no kind built into this\nob carries invokeBinding's stream of frames, so an invoke registration is\nrefused). A comparison that cannot decide does not refuse; ob reports it\nin a warning. A refusal names each missing key and each difference, in\nob compat's words. Every job requested is admitted, or nothing is\nregistered. Registering calls nothing.\n\nOn success ob prints the ID it assigned to the registration. ob keeps\nthe registration, with its copy, under its per-user config directory, or\nunder OB_CONFIG_DIR when that is set (ob delegate --help). Adding the\nsame OBI again creates a second registration; to change one, remove it\nand add it again. It warns, as ob validate does, when the data of a\nsource or binding fails the check of a kind built into this ob.\n\n--preference takes JOB=NUMBER and sets this delegate's preference for a\nrequested job: any finite number, negative and fractional included, kept\nexactly as given (an explicit zero too). It ranks the delegate under the\njob's rule (see 'ob help delegation'): at 0, the effective preference\nwithout one, it comes after built-in support; a positive one puts it ahead\nof built-in support, and a negative one makes it a last resort. It counts\nfor every kind the delegate supports for the job and never pins the\ndelegate, however large. It belongs to ob's registration and is unrelated\nto a binding's preference in a document.\n\n-F json prints a report whose delegate member is the registration: id,\ninterface (the retained OBI), jobs, and jobPreferences.",
-          "examples": "  # A protobuf puller preferred to built-in support\n  ob delegate add proto-puller.obi.json --job pull --preference pull=10\n\n  # A tool a service publishes, served over HTTP\n  ob delegate add https://tools.example.com --job pull\n\n  # A last resort, used only where nothing else supports the kind\n  ob delegate add slow-puller.obi.json --job pull --preference pull=-0.5",
+          "usage": "ob provider add [options] --job <job>... <provider-obi>",
+          "summary": "Register a provider",
+          "description": "Register another tool as a provider for one or more jobs. ob reads the\ntool's OBI, which must be conformant (ob help documents), keeps a copy\nexactly as given, and checks, for each job requested, that the OBI's\noperations correspond to one of the job's accepted interfaces\n(ob help delegation). Admission proceeds on the provider's correspondence\nclaim: it is refused only when an accepted interface's operation key\nidentifies no operation of the OBI, or a comparison establishes that two\ncontracts are incompatible, or when ob could not call the provider for the\njob: the job's operation, or listKinds, has no binding ob would call it\nthrough, as ob help delegation says (for invoke, no kind built into this\nob carries invokeBinding's stream of frames, so an invoke registration is\nrefused). A comparison that cannot decide does not refuse; ob reports it\nin a warning. A refusal names each missing key and each difference, in\nob compat's words. Every job requested is admitted, or nothing is\nregistered. A URL fetches the document. Registration never calls a job.\n\nOn success ob prints the ID it assigned to the registration. ob keeps\nthe registration, with its copy, under its per-user config directory, or\nunder OB_CONFIG_DIR when that is set (ob provider --help). Adding the\nsame OBI again creates a second registration; to change one, remove it\nand add it again. It warns, as ob validate does, when the data of a\nsource or binding fails the check of a kind built into this ob.\n\n--preference takes JOB=NUMBER and sets this provider's preference for a\nrequested job: any finite number, negative and fractional included, kept\nexactly as given (an explicit zero too). It ranks the provider under the\njob's rule (see 'ob help delegation'): at 0, the effective preference\nwithout one, it comes after built-in support; a positive one puts it ahead\nof built-in support, and a negative one makes it a last resort. It counts\nfor every kind the provider supports for the job and never pins the\nprovider, however large. It belongs to ob's registration and is unrelated\nto a binding's preference in a document.\n\n-F json prints a report whose delegate member is the registration: id,\ninterface (the retained OBI), jobs, and jobPreferences.",
+          "examples": "  # A protobuf puller preferred to built-in support\n  ob provider add proto-puller.obi.json --job pull --preference pull=10\n\n  # A tool a service publishes, served over HTTP\n  ob provider add https://tools.example.com --job pull\n\n  # A last resort, used only where nothing else supports the kind\n  ob provider add slow-puller.obi.json --job pull --preference pull=-0.5",
           "exitStatus": "  0    registered\n  1    no OBI is published at the URL given\n  2    bad arguments (no --job, a job requested twice, a preference for a\n       job not requested, a preference that is not a finite number), a\n       file that does not exist, or a document ob cannot read\n  3    refused, nothing registered: the OBI declares another OpenBindings\n       line (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED); or it does not correspond to an\n       accepted interface of a requested job, or ob could not call it\n       for one (ERR_DELEGATE): the job's operation, or listKinds, has no\n       binding ob would call it through, which for invoke is every\n       registration this ob is given\n  See 'ob help exit-codes'.",
           "arguments": [
             {
-              "name": "delegate-obi",
+              "name": "provider-obi",
               "required": true,
               "repeated": false,
-              "help": "The delegate's OBI: a path, - for standard input, or a URL (ob help documents)"
+              "help": "The provider's OBI: a path, - for standard input, or a URL (ob help documents)"
             }
           ],
           "flags": [
@@ -1369,31 +1387,31 @@
           "children": null
         },
         {
-          "path": "ob delegate remove",
+          "path": "ob provider remove",
           "id": "delegate-remove",
-          "usage": "ob delegate remove <id>",
+          "usage": "ob provider remove <id>",
           "summary": "Remove a registration",
-          "description": "Remove a registered delegate. ob stops using it for every job and\ndeletes its copy of the delegate's OBI and its preferences. An ID that\nno registration has is already absent: ob says so and exits 0, as the\nDelegate Manager's own operation does, so a script that removes what it\nregistered can run twice.",
-          "examples": "  # Remove one registration\n  ob delegate remove d_7f3a",
+          "description": "Remove a registered provider. ob stops using it for every job and\ndeletes its copy of the provider's OBI and its preferences. An ID that\nno registration has is already absent. ob says so and exits 0. A\nscript that removes what it registered can run twice.",
+          "examples": "  # Remove one registration\n  ob provider remove d_7f3a",
           "exitStatus": "  0    removed, or already absent\n  2    bad arguments\n  See 'ob help exit-codes'.",
           "arguments": [
             {
               "name": "id",
               "required": true,
               "repeated": false,
-              "help": "The registration's ID, as ob delegate list shows it"
+              "help": "The registration's ID, as ob provider list shows it"
             }
           ],
           "flags": [],
           "children": null
         },
         {
-          "path": "ob delegate list",
+          "path": "ob provider list",
           "id": "delegate-list",
-          "usage": "ob delegate list [options]",
+          "usage": "ob provider list [options]",
           "summary": "List registrations",
-          "description": "List registered delegates: each registration's ID, the name and version\nlabel of its OBI, its jobs, and its explicit preferences. -F json prints\neach registration in full, with its retained OBI.",
-          "examples": "  # Every registration\n  ob delegate list\n\n  # Each registration's preferences, for a script\n  ob delegate list -F json | jq '.delegates[] | {id, jobPreferences}'",
+          "description": "List local registrations only. Use ob kind <kind> to see which provider\nob would use, including built-in support.\n\nFor each registration, show its ID, the name and version\nlabel of its OBI, its jobs, and its explicit preferences. -F json prints\neach registration in full, with its retained OBI.",
+          "examples": "  # Every registration\n  ob provider list\n\n  # Each registration's preferences, for a script\n  ob provider list -F json | jq '.delegates[] | {id, jobPreferences}'",
           "exitStatus": "  0    listed, including when nothing is registered\n  2    bad arguments\n  See 'ob help exit-codes'.",
           "arguments": [],
           "flags": [
@@ -1456,7 +1474,7 @@
           "id": "shortcut-add",
           "usage": "ob shortcut add <word> <obi>",
           "summary": "Add a shortcut",
-          "description": "Let a word stand for an interface's file or address. ob <word> then does from\nany folder what ob <obi> does here.\n\nA word is up to 64 lowercase letters, digits and hyphens, and starts with a\nletter. It can be no command of ob, no word that ob keeps for itself, no help\ntopic, and not the first word of a command that you gave to a registered\ninterface. A word that already stands for something else is refused: ob says\nfor what, and how to free it.\n\nob saves the full path of a file. It keeps a link in that path, so a shortcut\nfollows a link that you point elsewhere, as the path itself does. If you move\nthe file, remove the shortcut and add it again.\n\nA shortcut in place of <obi> gives the new word the same path or address.\n\nThe file must exist and be an interface. ob also reads an address once and\nsays what it found. If it cannot reach the address, it saves the shortcut all\nthe same and says that it did not look.\n\nob saves an address as you give it, with its query. If the query holds a\nsecret, that secret is then in ob's own folder, where only you can read it. ob\nlist does not show it.",
+          "description": "Let a word stand for an interface's file or address. ob <word> then does from\nany folder what ob <obi> does here.\n\nA word is up to 64 lowercase letters, digits and hyphens, and starts with a\nletter. It can be no command of ob, no word that ob keeps for itself, no help\ntopic or a word that another shortcut uses for a different location.\nIf a shortcut is already taken, ob says where it leads and how to free it.\n\nob saves the full path of a file. It keeps a link in that path, so a shortcut\nfollows a link that you point elsewhere, as the path itself does. If you move\nthe file, remove the shortcut and add it again.\n\nA shortcut in place of <obi> gives the new word the same path or address.\n\nThe file must exist and be an interface. ob also reads an address once and\nsays what it found. If it cannot reach the address, it saves the shortcut all\nthe same and says that it did not look.\n\nob saves an address as you give it, with its query. If the query holds a\nsecret, that secret is then in ob's own folder, where only you can read it. ob\nlist does not show it.",
           "examples": "  # Use a file from any folder\n  ob shortcut add tasks ./tasks.obi.json\n  ob tasks list-tasks\n\n  # The same for an address\n  ob shortcut add weather https://api.example.com",
           "exitStatus": "  0    added, or already there\n  1    no OBI is published at the URL given\n  2    bad arguments, a word that no shortcut can have, a file that does not\n       exist, a document ob cannot read, or shortcuts that ob cannot read or\n       save (ERR_SHORTCUT)\n  3    refused, nothing saved: the word stands for something else\n       (ERR_SHORTCUT), or the OBI declares another OpenBindings line\n       (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or is past a limit of ob\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
           "arguments": [
@@ -1493,359 +1511,6 @@
             }
           ],
           "flags": [],
-          "children": null
-        }
-      ]
-    },
-    {
-      "path": "ob runtime",
-      "id": "",
-      "usage": "ob runtime <command> [options]",
-      "summary": "Register interfaces by name (preview)",
-      "description": "A registered interface is an OBI that ob keeps under a name you choose.\nCommands that read an OBI then take interface:<name> in its place, from\nany directory, and use what was registered even after the original file or\npage changes. For ob describe, use ob runtime describe. ob runtime update\nputs a new version in place after a review.\n\nUse the default context profile (OB_PROFILE unset or set to default)\nto change a registration, manage its context or call a registered\ninterface, including through its commands. This also applies to calls\nto interface:runtime. Profiles share the list of registrations.\n\nA registered interface has no command until you give it one. ob runtime\nexpose puts all its operations below a path you choose, or one operation\nat the path itself. ob --help then lists the path, and --help after it\nshows what it takes. ob runtime describe prints an OBI of these commands,\nfor programs and people that call them on this computer.\n\nob keeps an exact copy of the document. What you store for\ninterface:<name> with ob context set, or at a prompt during a call,\nbelongs to that registration alone. Commands that change a document refuse\ninterface:<name>. A file whose own name starts with interface: is\n./interface:<name>.\n\ninterface:runtime is an OBI for programs that do this: its operations\nregister, list, remove and restore interfaces, give and take their\ncommands, and check a document. ob invoke calls them, and\nob show interface:runtime lists them. ob runtime list, show, remove and\nunexpose call them too.\n\nThese commands, and the interface: form, are a preview and may change\nbefore the next release.",
-      "examples": "",
-      "exitStatus": "",
-      "arguments": [],
-      "flags": [],
-      "children": [
-        {
-          "path": "ob runtime register",
-          "id": "runtime-register",
-          "usage": "ob runtime register [options] <name> <obi>",
-          "summary": "Register an interface",
-          "description": "Keep an exact copy of an OBI under a name, and print interface:<name>,\nwhich stands for it in other commands. The OBI must be conformant, as it\nmust be for ob invoke. Registering calls nothing, and makes no command\nunless you ask for one with --at.\n\nA name is up to 64 lowercase letters, digits and hyphens, and starts with\na letter. A name that is taken is refused: ob runtime update gives that\ninterface another document, and shows what changes, such as the addresses\nit calls. Removing it and registering its file again shows no such change.\n\nob records where the document came from: the file's absolute path, or the\nURL without its credentials, query and fragment. A document from standard\ninput, a pipe or a device has an unknown origin. What the document calls\nitself is its own claim, which ob repeats and does not confirm.\n\nIt warns, as ob validate does, when the data of a source or binding fails\nthe check of a kind built into this ob.",
-          "examples": "  # Keep an OBI under a name, then call it\n  ob runtime register tasks tasks.obi.json\n  ob invoke interface:tasks getTask --input '{\"id\":\"t_1\"}'\n\n  # One that a service publishes, with its operations below ob tasks\n  ob runtime register tasks https://tasks.example.com --at tasks",
-          "exitStatus": "  0    registered\n  1    no OBI is published at the URL given\n  2    bad arguments, a file that does not exist, or a document ob cannot\n       read\n  3    refused, nothing registered: the name or the path is taken, or a\n       call saved for another interface could now reach this one\n       (ERR_REGISTERED_INTERFACE), or the OBI declares another\n       OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The name to register it under"
-            },
-            {
-              "name": "obi",
-              "required": true,
-              "repeated": false,
-              "help": "Its OBI: a path, - for standard input, a URL, or another registered interface (ob help documents)"
-            }
-          ],
-          "flags": [
-            {
-              "name": "at",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": null
-            },
-            {
-              "name": "no-input",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "reuse",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob runtime list",
-          "id": "runtime-list",
-          "usage": "ob runtime list [options]",
-          "summary": "List the registered interfaces",
-          "description": "List each interface's name, what its document calls itself, the paths of\nits commands, where the document came from, and when it was registered. A\nregistration ob cannot read is named in a warning, and the others are\nlisted.",
-          "examples": "  # Every registered interface\n  ob runtime list\n\n  # Their names, for a script\n  ob runtime list -F json | jq -r '.interfaces[].name'",
-          "exitStatus": "  0    listed, including when nothing is registered\n  2    bad arguments, or ob cannot read its directory of registered\n       interfaces\n  See 'ob help exit-codes'.",
-          "arguments": [],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob runtime show",
-          "id": "runtime-show",
-          "usage": "ob runtime show [options] <name>",
-          "summary": "Show what ob knows of a registered interface",
-          "description": "Show the facts of one registration: what the document calls itself, where\nit came from, the SHA-256 digest of its exact bytes, when it was\nregistered and last updated, the registration's ID, and its commands. ob\nchecks the copy it keeps against the digest.\n\nTo see the document itself, run ob show interface:<name>. To check\nwhether ob can use its sources and bindings, run\nob validate interface:<name> --kinds.",
-          "examples": "  # What was registered, and from where\n  ob runtime show tasks",
-          "exitStatus": "  0    shown\n  2    bad arguments, no such interface, or a registration ob cannot read\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The registered interface's name, as ob runtime list shows it"
-            }
-          ],
-          "flags": [
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob runtime describe",
-          "id": "runtime-describe",
-          "usage": "ob runtime describe <name>",
-          "summary": "Print an OBI of a registered interface's commands",
-          "description": "Print an OBI that says how to call the commands a registered interface has\nin ob now. Its operations are that interface's, with their inputs and\noutputs, and each is bound to its command. A caller needs this OBI and an\nob that has the commands, and nothing of the registered document, the\nservice's address or your sign-in. It calls and saves nothing.\n\nIt names each command by the operation's exact key. So a caller that has\nan older OBI reaches the same operation after others are added, or is told\nthat there is no such command.\n\nSchemas are copied whole, so an example, a note or an x- member inside one\nis told too. When a call fails, the caller sees what the command writes on\nstandard error. That can name the address of the service, the binding and\nthe registered interface. Whoever has your account here could look these\nup. If you offer the commands to others in another way, that text goes to\nthem as well. When a call succeeds or is stopped, ob does not show that\ntext, warnings included.\n\nA warning names what callers are not told, such as an operation that ob\ncannot call, or a member that is not OpenBindings' own. Where an operation\nrequires an input, a call without one is refused before it starts anything.\nSo is one that is too large for the binding. Up to 5,000 values and 200 KB\narrived in the forms tested. Very long numbers reach the limit sooner: a\nlist of 2,000 64-bit IDs arrived, and one of 3,000 did not.",
-          "examples": "  # Give a program the commands of a registered interface\n  ob runtime describe tasks > tasks-commands.obi.json\n  ob invoke tasks-commands.obi.json getTask --input '{\"id\":\"t_1\"}'",
-          "exitStatus": "  0    printed\n  2    bad arguments, no such interface, one without a command, or one\n       whose commands ob cannot describe\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The registered interface's name, as ob runtime list shows it"
-            }
-          ],
-          "flags": [],
-          "children": null
-        },
-        {
-          "path": "ob runtime remove",
-          "id": "runtime-remove",
-          "usage": "ob runtime remove <name>",
-          "summary": "Remove a registered interface and what is stored for it",
-          "description": "Remove a registered interface: ob's copy of its document, its commands,\nand the context stored for interface:<name>, sign-ins included. The file\nor page it came from stays as it is. A name that no registered interface\nhas is already absent: ob says so and exits 0, so a script can run twice.",
-          "examples": "  # Remove one interface\n  ob runtime remove tasks",
-          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, or something could not be read or removed\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The registered interface's name, as ob runtime list shows it"
-            }
-          ],
-          "flags": [],
-          "children": null
-        },
-        {
-          "path": "ob runtime expose",
-          "id": "runtime-expose",
-          "usage": "ob runtime expose [options] <name> [<operation>] --at <path>",
-          "summary": "Give a registered interface a command",
-          "description": "Put every operation of a registered interface below a path, or one\noperation at the path itself. ob then has a command for each, with\noptions for members of the operation's input, and calls it as ob invoke\ndoes. An interface can have several paths, and none of them affects\nanother. This command itself calls nothing.\n\nA path is up to 8 words, given as one argument. Each has lowercase\nletters, digits and hyphens, and starts with a letter. ob refuses one that\nstarts with a command of ob, and one that equals, begins or continues the\npath of another command. A path that an interface has stays its own when\na later ob gains a command of that name. Only where it starts with\ndescribe, ob describe stops until ob runtime unexpose frees the word.\n\nAt a terminal, ob asks for each required option that is left out, before it\ncalls anything. Without one, or with --no-input, it refuses the command.\n\nob's own options, such as --timeout, go before the path. For one operation\nob saves the key, so another never takes its place. Below a path for all of\nthem, a changed interface may give a spelled name to another operation. A\nscript is safe from that with --exact before the name, which takes only a\nkey or an alias: ob tasks --exact getTask. The path of one operation carries\nno name, and another interface may have the same key. There only the\nquestion below stands between an old call and another operation.\n\nA script or an OBI may still call a path that an interface gave up. If\nsuch a call could now reach something else, ob asks first, and without a\nterminal it refuses unless you give --reuse. An interface that comes back\nis no such case, unless a name leads to another operation now. ob knows only\nof paths given up here: it cannot ask about a call that comes from another\ncomputer, or once its directory of registered interfaces was deleted.\n\nA command gives nobody a permission, and an operation without one can\nstill be called with ob invoke interface:<name> <operation>.",
-          "examples": "  # Every operation of a registered interface, such as ob tasks get-task\n  ob runtime expose tasks --at tasks\n\n  # One operation, as ob get-task\n  ob runtime expose tasks getTask --at get-task",
-          "exitStatus": "  0    the command is there, also when it was before\n  2    bad arguments, no such interface or operation, or a registration ob\n       cannot read\n  3    refused, nothing changed: the path is ob's own or overlaps another,\n       or a saved call could now reach something else\n       (ERR_REGISTERED_INTERFACE)\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The registered interface's name, as ob runtime list shows it"
-            },
-            {
-              "name": "operation",
-              "required": false,
-              "repeated": false,
-              "help": "The one operation to put at the path, by its key or an alias. Without it, all of them go below the path"
-            }
-          ],
-          "flags": [
-            {
-              "name": "at",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": true,
-              "default": null
-            },
-            {
-              "name": "no-input",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "reuse",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob runtime unexpose",
-          "id": "runtime-unexpose",
-          "usage": "ob runtime unexpose <name> --at <path>",
-          "summary": "Take a command away from a registered interface",
-          "description": "Remove one path of a registered interface. Its other commands, its\nregistration and what is stored for it stay. A path it does not have is\nalready absent: ob says so and exits 0, so a script can run twice.",
-          "examples": "  # Remove ob get-task, and keep the interface registered\n  ob runtime unexpose tasks --at get-task",
-          "exitStatus": "  0    removed, or already absent\n  2    bad arguments, no such interface, or a registration ob cannot read\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The registered interface's name, as ob runtime list shows it"
-            }
-          ],
-          "flags": [
-            {
-              "name": "at",
-              "short": null,
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": true,
-              "default": null
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob runtime restore",
-          "id": "runtime-restore",
-          "usage": "ob runtime restore [options] <name>",
-          "summary": "Bring back an interface that comes with ob",
-          "description": "Register a bundled interface, one that comes inside ob, as it came, with\nthe commands it starts with. This needs no network and works when ob's\nrecord of that interface, or of any other, is damaged. Once registered, it\nis an interface like any other: that it comes with ob gives it no\npermission. ob comes with one, as an example: documents, below ob docs.\n\nWhere ob still has the record of the interface, what is stored for it\nstays, and so do other commands you gave it. Where the record is gone, or\ntoo damaged to say which one it was, this is a new registration: ob uses\nno sign-in stored before, and says so where one may be left. ob context\nset stores it again. ob keeps a damaged file beside the new one. If the\nsaved document is whole and this ob comes with another version, ob says\nwhat differs and replaces it only after a yes.\n\nEvery other registered interface stays as it is. If one of them has the\nname or a command that this one starts with, ob refuses and changes\nnothing. --at gives this one a command at another path.",
-          "examples": "  # Add it, or bring it back\n  ob runtime restore documents\n\n  # With its operations below ob papers\n  ob runtime restore documents --at papers",
-          "exitStatus": "  0    restored\n  2    bad arguments, no such interface comes with ob, or ob cannot open\n       or read a file it needs, and then nothing is changed\n  3    refused, nothing changed: its name or a command it starts with\n       belongs to another interface, a call saved for another could now\n       reach this one, or the saved document is whole and another version\n       (ERR_REGISTERED_INTERFACE)\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The name of an interface that comes with ob"
-            }
-          ],
-          "flags": [
-            {
-              "name": "at",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "yes",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "no-input",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "reuse",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
-          "children": null
-        },
-        {
-          "path": "ob runtime update",
-          "id": "runtime-update",
-          "usage": "ob runtime update [options] <name> [<obi>]",
-          "summary": "Replace a registered interface's document after a review",
-          "description": "Read a registered interface's document again, say what the new version\nchanges, and put it in place after a yes. The review names where it comes\nfrom, commands that now do something else, programs and addresses it did\nnot use, what happens to each sign-in, commands that come and go, and\ninputs and outputs that differ. It calls nothing.\n\nA command that is called in another way comes first, with each member of\nits binding that differs, before and now.\n\nAt a terminal ob asks. Anywhere else it changes nothing, exits 3 and gives\nthe digest of this one change, which --accept takes. It no longer fits if\nthe document, the registration, a sign-in or a program changes in between, so\nthat the review would say something else.\n\nThe name and the command paths stay. Of what is stored for a source, each\nkey goes on where the new version sends it to the same server for the same\nsign-in. It is not used where it would newly be sent in an address, where\npeople sign in for it at another address, or where ob cannot tell. The\nreview says which, and you give that one again. A login you chose stays\ntoo, for the source or for one operation. Where it is no longer offered, a\ncall stops and asks, and no other login takes its place. For a source that\nis gone or has another kind all is deleted. A yes is no approval of a\ncall: what a command asked before, it asks again. ob keeps no earlier\nversion: ob show interface:<name> -F json prints the one you have.",
-          "examples": "  # Read it again from where it was registered, and ask\n  ob runtime update tasks\n\n  # Take another file, with the whole digest that the review gave\n  ob runtime update tasks new.obi.json --accept sha256:1f0c...",
-          "exitStatus": "  0    updated, or nothing differs\n  1    no OBI is published at the URL\n  2    bad arguments, no such interface, a document ob cannot read, or no\n       place to read it from again\n  3    refused, nothing changed: nobody said yes, --accept is for another\n       change, or the registration was changed meanwhile\n       (ERR_REGISTERED_INTERFACE), or the OBI declares another\n       OpenBindings line (ERR_UNSUPPORTED_VERSION), does not conform\n       (ERR_DOCUMENT_NON_CONFORMANT), or its conformance is undetermined\n       (ERR_DOCUMENT_UNDETERMINED)\n  See 'ob help exit-codes'.",
-          "arguments": [
-            {
-              "name": "name",
-              "required": true,
-              "repeated": false,
-              "help": "The registered interface's name, as ob runtime list shows it"
-            },
-            {
-              "name": "obi",
-              "required": false,
-              "repeated": false,
-              "help": "The new document: a path, - for standard input, a URL, or another registered interface (ob help documents). Without it, ob reads the place it was registered from"
-            }
-          ],
-          "flags": [
-            {
-              "name": "accept",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "no-input",
-              "takesValue": false,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false
-            },
-            {
-              "name": "format",
-              "short": "F",
-              "takesValue": true,
-              "optionalValue": false,
-              "repeatable": false,
-              "required": false,
-              "default": "text"
-            }
-          ],
           "children": null
         }
       ]

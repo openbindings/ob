@@ -250,7 +250,7 @@ pub(super) async fn confirm(question: &str, default: bool, eof_hint: &str) -> Re
 pub(crate) fn speaker(provider: &Provider) -> String {
     match provider.origin() {
         "built-in" => text::visible(provider.kind()).into_owned(),
-        id => format!("delegate {}", text::visible(id)),
+        id => format!("provider {}", text::visible(id)),
     }
 }
 /// What the kind says its `job` of `source`, a check, pull or call, runs,
@@ -259,7 +259,7 @@ pub(crate) fn speaker(provider: &Provider) -> String {
 pub(crate) fn disclosure(provider: &Provider, job: &str, source: &str, sentence: &str) -> String {
     let from = match provider.origin() {
         "built-in" => "built in".to_owned(),
-        id => format!("delegate {}", text::visible(id)),
+        id => format!("provider {}", text::visible(id)),
     };
     format!(
         "{} ({from}) says of its {job} of source {}: {}",

@@ -376,7 +376,7 @@ fn remember_client_id(path: &Path, id: &str) -> io::Result<()> {
     file.persist(path).map_err(|e| e.error)
 }
 
-fn random() -> Result<String> {
+pub(super) fn random() -> Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(random_failure)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
@@ -1347,8 +1347,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let authorization = Url::parse("https://example.com/authorize").unwrap();
         let limit = std::time::Duration::from_millis(50);
+        let began = std::time::Instant::now();
         let result = wait(&listener, &example(), authorization, limit).await;
-        assert!(matches!(result, Ok(None)));
+        assert!(matches!(result, Ok(None)) && began.elapsed() >= limit);
     }
     #[tokio::test]
     #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
@@ -1456,6 +1457,36 @@ async fn a_sign_in_that_belongs_to_nothing_is_refused() {
     let own = || sign_in(&annotation);
     let own = invoke::now_without_a_call(invoke::OwnRequest::SourceCommand, own);
     assert_eq!(own, Ok(()));
+}
+/// The token server of a stored sign-in is judged again when the token is renewed.
+#[cfg(test)]
+#[tokio::test]
+async fn an_address_leads_to_no_renewal_inside() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = async |renewed: Option<(String, Renewal)>| {
+        assert!(renewed.is_none());
+        let wait = std::time::Duration::from_millis(50);
+        tokio::time::timeout(wait, listener.accept()).await.is_ok()
+    };
+    for host in ["127.0.0.1", "localhost"] {
+        let inside = || Renewal {
+            endpoint: format!("https://{host}:{port}/token"),
+            ..Renewal::fixture()
+        };
+        let url = Url::parse("https://api.example.com/obi.json").unwrap();
+        let by = crate::network::address::HandedOut::by(&url, None).unwrap();
+        let renewed = invoke::in_a_call_from(by, inside().renew()).await;
+        assert!(!asked(renewed).await, "{host}: a request came");
+        // A file of the person's own may. This one hangs up before it is secured.
+        let own = invoke::in_a_call(inside().renew());
+        let (renewed, came) = tokio::join!(own, async {
+            let wait = std::time::Duration::from_secs(10);
+            tokio::time::timeout(wait, listener.accept()).await.is_ok()
+        });
+        assert!(renewed.is_none() && came, "{host}: no request came");
+        while asked(None).await {}
+    }
 }
 /// The places of a sign-in that an interface at an address names follow the rule
 /// of its calls, and nothing is asked of them.

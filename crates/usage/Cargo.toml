@@ -3,19 +3,22 @@ name = "ob-usage"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
-description = "The rules of the kind local.usage-7.7.r1, for the ob workspace"
+description = "The rules of the kind local.usage-7.7.r2, for the ob workspace"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
 ob-tool = { version = "=0.0.0", path = "../tool" }
-ob-usage-reader = { version = "=0.0.0", path = "../usage-reader" }
-openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-jsonata = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/openapi", rev = "f3952af617e894fc6a5671f3200d40ed47bc012f" }
+usage-plan = { version = "=0.0.0", path = "../usage-reader" }
+openbindings = { version = "=0.2.0", git = "https://github.com/openbindings/sdk", rev = "3576b548ab594e47834ba4b0615691ff7ce8413c" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt"] }
+# Usage's own two parsers, which read back the words this crate makes. At the revision of
+# the parser in crates/usage-reader/guest.
+usage-argv = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032d266a1d4fcc861e9b818", default-features = false }
+usage-lib = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032d266a1d4fcc861e9b818", default-features = false }
 
 # The program that stands in for the tool of a case.
 [[bin]]

@@ -37,7 +37,6 @@ pub fn document(source: Option<JsonRef<'_>>) -> Result<String, Refusal> {
 pub enum Input<'a> {
     Same,
     Map(Vec<Place<'a>>),
-    Expression(Cow<'a, str>),
 }
 
 /// Where a map puts a value, and which value.
@@ -58,15 +57,28 @@ pub enum At {
 pub enum Slot<'a> {
     /// A member of the input value.
     Member(Cow<'a, str>),
+    Nonempty(Cow<'a, str>),
     Const(JsonRef<'a>),
+    Whole {
+        required: bool,
+    },
+    /// A flag accompanying named or whole stdin, once even for several text inputs.
+    WithStdin(JsonRef<'a>),
+}
+
+/// A fixed location in decoded stdout, optionally paired with the terminal exit.
+#[derive(Debug, Default)]
+pub struct Output<'a> {
+    pub pointer: Option<Cow<'a, str>>,
+    pub receipt: bool,
+    pub omit_empty_text: bool,
 }
 
 /// Which exit statuses other than 0 are answers.
 #[derive(Debug)]
-pub enum Answers<'a> {
+pub enum Answers {
     None,
     These(Vec<u64>),
-    Expression(Cow<'a, str>),
 }
 
 /// A binding's data, each member in the form it must have.
@@ -78,11 +90,12 @@ pub struct Data<'a> {
     pub stdin: Option<Framing>,
     pub stdout: Option<Framing>,
     pub input: Input<'a>,
-    pub output: Option<Cow<'a, str>>,
-    pub failure: Answers<'a>,
+    pub closed: bool,
+    pub output: Output<'a>,
+    pub failure: Answers,
 }
 
-const INPUT: &str = "a map or a JSONata expression";
+const INPUT: &str = "a native placement map";
 
 impl<'a> Data<'a> {
     pub fn read(data: Option<JsonRef<'a>>) -> Result<Self, Refusal> {
@@ -92,7 +105,8 @@ impl<'a> Data<'a> {
             stdin: None,
             stdout: None,
             input: Input::Same,
-            output: None,
+            closed: false,
+            output: Output::default(),
             failure: Answers::None,
         };
         let Some(data) = data else {
@@ -122,6 +136,12 @@ impl<'a> Data<'a> {
     fn take(&mut self, name: &str, value: JsonRef<'a>) -> Result<(), Refusal> {
         let text = || value.as_str().ok_or(());
         match name {
+            "input" | "output" | "failure" if value.as_str().is_some() => {
+                return Err(must_be(
+                    name,
+                    "a native declaration. Embedded programs are retired",
+                ));
+            }
             "command" => {
                 let allowed =
                     "one or more command names, in a list or with single spaces between them";
@@ -133,24 +153,16 @@ impl<'a> Data<'a> {
             }
             "stdinFraming" => self.stdin = Some(framing(name, value)?),
             "stdoutFraming" => self.stdout = Some(framing(name, value)?),
-            "input" if value.members().is_some() => self.input = Input::Map(map(value)?),
-            "input" => self.input = Input::Expression(expression(name, value, INPUT)?),
-            "output" if value.members().is_some() => {
-                let message = "a map is not supported for output: use a JSONata expression";
-                return Err(Refusal::new(Class::Excluded, message));
+            "input" => {
+                self.input = Input::Map(map(value)?);
+                self.closed = value.get("closed").is_some();
             }
-            "output" => {
-                self.output = Some(expression(name, value, "a JSONata expression")?);
-            }
+            "output" => self.output = output(value)?,
             "failure" => {
-                let allowed = "a list of exit statuses above 0 or a JSONata expression";
-                self.failure = match value.elements() {
-                    None => Answers::Expression(expression(name, value, allowed)?),
-                    Some(elements) => {
-                        let statuses = elements.map(status).collect::<Option<Vec<_>>>();
-                        Answers::These(statuses.ok_or_else(|| must_be(name, allowed))?)
-                    }
-                };
+                let statuses = value.elements().and_then(|xs| xs.map(status).collect());
+                self.failure = Answers::These(
+                    statuses.ok_or_else(|| must_be(name, "a list of positive exit codes"))?,
+                );
             }
             _ if name.starts_with("x-") => {}
             _ => return Err(unread(name)),
@@ -177,13 +189,31 @@ impl<'a> Data<'a> {
     /// Refuse what cannot be said of an output that is used while the tool
     /// still runs.
     pub fn check_reading(&self, reading: &Reading<'_>) -> Result<(), Refusal> {
-        match (reading.framing, &self.failure) {
-            (Framing::Jsonl, Answers::Expression(_)) => {
-                let message = "an expression is not supported for failure when the output is JSON Lines: use a list of exit statuses";
-                Err(Refusal::new(Class::Excluded, message))
-            }
-            _ => Ok(()),
+        if self.output.omit_empty_text && reading.framing != Framing::Text {
+            return Err(Refusal::new(
+                Class::Unusable,
+                "only text output has an empty text framing option",
+            ));
         }
+        if reading.framing == Framing::Text
+            && self
+                .output
+                .pointer
+                .as_deref()
+                .is_some_and(|p| !p.is_empty())
+        {
+            return Err(Refusal::new(
+                Class::Unusable,
+                "text stdout has no children. Select the root or omit the pointer",
+            ));
+        }
+        if reading.framing == Framing::Jsonl && self.output.receipt {
+            return Err(Refusal::new(
+                Class::Unusable,
+                "a live line has no terminal exit status",
+            ));
+        }
+        Ok(())
     }
 
     /// The input members that a map names.
@@ -191,9 +221,12 @@ impl<'a> Data<'a> {
         let Input::Map(places) = &self.input else {
             return None;
         };
+        if places.iter().any(|p| matches!(p.slot, Slot::Whole { .. })) {
+            return None;
+        }
         let names = places.iter().filter_map(|place| match &place.slot {
-            Slot::Member(name) => Some(&**name),
-            Slot::Const(_) => None,
+            Slot::Member(name) | Slot::Nonempty(name) => Some(&**name),
+            _ => None,
         });
         Some(names.collect())
     }
@@ -206,11 +239,11 @@ impl<'a> Data<'a> {
         let here = |place: &&Place<'_>| match &place.at {
             At::Flag(name) => at.strip_prefix("flags.") == Some(name),
             At::Arg(name) => at.strip_prefix("args.") == Some(name),
-            At::Stdin => false,
+            At::Stdin => at == "stdin",
         };
         match &places.iter().find(here)?.slot {
-            Slot::Member(name) => Some(name),
-            Slot::Const(_) => None,
+            Slot::Member(name) | Slot::Nonempty(name) => Some(name),
+            _ => None,
         }
     }
 }
@@ -229,17 +262,24 @@ fn names(value: JsonRef<'_>) -> Option<Vec<String>> {
 
 fn map(map: JsonRef<'_>) -> Result<Vec<Place<'_>>, Refusal> {
     let shape = || must_be("input", INPUT);
+    if map.members().is_none() {
+        return Err(shape());
+    }
     let mut places = Vec::new();
     let mut rest = false;
     for group in map.members().into_iter().flatten() {
         let (name, value) = (name(group.name), group.value);
         let at = match &*name {
+            "closed" if value.as_bool() == Some(true) => continue,
             "stdin" if value.as_str().as_deref() == Some("*") => {
                 rest = true;
                 continue;
             }
             "stdin" => {
                 let slot = slot(value).ok_or_else(shape)?;
+                if matches!(slot, Slot::Nonempty(_)) {
+                    return Err(shape());
+                }
                 places.push(Place {
                     at: At::Stdin,
                     slot,
@@ -262,12 +302,52 @@ fn map(map: JsonRef<'_>) -> Result<Vec<Place<'_>>, Refusal> {
         let message = "\"*\" is not supported for stdin: name one member of the input";
         return Err(Refusal::new(Class::Excluded, message));
     }
+    let pipe = places.iter().any(|p| {
+        matches!(p.at, At::Stdin) && matches!(p.slot, Slot::Whole { .. } | Slot::Member(_))
+    });
+    if map.get("closed").is_some()
+        && (!places
+            .iter()
+            .any(|p| matches!(p.slot, Slot::Member(_) | Slot::Nonempty(_)))
+            || places.iter().any(|p| matches!(p.slot, Slot::Whole { .. })))
+    {
+        return Err(must_be(
+            "closed",
+            "a closed map with named places and no whole place",
+        ));
+    }
+    for place in &places {
+        if matches!(place.slot, Slot::WithStdin(_)) && (!pipe || !matches!(place.at, At::Flag(_))) {
+            return Err(must_be(
+                "withStdin",
+                "a flag accompanying named or whole stdin",
+            ));
+        }
+    }
     Ok(places)
 }
 
 fn slot(value: JsonRef<'_>) -> Option<Slot<'_>> {
     if let Some(name) = value.as_str() {
         return Some(Slot::Member(name));
+    }
+    if value.get("whole").and_then(JsonRef::as_bool) == Some(true) {
+        let required = value.get("required");
+        if value.len()? != 1 + usize::from(required.is_some()) {
+            return None;
+        }
+        return Some(Slot::Whole {
+            required: match required {
+                Some(v) => v.as_bool()?,
+                None => false,
+            },
+        });
+    }
+    if value.get("nonempty").and_then(JsonRef::as_bool) == Some(true) && value.len() == Some(2) {
+        return Some(Slot::Nonempty(value.get("member")?.as_str()?));
+    }
+    if let Some(v) = value.get("withStdin") {
+        return (value.len() == Some(1)).then_some(Slot::WithStdin(v));
     }
     let constant = value.get("const")?;
     (value.len() == Some(1)).then_some(Slot::Const(constant))
@@ -287,17 +367,44 @@ fn framing(name: &str, value: JsonRef<'_>) -> Result<Framing, Refusal> {
     }
 }
 
-fn expression<'a>(name: &str, value: JsonRef<'a>, allowed: &str) -> Result<Cow<'a, str>, Refusal> {
-    use openbindings_jsonata::Error;
-    let text = value.as_str().ok_or_else(|| must_be(name, allowed))?;
-    openbindings_jsonata::check(&text).map_err(|error| match error {
-        Error::Syntax => {
-            let message = format!("{name} is not a JSONata expression: it cannot be read as one");
-            Refusal::new(Class::NotValid, message)
+fn output(value: JsonRef<'_>) -> Result<Output<'_>, Refusal> {
+    let bad = || {
+        must_be(
+            "output",
+            "a receipt or a single JSON Pointer on decoded stdout",
+        )
+    };
+    if value.len() == Some(1) && value.get("omitEmptyText").and_then(JsonRef::as_bool) == Some(true)
+    {
+        return Ok(Output {
+            omit_empty_text: true,
+            ..Output::default()
+        });
+    }
+    let mut result = Output::default();
+    for entry in value.members().ok_or_else(bad)? {
+        match name(entry.name).as_str() {
+            "receipt" if entry.value.as_bool() == Some(true) => result.receipt = true,
+            "pointer" => {
+                let pointer = entry.value.as_str().ok_or_else(bad)?;
+                if !pointer.is_empty() && !pointer.starts_with('/') {
+                    return Err(bad());
+                }
+                let mut bytes = pointer.bytes();
+                while let Some(b) = bytes.next() {
+                    if b == b'~' && !matches!(bytes.next(), Some(b'0' | b'1')) {
+                        return Err(bad());
+                    }
+                }
+                result.pointer = Some(pointer);
+            }
+            _ => return Err(bad()),
         }
-        error => Refusal::new(Class::NotSupported, format!("{name}: {error}")),
-    })?;
-    Ok(text)
+    }
+    if !result.receipt && result.pointer.is_none() {
+        return Err(bad());
+    }
+    Ok(result)
 }
 
 /// A whole number from 1 up. One past every real status matches none.

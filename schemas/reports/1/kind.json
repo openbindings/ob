@@ -316,7 +316,7 @@
       }
     },
     "cause": {
-      "description": "Why the delegate could not be asked: ob's sentence, with any words it relays.",
+      "description": "Why the registered provider could not be asked: ob's sentence, with any words it relays.",
       "type": "string",
       "minLength": 1
     },

@@ -17,11 +17,15 @@ pub(crate) fn several_outputs(edition: Edition, binding: &Binding) -> Option<boo
     }
     let series = match data.get("responseMedia") {
         // The call fails with a success of any other type (OA31-117).
-        Some(media) => is_series(&media.as_str()?),
+        Some(_) if edition == Edition::Swagger20 => {
+            let responses = declared(edition, binding)?;
+            decide(edition, &responses, records)
+        }
+        Some(media) => is_series(edition, &media.as_str()?),
         None => {
             let plain = (edition != Edition::Swagger20).then(|| plainly_declared(binding));
             let declared = plain.flatten().or_else(|| declared(edition, binding))?;
-            decide(&declared, records)
+            decide(edition, &declared, records)
         }
     };
     // What `failure` reads gives one value, whatever a success gives (OA31-046).
@@ -31,7 +35,7 @@ pub(crate) fn several_outputs(edition: Edition, binding: &Binding) -> Option<boo
 /// The status of each response, and the media types that it declares.
 type Declared = Vec<(String, Vec<String>)>;
 
-fn decide(responses: &Declared, records: bool) -> Option<bool> {
+fn decide(edition: Edition, responses: &Declared, records: bool) -> Option<bool> {
     let named = |name: &str| responses.iter().find(|(status, _)| status == name);
     // The code itself comes before its range, and `default` covers the rest (OA31-105).
     let answers = (200..300).filter_map(|status: u16| {
@@ -44,7 +48,7 @@ fn decide(responses: &Declared, records: bool) -> Option<bool> {
         // These have no content (OA31-119).
         .filter(|(status, _)| !matches!(status, 204 | 205))
         .flat_map(|(_, media)| media)
-        .map(|media| is_series(media));
+        .map(|media| is_series(edition, media));
     let Some(first) = kinds.next() else {
         // Whoever asks for records expects content that is not declared.
         return (!records).then_some(false);
@@ -54,10 +58,13 @@ fn decide(responses: &Declared, records: bool) -> Option<bool> {
 
 /// Whether content of this type is read item by item. None for a range that has such
 /// types and others.
-fn is_series(media: &str) -> Option<bool> {
+fn is_series(edition: Edition, media: &str) -> Option<bool> {
     let essence = super::forms::essence(media);
     match &*essence {
-        "*/*" | "application/*" | "text/*" => None,
+        // Even a range such as model/* can contain a +json-seq
+        // subtype and an ordinary value. The received subtype decides.
+        range if range.ends_with("/*") => None,
+        "multipart/mixed" if edition == Edition::OpenApi32 => Some(true),
         "text/event-stream"
         | "application/jsonl"
         | "application/x-ndjson"
@@ -121,17 +128,27 @@ fn declared(edition: Edition, binding: &Binding) -> Option<Declared> {
         let listed: Vec<String> = (listed.into_iter().flatten())
             .filter_map(|media| Some(media.as_str()?.to_owned()))
             .collect();
+        let data = binding.data()?;
+        let selected = data.get("responseMedia").and_then(JsonRef::as_str);
         let responses = responses.map(|(status, response)| {
-            let schema = response.target.get("schema");
-            let is_file = |it: &Value| it.get("type").is_some_and(|it| it.as_str() == Some("file"));
-            let media = match schema {
-                None => vec![],
-                Some(schema) if is_file(&schema) => vec!["application/octet-stream".into()],
-                Some(_) => listed.clone(),
+            let file = openbindings_openapi::swagger_file_response(
+                &description,
+                &response.target,
+                &Cancellation::default(),
+            )
+            .ok()?;
+            let media = if file {
+                vec!["application/octet-stream".into()]
+            } else if let Some(media) = selected.as_deref() {
+                vec![media.to_owned()]
+            } else if response.target.get("schema").is_none() {
+                vec![]
+            } else {
+                listed.clone()
             };
-            (status, media)
+            Some((status, media))
         });
-        return Some(responses.collect());
+        return responses.collect();
     }
     let responses = responses.map(|(status, response)| {
         let content = response.target.get("content");
@@ -156,6 +173,7 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
             Edition::Swagger20 => {
                 document = json!({"swagger": "2.0", "info": {"title": "t", "version": "1"},
                     "paths": {"/log": {"get": {"responses": responses}}}});
+                document["definitions"] = json!({"download":{"type":"file"}});
                 if let Some(produces) = more.get("produces") {
                     document["produces"] = produces.clone();
                 }
@@ -192,6 +210,18 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
     for (responses, media, expected) in [
         (json!({"200": with(&[json])}), None, Some(false)),
         (
+            json!({"200":with(&["Multipart/Mixed; boundary=z"])}),
+            None,
+            Some(true),
+        ),
+        (json!({"200":with(&["multipart/*"])}), None, None),
+        (json!({"200":with(&["multipart/mixed",json])}), None, None),
+        (
+            json!({"200":with(&["multipart/mixed",json])}),
+            Some("multipart/mixed"),
+            Some(true),
+        ),
+        (
             json!({"200": with(&["Text/Event-Stream; charset=utf-8"])}),
             None,
             Some(true),
@@ -208,7 +238,18 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
             None,
         ),
         (json!({"200": with(&["application/*"])}), None, None),
-        (json!({"200": with(&["image/*"])}), None, Some(false)),
+        (json!({"200": with(&["image/*"])}), None, None),
+        (json!({"200": with(&["model/*"])}), None, None),
+        (
+            json!({"200": with(&["model/example+json-seq"])}),
+            None,
+            Some(true),
+        ),
+        (
+            json!({"200": with(&["model/example+json"])}),
+            None,
+            Some(false),
+        ),
         // Any other answer than that one fails.
         (
             json!({"200": with(&[json, events])}),
@@ -284,6 +325,17 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
         }
     }
 
+    for edition in [Edition::OpenApi30, Edition::OpenApi31] {
+        assert_eq!(
+            says(
+                edition,
+                &json!({"200":with(&["multipart/mixed"])}),
+                &json!({"responseRecords":true}),
+                false
+            ),
+            Some(false)
+        );
+    }
     // Every code from 200 to 299 leaves `default` only errors too.
     let mut all: serde_json::Map<_, _> = (200..300)
         .map(|status| (status.to_string(), with(&[events])))
@@ -374,4 +426,19 @@ fn what_is_declared_says_whether_a_call_gives_a_series() {
         let found = says(Edition::Swagger20, responses, &more, true);
         assert_eq!(found, expected, "{responses} {produces}");
     }
+
+    let selected = json!({"responseRecords":true,"responseMedia":"application/x-ndjson","produces":["application/x-ndjson"]});
+    for schema in [
+        json!({"type":"file"}),
+        json!({"$ref":"#/definitions/download"}),
+    ] {
+        let files = json!({"200":{"description":"d","schema":schema}});
+        assert_eq!(
+            says(Edition::Swagger20, &files, &selected, true),
+            Some(false)
+        );
+    }
+    assert_eq!(says(Edition::Swagger20, &text, &selected, true), Some(true));
+    let either = json!({"200":answer("file"),"201":answer("string")});
+    assert_eq!(says(Edition::Swagger20, &either, &selected, true), None);
 }

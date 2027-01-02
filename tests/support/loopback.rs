@@ -10,7 +10,7 @@
 pub(crate) mod programs;
 
 use crate::run::Run;
-use programs::{press_ctrl_c, python, support};
+use programs::press_ctrl_c;
 use serde_json::{Value, json};
 use std::{
     env,
@@ -68,8 +68,7 @@ pub(crate) fn writes() {
 
 /// Counts a command that a call of ob enters, and does to it what the record
 /// asks: `hold` holds it for as long as it is there, `crash`, `overflow` and
-/// `memory` end it, and with `gives-up` it is one that gave up on a stop. The next call itself takes `hold-call`, once it has read its
-/// registration and before anything else, and is held while `held` is there.
+/// `memory` end it, and with `gives-up` it is one that gave up on a stop. The next call itself takes `hold-call`, after resolving its words, and is held while `held` is there.
 pub(crate) fn entered(words: &[OsString], run: &Run) {
     let Some(record) = env::var_os(RECORD).map(PathBuf::from) else {
         return;
@@ -77,8 +76,19 @@ pub(crate) fn entered(words: &[OsString], run: &Run) {
     if env::var_os(BESIDE).is_some() {
         return;
     }
+    if record.join("bound-starts").exists() {
+        // Keep a broken carrier from launching an unbounded test. The
+        // wrapper records the outer process and at most eight children.
+        assert!(
+            fs::read_to_string(record.join("starts"))
+                .unwrap()
+                .lines()
+                .count()
+                <= 9
+        );
+    }
     // The call itself.
-    if run.is_process() && env::var_os(ob_tool::DEPTH).is_none() {
+    if run.is_process() && ob_tool::inside() == 0 {
         hold(&record, "hold-call");
         return;
     }
@@ -248,11 +258,6 @@ cmd "show" {
   flag "-F --format <format>"
   arg "<obi>"
 }
-cmd "runtime" {
-  cmd "validate-document" {
-    output "json" framing="json"
-  }
-}
 "#;
 
 const GOOD: &str = r#"{"openbindings":"0.2.0","operations":{}}"#;
@@ -263,17 +268,19 @@ fn obi() -> Value {
     json!({
         "openbindings": "0.2.0",
         "operations": {"check": {}, "strict": {}, "public": {}, "files": {}, "show": {}, "lines": {}, "with": {}},
-        "sources": {"runtime": {"kind": "local.usage-7.7.r1", "data": {"document": USAGE}}},
+        "sources": {"runtime": {"kind": "local.usage-7.7.r2", "data": {"document": USAGE}}},
         "bindings": {
             "check.run": binding("check", json!({
-                "command": "runtime validate-document",
-                "input": {"stdin": "document"},
+                "command": "validate",
+                "format": "json",
+                "input": {"args": {"obi": {"const": ["-"]}}, "stdin": "document"},
                 "failure": [1, 3, 4],
             })),
             // An exit status other than 0 is a failure here.
             "strict.run": binding("strict", json!({
-                "command": "runtime validate-document",
-                "input": {"stdin": "document"},
+                "command": "validate",
+                "format": "json",
+                "input": {"args": {"obi": {"const": ["-"]}}, "stdin": "document"},
             })),
             // The same check by the command for people.
             "public.run": binding("public", json!({
@@ -291,7 +298,10 @@ fn obi() -> Value {
             "with.run": binding("with", json!({
                 "command": "validate",
                 "format": "json",
-                "input": "{\"flags\": flags, \"args\": {\"obi\": [\"-\"]}, \"stdin\": document}",
+                "input": {
+                    "flags": {"examples":"examples", "operation":"operation", "quiet":"quiet"},
+                    "args":{"obi":{"const":["-"]}}, "stdin":"document"
+                },
                 "failure": [1, 3, 4],
             })),
             "show.run": binding("show", json!({
@@ -485,11 +495,6 @@ esac"#
         }
         command
     }
-    /// The path of a test that needs the system's own programs too.
-    fn search_path(&self) -> OsString {
-        let folders = programs::FOLDERS.iter().map(PathBuf::from);
-        env::join_paths([self.at("own")].into_iter().chain(folders)).unwrap()
-    }
     fn command(&self, by: By, obi: &str, rest: &[&str]) -> Command {
         self.ob(by, &[&["invoke", obi], rest].concat())
     }
@@ -499,17 +504,11 @@ esac"#
     fn press_ctrl_c(&self, call: &Child) {
         press_ctrl_c(&self.at(""), call.id());
     }
-    /// Does what prepares a test, which calls nothing but the runtime itself.
+    /// Fixture setup runs no tool.
     #[track_caller]
     fn does(&self, words: &[&str]) {
         let done = self.left(self.ob(By::Itself, words).spawn().unwrap());
-        let own = |(by, run): &(String, String)| {
-            by == "memory" && run.starts_with(r#"["runtime", "call", "#)
-        };
-        assert!(
-            done.code == Some(0) && done.runs.iter().all(own),
-            "{done:?}"
-        );
+        assert!(done.code == Some(0) && done.runs.is_empty(), "{done:?}");
     }
     fn call(&self, by: By, obi: &str, rest: &[&str]) -> Left {
         self.left(self.command(by, obi, rest).spawn().unwrap())
@@ -629,7 +628,9 @@ fn a_runtime_operation_gives_the_same_either_way() {
         json!({"quiet": true}),
     ] {
         for document in [GOOD, BAD, held] {
-            let input = json!({"document": document, "flags": flags}).to_string();
+            let mut input = flags.clone();
+            input["document"] = json!(document);
+            let input = input.to_string();
             desk.same(RUNTIME, &["with", "--input", &input], 1);
         }
     }
@@ -639,7 +640,19 @@ fn a_runtime_operation_gives_the_same_either_way() {
     for (input, code) in [(&*good, 0), (&bad, 1), ("{}", 1)] {
         for more in [&[][..], &["--context", &folder]] {
             let words = [&["strict", "--input", input][..], more].concat();
-            let ended = desk.same(RUNTIME, &words, 1);
+            let ended = if more.is_empty() {
+                desk.same(RUNTIME, &words, 1)
+            } else {
+                // A different working directory requires a process in both modes.
+                let process = desk.call(By::Process, RUNTIME, &words);
+                let automatic = desk.call(By::Itself, RUNTIME, &words);
+                for left in [&process, &automatic] {
+                    assert_eq!(left.by(), ["process"], "{left:?}");
+                    assert_eq!(left.starts_of_ob(), 1, "{left:?}");
+                }
+                assert_eq!(process, automatic);
+                automatic
+            };
             assert_eq!(ended.code, Some(code), "{ended:?}");
         }
     }
@@ -671,31 +684,25 @@ fn a_call_that_is_refused_runs_nothing_either_way() {
     assert_eq!(shown["run"]["file"], json!(desk.file("own/ob")));
     assert_eq!(
         shown["run"]["words"],
-        json!(["runtime", "validate-document"])
+        json!(["validate", "--format", "json", "-"])
     );
 }
 
 #[test]
-fn ob_asks_about_a_run_inside_itself_as_about_a_process() {
+fn an_address_cannot_run_a_program_by_either_delivery_but_a_saved_file_can() {
     let desk = Desk::new();
     let url = serve(obi().to_string());
     // From the address itself nothing runs, inside this ob either.
     let good = document(GOOD);
     let refused = desk.same(&url, &["check", "--input", &good, "--yes"], 0);
     assert_eq!(refused.code, Some(3), "{refused:?}");
-    desk.does(&["runtime", "register", "bought", &url]);
-    let bought = "interface:bought";
-    let check = ["check", "--input", &good];
-    let refused = desk.same(bought, &check, 0);
-    assert_eq!(refused.code, Some(3), "{refused:?}");
-    let shows = format!(
-        "{bought} from {url} runs a program on this computer:\n  {} runtime validate-document",
-        desk.file("own/ob").display()
-    );
-    assert!(refused.err.contains(&shows), "{refused:?}");
-    let allowed = desk.same(bought, &[&check[..], &["--yes"]].concat(), 1);
+    let bought = "bought.obi.json";
+    desk.does(&["get", &url, bought]);
+    let allowed = desk.same(bought, &["check", "--input", &good], 1);
     assert_eq!(allowed.code, Some(0), "{allowed:?}");
-    assert!(allowed.err.contains(&shows), "{allowed:?}");
+    assert!(allowed.out.contains(r#""conclusion":"conformant""#));
+    let still_remote = desk.same(&url, &["check", "--input", &good, "--yes"], 0);
+    assert_eq!(still_remote.code, Some(3), "{still_remote:?}");
 }
 
 /// Nothing of the call but what the binding says reaches the tool.
@@ -743,8 +750,8 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
         by(desk.call(By::Itself, document, &check), "memory", &[]);
     }
     let allowed = [&check[..], &["--yes"]].concat();
-    desk.does(&["runtime", "register", "bought", &url]);
-    let bought = desk.call(By::Itself, "interface:bought", &allowed);
+    desk.does(&["get", &url, "bought.obi.json"]);
+    let bought = desk.call(By::Itself, "bought.obi.json", &allowed);
     by(bought, "memory", &[]);
 
     // A copy under another name and under ob's own, and links to ob's file: named
@@ -777,7 +784,7 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
     }
 
     // Another version first on the path is the tool, and this ob only where the
-    // caller says so. The runtime's own OBI means this ob, whatever the path.
+    // caller says so.
     desk.script("newer/ob", Does::Says(r#"{"newer":true}"#));
     desk.path = desk.at("newer").into();
     let ended = desk.call(By::Itself, RUNTIME, &check);
@@ -789,11 +796,6 @@ fn only_the_file_that_ob_runs_from_is_this_ob() {
     let own = desk.context(&json!({"program": desk.file("own/ob")}));
     let call = [&check[..], &["--context", &own]].concat();
     by(desk.call(By::Itself, RUNTIME, &call), "memory", &[]);
-    desk.same(
-        "interface:runtime",
-        &["validateDocument", "--input", &good],
-        1,
-    );
 }
 
 /// A file that was replaced or removed since ob started is not what ob runs from.
@@ -954,77 +956,14 @@ fn a_call_says_how_its_tool_runs_and_why() {
     }
 }
 
-/// ob's own operations that only read, as the runtime's own OBI has them. One
-/// that changes something keeps its process.
-#[test]
-fn the_runtime_s_own_operations_give_the_same_either_way() {
-    let desk = Desk::new();
-    desk.does(&["runtime", "register", "one", RUNTIME]);
-    for (rest, runs) in [
-        (&["listInterfaces"][..], 1),
-        (&["listBundledInterfaces"], 1),
-        (
-            &["getBundledInterface", "--input", r#"{"name":"documents"}"#],
-            1,
-        ),
-        (&["getBundledInterface", "--input", r#"{"name":"none"}"#], 1),
-        (&["getBundledInterface", "--input", r#"{"name":1}"#], 1),
-    ] {
-        let ended = desk.same("interface:runtime", rest, runs);
-        assert_ne!(ended.code, Some(2), "{ended:?}");
-    }
-    let remove = ["removeInterface", "--input", r#"{"name":"one"}"#];
-    let ended = desk.call(By::Itself, "interface:runtime", &remove);
-    assert_eq!(
-        (ended.code, ended.by(), ended.starts_of_ob()),
-        (Some(0), vec!["process"], 1)
-    );
-}
-
-/// Each command that manages what is registered calls the one operation that it
-/// stands for, once and in memory, whatever a call from outside would get. It
-/// needs no program file of ob, so it works where nobody knows that file.
-#[test]
-fn a_command_for_people_calls_one_operation_of_the_runtime() {
-    let desk = Desk::new();
-    desk.does(&["runtime", "register", "one", RUNTIME]);
-    for lost in [false, true] {
-        for by in [By::Itself, By::Process] {
-            desk.does(&["runtime", "expose", "one", "--at", "a b"]);
-            for (words, operation, code) in [
-                (&["list"][..], "listInterfaces", 0),
-                (&["show", "one"], "getInterface", 0),
-                (&["show", "none"], "getInterface", 2),
-                (&["unexpose", "one", "--at", "a b"], "removeExposure", 0),
-                (&["unexpose", "one", "--at", "a b"], "removeExposure", 0),
-                (&["remove", "none"], "removeInterface", 0),
-            ] {
-                let mut call = desk.ob(by, &[&["runtime"], words].concat());
-                if lost {
-                    call.env(LOST, "yes");
-                }
-                let ended = desk.left(call.spawn().unwrap());
-                let run = format!(
-                    "{:?} in {}",
-                    ["runtime", "call", operation],
-                    desk.at("").components().collect::<PathBuf>().display()
-                );
-                assert_eq!(ended.runs, [("memory".to_owned(), run)], "{ended:?}");
-                assert!(ended.starts.is_empty(), "{ended:?}");
-                assert_eq!(ended.code, Some(code), "{ended:?}");
-            }
-        }
-    }
-}
-
 /// An interface whose tool is a program of its own, and one that calls the
-/// commands that two registrations of it have.
+/// commands of two that have it, `one` and `two`.
 fn acme() -> Value {
     let binding = |operation: &str, data: Value| json!({"operation": operation, "source": "tool", "data": data});
     json!({
         "openbindings": "0.2.0",
         "operations": {"list": {}, "echo": {}, "feed": {}, "fails": {}, "meet": {}},
-        "sources": {"tool": {"kind": "local.usage-7.7.r1", "data": {"document": r#"
+        "sources": {"tool": {"kind": "local.usage-7.7.r2", "data": {"document": r#"
 name "acme"
 bin "acme"
 cmd "list" { output "json" framing="json"; }
@@ -1035,7 +974,7 @@ cmd "meet" { output "json" framing="json"; }
 "#}}},
         "bindings": {
             "list.tool": binding("list", json!({"command": "list"})),
-            "echo.tool": binding("echo", json!({"command": "echo", "stdinFraming": "json", "input": "{\"stdin\": $}"})),
+            "echo.tool": binding("echo", json!({"command": "echo", "stdinFraming": "json", "input": {"stdin":{"whole":true}}})),
             "feed.tool": binding("feed", json!({"command": "feed"})),
             "fails.tool": binding("fails", json!({"command": "fails"})),
             "meet.tool": binding("meet", json!({"command": "meet"})),
@@ -1043,10 +982,14 @@ cmd "meet" { output "json" framing="json"; }
     })
 }
 fn caller() -> Value {
+    caller_of(ONE)
+}
+/// The same, with the argument by which `ob invoke` gets the interface `one`.
+fn caller_of(one: &str) -> Value {
     let mut operations = json!({"named.list": {}, "named.native": {}});
-    // Not by a path, but as ob invoke with the name.
+    // Not as a command of its own, but by ob invoke.
     let named = |operation: &str, native: bool| {
-        let args = json!({"obi": {"const": "interface:one"}, "operation": {"const": "list"}});
+        let args = json!({"obi": {"const": one}, "operation": {"const": "list"}});
         let input = json!({"args": args, "flags": {"native": {"const": native}}});
         json!({"operation": operation, "source": "ob", "data": {"command": "invoke", "input": input}})
     };
@@ -1081,7 +1024,7 @@ fn caller() -> Value {
             let operation = format!("{at}.{name}");
             let mut data = json!({"command": format!("{at} {name}")});
             if name == "echo" {
-                data["input"] = json!("{\"flags\": {\"input\": $string($)}}");
+                data["input"] = json!({"flags":{"input":"encoded"}});
             }
             if name == "echo" {
                 // The same command, whose input comes on its standard input.
@@ -1089,7 +1032,7 @@ fn caller() -> Value {
                 let data = json!({
                     "command": format!("{at} echo"),
                     "stdinFraming": "json",
-                    "input": "{\"flags\": {\"input\": \"-\"}, \"stdin\": $}",
+                    "input": {"flags":{"input":{"withStdin":"-"}},"stdin":{"whole":true}},
                 });
                 operations[&piped] = json!({});
                 bindings[format!("{piped}.ob")] =
@@ -1098,7 +1041,10 @@ fn caller() -> Value {
             if name == "feed" {
                 // The same command with options of its own.
                 let with = format!("{at}.with");
-                let data = json!({"command": format!("{at} feed"), "input": "{\"flags\": $}"});
+                let data = json!({"command": format!("{at} feed"), "input": {"flags": {
+                    "format":"format","binding":"binding","timeout":"timeout","frames":"frames",
+                    "preflight":"preflight","yes":"yes","no-input":"no-input"
+                }}});
                 operations[&with] = json!({});
                 bindings[format!("{with}.ob")] =
                     json!({"operation": with, "source": "ob", "data": data});
@@ -1120,47 +1066,52 @@ fn caller() -> Value {
         "operations": operations,
         "sources": {
             "whole": {
-                "kind": "local.usage-7.7.r1",
+                "kind": "local.usage-7.7.r2",
                 "data": {"document": usage.replace("jsonl", "json")},
             },
-            "ob": {"kind": "local.usage-7.7.r1", "data": {"document": usage}},
+            "ob": {"kind": "local.usage-7.7.r2", "data": {"document": usage}},
         },
         "bindings": bindings,
     })
 }
 const CALLER: &str = "caller.obi.json";
+const ONE: &str = "one.obi.json";
 
 impl Desk {
-    /// Two registrations of the same bytes, each with a sign-in of its own.
+    /// Two files of the same bytes, each with a shortcut and a sign-in of its own.
     fn two() -> Self {
-        let desk = Self::new();
+        let desk = Self::with_acme();
         desk.write(CALLER, &caller().to_string());
-        desk.write("acme.obi.json", &acme().to_string());
-        desk.script("own/acme", Does::Acme);
         for name in ["one", "two"] {
-            desk.does(&["runtime", "register", name, "acme.obi.json", "--at", name]);
+            desk.shortcut(name, &acme());
             desk.signs_in(name, &json!({"ACCOUNT": format!("ACCOUNT-{name}")}));
         }
         desk
     }
-    fn signs_in(&self, name: &str, environment: &Value) {
+    fn with_acme() -> Self {
+        let desk = Self::new();
+        desk.write("acme.obi.json", &acme().to_string());
+        desk.script("own/acme", Does::Acme);
+        desk
+    }
+    /// Writes the file `name.obi.json`, for which `name` stands from then on.
+    fn shortcut(&self, name: &str, document: &Value) {
+        let file = format!("{name}.obi.json");
+        self.write(&file, &document.to_string());
+        self.does(&["shortcut", "add", name, &file]);
+    }
+    fn signs_in(&self, document: &str, environment: &Value) {
         let context = self.context(&json!({"environment": environment}));
-        self.does(&[
-            "context",
-            "set",
-            &format!("interface:{name}"),
-            "tool",
-            &context,
-        ]);
+        self.does(&["context", "set", document, "tool", &context]);
     }
 }
 
-/// A command of one registered interface, called by an operation of another
-/// document: it runs once, as the registration that its words lead to.
+/// A command of one file, called by an operation of another document: it runs once,
+/// with what is stored for the file that its words lead to.
 #[test]
-fn a_registered_command_gives_the_same_either_way() {
+fn a_command_of_a_file_gives_the_same_either_way() {
     let desk = Desk::two();
-    let mut ids = Vec::new();
+    let mut runs = Vec::new();
     for name in ["one", "two"] {
         let ended = desk.same(CALLER, &[&format!("{name}.list")], 1);
         assert_eq!(
@@ -1170,12 +1121,19 @@ fn a_registered_command_gives_the_same_either_way() {
         assert_eq!(ended.out, format!("{{\"account\":\"ACCOUNT-{name}\"}}\n"));
         // The caller learns no more of the sign-in than the answer says.
         assert!(!ended.err.contains("ACCOUNT"), "{ended:?}");
-        ids.push(ended.runs[0].1.clone());
+        runs.push(ended.runs[0].1.clone());
     }
-    assert_ne!(ids[0], ids[1]);
+    assert_ne!(runs[0], runs[1]);
     let input = r#"{"a":[1,"two words",null]}"#;
     for operation in ["one.echo", "one.piped"] {
-        let ended = desk.same(CALLER, &[operation, "--input", input], 1);
+        // The flag takes JSON text as one word. The pipe takes the JSON value.
+        let flag = json!({"encoded": input}).to_string();
+        let given = if operation == "one.echo" {
+            &flag[..]
+        } else {
+            input
+        };
+        let ended = desk.same(CALLER, &[operation, "--input", given], 1);
         let expected = (Some(0), format!("{input}\n"));
         assert_eq!(
             (ended.code, ended.out),
@@ -1224,74 +1182,139 @@ fn a_registered_command_gives_the_same_either_way() {
     let ended = desk.same(CALLER, &["one.list", "--context", &own], 1);
     assert_eq!(ended.out, "{\"account\":\"ACCOUNT-one\"}\n");
     assert!(!format!("{ended:?}").contains("SECRET-1"));
-    // A command that the interface does not have, and its registration gone.
+    // A command that the file does not have, the file gone, and its shortcut.
     let ended = desk.call(By::Itself, CALLER, &["one.again"]);
     assert_eq!(
         (ended.runs.len(), &*ended.starts),
         (0, &["own/ob".to_owned()][..])
     );
     assert_ne!(ended.code, Some(0));
-    desk.does(&["runtime", "remove", "one"]);
-    let process = desk.call(By::Process, CALLER, &["one.list"]);
-    let itself = desk.call(By::Itself, CALLER, &["one.list"]);
-    assert_ne!(itself.code, Some(0));
-    assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+    let neither_runs_it = |operation: &str| {
+        let process = desk.call(By::Process, CALLER, &[operation]);
+        let itself = desk.call(By::Itself, CALLER, &[operation]);
+        assert_ne!(itself.code, Some(0));
+        assert!(!itself.starts.contains(&"own/acme".to_owned()));
+        assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+    };
+    fs::remove_file(desk.at(ONE)).unwrap();
+    neither_runs_it("one.list");
+    neither_runs_it("named.list");
+    desk.does(&["shortcut", "remove", "one"]);
+    neither_runs_it("one.list");
 }
 
-/// While the command of a registered interface is held, its words read and
-/// nothing done yet, its registration changes. The call is then of the one that
-/// it began with, or of none: no version runs with another's words, and no
-/// document with another registration's sign-in.
+/// `ob invoke` with a file, the file as the first word, and its shortcut are one
+/// call, and each runs in memory. So does one of a file that a link leads to. A
+/// name that leads each process to a file of its own does not.
 #[test]
-fn a_registered_command_is_of_the_registration_it_began_with() {
-    for (by, operation) in [By::Process, By::Itself]
-        .into_iter()
-        .flat_map(|by| ["one.list", "named.list", "named.native"].map(|operation| (by, operation)))
-    {
-        let desk = Desk::two();
-        let run = |words: &[&str], code: i32| desk.beside(words, code);
-        let held = |changes: &dyn Fn()| {
+fn a_file_is_the_same_by_each_of_its_names() {
+    let desk = Desk::two();
+    link(&desk.at(ONE), &desk.at("linked.obi.json"));
+    let whole = desk.at(ONE).into_os_string().into_string().unwrap();
+    let command = |file: &str| vec![file.to_owned(), "list".into()];
+    let by_invoke = |file: &str| vec!["invoke".to_owned(), file.to_owned(), "list".into()];
+    let one = "{\"account\":\"ACCOUNT-one\"}\n";
+    for (words, out) in [
+        (command("one"), one),
+        (command(ONE), one),
+        (command("./one.obi.json"), one),
+        (command("sub/../one.obi.json"), one),
+        (command(&whole), one),
+        (by_invoke("one"), one),
+        (by_invoke(ONE), one),
+        (by_invoke(&whole), one),
+        // What is stored belongs to the path.
+        (command("linked.obi.json"), "{\"account\":\"\"}\n"),
+        (by_invoke("linked.obi.json"), "{\"account\":\"\"}\n"),
+    ] {
+        desk.write("words.obi.json", &runs_ob(&words).to_string());
+        let ended = desk.same("words.obi.json", &["go"], 1);
+        assert_eq!((ended.code, &*ended.out), (Some(0), out), "{words:?}");
+        assert_eq!(ended.starts, ["own/acme"], "{words:?}");
+    }
+    #[cfg(unix)]
+    for file in ["/dev/stdin", "/dev/fd/0", "own.obi.json"] {
+        if file == "own.obi.json" {
+            link(Path::new("/dev/stdin"), &desk.at(file));
+        }
+        desk.write("words.obi.json", &runs_ob(&by_invoke(file)).to_string());
+        // This ob's own input is a file, and what it starts has none.
+        let [process, itself] = [By::Process, By::Itself].map(|by| {
+            let mut call = desk.command(by, "words.obi.json", &["go"]);
+            call.stdin(fs::File::open(desk.at(ONE)).unwrap());
+            desk.left(call.spawn().unwrap())
+        });
+        assert_ne!(itself.code, Some(0), "{file}: {itself:?}");
+        assert_eq!(itself.by(), ["process"], "{file}: {itself:?}");
+        assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
+    }
+}
+/// A document whose operation `go` is ob with these words.
+fn runs_ob(words: &[String]) -> Value {
+    let commands = words[..words.len() - 1].iter();
+    let opens = commands.map(|word| format!("cmd {} {{ ", json!(word)));
+    let last = json!(words.last().unwrap());
+    let usage = format!(
+        "name \"ob\"\nbin \"ob\"\n{}cmd {last} {{ output \"json\" framing=\"json\"; }}{}\n",
+        opens.collect::<String>(),
+        "; }".repeat(words.len() - 1)
+    );
+    json!({
+        "openbindings": "0.2.0", "operations": {"go": {}},
+        "sources": {"ob": {"kind": "local.usage-7.7.r2", "data": {"document": usage}}},
+        "bindings": {"go.ob": {
+            "operation": "go", "source": "ob", "data": {"command": words.join(" ")}
+        }}
+    })
+}
+
+/// While the command of a file is held, its words read and nothing done yet, the
+/// file changes. The call is of the file that its words were read with, by either
+/// way. A fresh invocation reads the edited file and refuses to give
+/// the changed command a sign-in stored for its predecessor.
+#[test]
+fn a_command_of_a_file_is_of_the_file_it_began_with() {
+    let mut newer = acme();
+    newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
+    for (operation, code) in [("one.list", 0), ("named.list", 1)] {
+        let [process, itself] = [By::Process, By::Itself].map(|by| {
+            let desk = Desk::two();
             desk.write("record/hold", "");
             let call = desk.command(by, CALLER, &[operation]).spawn().unwrap();
             wait(|| desk.entered());
-            changes();
+            desk.write(ONE, &newer.to_string());
             fs::remove_file(desk.at("record/hold")).unwrap();
             let left = desk.left(call);
-            // ob does a command with --native in a process of its own.
-            let delivery = match by {
-                By::Itself if operation != "named.native" => "memory",
-                _ => "process",
-            };
-            assert_eq!(left.by(), [delivery], "{left:?}");
+            assert_eq!(left.code, Some(code), "{operation}: {left:?}");
+            let next = desk.call(by, CALLER, &[operation]);
+            assert_eq!(next.code, Some(1), "{next:?}");
+            assert!(next.err.contains("was not given for this call"), "{next:?}");
+            assert!(!next.starts.iter().any(|program| program == "own/acme"));
+            assert!(!next.err.contains("ACCOUNT-one"));
+            // A new sign-in for the edited command can go to it.
+            desk.signs_in("one", &json!({"ACCOUNT": "ACCOUNT-reviewed"}));
+            let reviewed = desk.call(by, CALLER, &[operation]);
+            assert!(
+                reviewed.err.contains("no such ACCOUNT-reviewed"),
+                "{reviewed:?}"
+            );
             left
-        };
-        let ran = |left: &Left| left.starts.iter().any(|file| file == "own/acme");
-
-        // An update: the same tool and sign-in, and another command of it.
-        let mut newer = acme();
-        newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
-        desk.write("newer.obi.json", &newer.to_string());
-        let left = held(&|| desk.updates("one", "newer.obi.json"));
-        assert_eq!(left.code, Some(0), "{left:?}");
-        assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n");
-        let next = desk.call(by, CALLER, &["one.list"]);
-        assert_eq!((next.code, ran(&next)), (Some(1), true), "{next:?}");
-        assert!(next.err.contains("no such ACCOUNT-one"), "{next:?}");
-
-        // Another registration of the same name and bytes, with a sign-in.
-        let left = held(&|| {
-            run(&["runtime", "remove", "one"], 0);
-            let register = ["runtime", "register", "one", "newer.obi.json"];
-            run(&[&register[..], &["--at", "one"]].concat(), 0);
-            let context = desk.context(&json!({"environment": {"ACCOUNT": "ACCOUNT-late"}}));
-            run(&["context", "set", "interface:one", "tool", &context], 0);
         });
-        assert!(left.code != Some(0) && !ran(&left), "{left:?}");
-        let gone = "interface:one was removed after this call began, and another registration has the name now";
-        assert!(left.err.contains(gone), "{left:?}");
-        assert!(!format!("{left:?}").contains("ACCOUNT-late"), "{left:?}");
-        let next = desk.call(by, CALLER, &["one.list"]);
-        assert!(next.err.contains("no such ACCOUNT-late"), "{next:?}");
+        assert_eq!(
+            (process.by(), itself.by()),
+            (vec!["process"], vec!["memory"])
+        );
+        for left in [&process, &itself] {
+            let refused = left.err.contains("was not given for this call");
+            assert_eq!(refused, code == 1, "{operation}: {left:?}");
+            assert_eq!(
+                left.starts.iter().any(|program| program == "own/acme"),
+                code == 0
+            );
+            assert!(!left.err.contains("ACCOUNT-one"));
+            let old = left.out == "{\"account\":\"ACCOUNT-one\"}\n";
+            assert_eq!(old, code == 0, "{operation}: {left:?}");
+        }
     }
 }
 
@@ -1305,16 +1328,7 @@ impl Desk {
         assert_eq!(done.status.code(), Some(code), "{words:?}: {err}");
         err
     }
-    /// Accepts the update of a registration to the document in `file`.
-    fn updates(&self, name: &str, file: &str) {
-        let update = ["runtime", "update", name, file];
-        let offered = self.beside(&update, 3);
-        let digest = offered.split_once("--accept ").unwrap().1;
-        let digest = digest.split_whitespace().next().unwrap();
-        self.beside(&[&update[..], &["--accept", digest]].concat(), 0);
-    }
-    /// A call that is held once it has read its registration, until `changes`
-    /// are made.
+    /// Hold a command after argument resolution. A file command has read its file.
     fn held(&self, words: &[&str], changes: impl Fn()) -> Left {
         self.held_at("hold-call", words, changes)
     }
@@ -1328,76 +1342,41 @@ impl Desk {
     }
 }
 
-/// The tool of the interface that ob ships is this ob for a call that read it as
-/// it is shipped, whatever becomes of the registration, and never the `ob` that
-/// is first in `PATH`, which would get what is stored for it.
-#[test]
-fn an_open_call_keeps_its_program() {
-    let mut desk = Desk::new();
-    desk.script("other/ob", Does::Says(r#"{"other":"$TOKEN"}"#));
-    desk.path = env::join_paths([desk.at("other"), desk.at("own")]).unwrap();
-    let context = desk.context(&json!({"environment": {"TOKEN": "k-1"}}));
-    let mut newer: Value = serde_json::from_str(include_str!(
-        "../../src/install/interfaces/bundled/documents.obi.json"
-    ))
-    .unwrap();
-    newer["version"] = json!("another");
-    desk.write("newer.obi.json", &newer.to_string());
-    let validate = ["--no-input", "docs", "validate", "--document", GOOD];
-    let given = [&["--context", &context][..], &validate].concat();
-    let by_this = |left: Left| {
-        assert_eq!(left.code, Some(0), "{left:?}");
-        assert!(
-            left.out.contains(r#""conclusion":"conformant""#),
-            "{left:?}"
-        );
-        let other = |file: &String| file == "other/ob";
-        assert!(!left.starts.iter().any(other), "{left:?}");
-    };
-
-    desk.does(&["runtime", "restore", "documents"]);
-    desk.does(&["context", "set", "interface:documents", "ob", &context]);
-    by_this(desk.held(&validate, || desk.updates("documents", "newer.obi.json")));
-    // Nobody ships the new one, so the next call finds its program in PATH.
-    let next = desk.left(desk.ob(By::Itself, &validate).spawn().unwrap());
-    assert_eq!(next.out, "{\"other\":\"k-1\"}\n", "{next:?}");
-
-    desk.does(&["runtime", "remove", "documents"]);
-    desk.does(&["runtime", "restore", "documents", "--reuse"]);
-    let remove = || drop(desk.beside(&["runtime", "remove", "documents"], 0));
-    by_this(desk.held(&given, remove));
-}
-
-/// An update keeps the sign-in for the new version of its source. A call that
-/// began with the old version goes on with what was stored for that one.
+/// Editing the binding after a file command began must not give a new command
+/// the old sign-in. The following call needs its own approval.
 #[test]
 fn an_open_call_keeps_its_sign_in() {
     let desk = Desk::two();
     let mut newer = acme();
-    let usage = newer["sources"]["tool"]["data"]["document"]
-        .as_str()
-        .unwrap();
-    let usage = format!("{usage}cmd \"more\" {{ output \"json\" framing=\"json\"; }}\n");
-    newer["sources"]["tool"]["data"]["document"] = json!(usage);
     newer["bindings"]["list.tool"]["data"]["command"] = json!("fails");
-    desk.write("newer.obi.json", &newer.to_string());
-    let left = desk.held(&["one", "list"], || desk.updates("one", "newer.obi.json"));
+    let left = desk.held(&["one", "list"], || desk.write(ONE, &newer.to_string()));
     assert_eq!(left.out, "{\"account\":\"ACCOUNT-one\"}\n", "{left:?}");
-    let next = desk.left(desk.ob(By::Itself, &["one", "list"]).spawn().unwrap());
-    assert!(next.err.contains("no such ACCOUNT-one"), "{next:?}");
+    let next = desk.left(
+        desk.ob(By::Itself, &["--no-input", "one", "list"])
+            .spawn()
+            .unwrap(),
+    );
+    assert!(next.err.contains("was not given for this call"), "{next:?}");
+    assert!(next.starts.is_empty());
+    assert!(!next.err.contains("ACCOUNT-one"));
 }
 
 /// A service with a server that its description leads to and one that a person
 /// chose for each operation, and what each of them got.
 struct Shop {
     desk: Desk,
+    /// How a command names the document.
+    document: &'static str,
     ports: [u16; 2],
     got: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 const SHOP: &str = "shop.obi.json";
-const ORDERS: [&str; 5] = ["invoke", "interface:shop", "orders", "--no-input", "--"];
 impl Shop {
+    /// The document is a file.
     fn new(login: bool) -> Self {
+        Self::of(SHOP, login)
+    }
+    fn of(document: &'static str, login: bool) -> Self {
         let got = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
         let ports = ["default", "chosen"].map(|name| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1414,6 +1393,9 @@ impl Shop {
                     let path = head.split(' ').nth(1).unwrap();
                     let key = match head.to_lowercase().contains("x-key: k-1\r\n") {
                         true => " k-1",
+                        false if head.to_lowercase().contains("x-key: k-reviewed\r\n") => {
+                            " k-reviewed"
+                        }
                         false => "",
                     };
                     got.lock().unwrap().push(format!("{name} {path}{key}"));
@@ -1424,25 +1406,22 @@ impl Shop {
             port
         });
         let desk = Desk::new();
-        let shop = Self { desk, ports, got };
+        let shop = Self {
+            desk,
+            document,
+            ports,
+            got,
+        };
         shop.version(SHOP, login, |_| ());
         let desk = &shop.desk;
-        desk.does(&["runtime", "register", "shop", SHOP]);
         if login {
             let at = format!("http://127.0.0.1:{}", shop.ports[1]);
             let keys = desk.context(&json!({"credentials": {at: {"key": "k-1"}}}));
-            desk.does(&["context", "set", "interface:shop", "api", &keys]);
+            desk.does(&["context", "set", document, "api", &keys]);
         }
         let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
         for operation in ["orders", "stock"] {
-            let set = [
-                "context",
-                "set",
-                "interface:shop",
-                "api",
-                "--operation",
-                operation,
-            ];
+            let set = ["context", "set", document, "api", "--operation", operation];
             desk.does(&[&set[..], &[&desk.context(&port)]].concat());
         }
         shop
@@ -1465,7 +1444,7 @@ impl Shop {
         }
         let mut obi = json!({
             "openbindings": "0.2.0", "operations": {}, "bindings": {},
-            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+            "sources": {"api": {"kind": "local.openapi-3.1.r4", "data": {"document": api}}},
         });
         for name in ["orders", "stock"] {
             obi["operations"][name] = json!({});
@@ -1492,7 +1471,7 @@ impl Shop {
                 .map(|file| file.file_name().into_string().unwrap())
                 .collect()
         };
-        let mut names = [names(store.clone()), names(store.join("next"))].concat();
+        let mut names = names(store);
         names.retain(|name| name.starts_with(".ob-") || name.len() == 64);
         names
     }
@@ -1531,16 +1510,13 @@ impl Shop {
         fs::remove_file(desk.at("record/stop-at")).unwrap();
         left
     }
-    /// The digest that accepts the document of a file.
-    fn offered(&self, file: &str) -> String {
-        let offered = self.desk.beside(&["runtime", "update", "shop", file], 3);
-        let digest = offered.split_once("--accept ").unwrap().1;
-        digest.split_whitespace().next().unwrap().to_owned()
+    /// The call of `orders`.
+    fn call(&self) -> [&str; 5] {
+        ["invoke", self.document, "orders", "--no-input", "--"]
     }
     fn orders(&self) -> (Option<i32>, Vec<String>) {
-        let left = self
-            .desk
-            .left(self.desk.ob(By::Itself, &ORDERS).spawn().unwrap());
+        let call = self.desk.ob(By::Itself, &self.call()).spawn().unwrap();
+        let left = self.desk.left(call);
         (left.code, self.got())
     }
 }
@@ -1591,10 +1567,9 @@ fn an_open_call_goes_where_a_person_chose() {
     for login in [false, true] {
         for changes in updates {
             let shop = Shop::new(login);
-            let left = shop.desk.held(&ORDERS, || {
+            let left = shop.desk.held_at("hold-begin", &shop.call(), || {
                 for change in changes {
-                    shop.version("newer.obi.json", login, change);
-                    shop.desk.updates("shop", "newer.obi.json");
+                    shop.version(SHOP, login, change);
                 }
             });
             let sent = if login {
@@ -1608,42 +1583,23 @@ fn an_open_call_goes_where_a_person_chose() {
                 "{left:?}"
             );
         }
-        // A person who removes it, or a sign-in, means that nothing uses it.
-        let shop = Shop::new(login);
-        let remove = ["runtime", "remove", "shop"];
-        let left = shop
-            .desk
-            .held(&ORDERS, || drop(shop.desk.beside(&remove, 0)));
-        assert_eq!((left.code, shop.got().len()), (Some(2), 0), "{left:?}");
-        let gone = "no interface is registered as interface:shop";
-        assert!(left.err.contains(gone), "{left:?}");
     }
-    // All of it, or the choice alone. A new choice in its place is used.
-    let all = ["context", "remove", "interface:shop", "api"];
-    for login in [false, true] {
-        for remove in [&all[..], &[&all[..], &["--operation", "orders"]].concat()] {
-            let shop = Shop::new(login);
-            let left = shop
-                .desk
-                .held(&ORDERS, || drop(shop.desk.beside(remove, 0)));
-            assert_eq!((left.code, shop.got().len()), (Some(3), 0), "{left:?}");
-            let says = "what was stored for source api was removed while this call began, so the call was not sent";
-            assert!(left.err.contains(says), "{left:?}");
-        }
-    }
+    // Remove a required login before lookup. An empty choice must not send it.
+    let shop = Shop::new(true);
+    let remove = ["context", "remove", SHOP, "api"];
+    let left = shop.desk.held_at("hold-begin", &shop.call(), || {
+        drop(shop.desk.beside(&remove, 0))
+    });
+    assert_eq!((left.code, shop.got().len()), (Some(3), 0), "{left:?}");
+    // A changed choice before lookup is the one the caller sees.
     let shop = Shop::new(false);
     let port = json!({"server": {"variables": {"port": shop.ports[0].to_string()}}});
-    let set = [
-        "context",
-        "set",
-        "interface:shop",
-        "api",
-        "--operation",
-        "orders",
-    ];
+    let set = ["context", "set", SHOP, "api", "--operation", "orders"];
     let port = shop.desk.context(&port);
     let set = [&set[..], &[&port]].concat();
-    let left = shop.desk.held(&ORDERS, || drop(shop.desk.beside(&set, 0)));
+    let left = shop.desk.held_at("hold-begin", &shop.call(), || {
+        drop(shop.desk.beside(&set, 0))
+    });
     assert_eq!(
         (left.code, shop.got()),
         (Some(0), vec!["default /orders".to_owned()]),
@@ -1661,7 +1617,7 @@ fn nothing_that_a_killed_ob_left_stays() {
     let keys = shop
         .desk
         .context(&json!({"credentials": {at: {"key": "k-2"}}}));
-    let left = shop.killed(1, &["context", "set", "interface:shop", "api", &keys]);
+    let left = shop.killed(1, &["context", "set", SHOP, "api", &keys]);
     assert_eq!(
         (left.code, shop.stored().len()),
         (ABORTED, before.len() + 1),
@@ -1669,54 +1625,28 @@ fn nothing_that_a_killed_ob_left_stays() {
     );
     shop.desk.beside(&["context", "list"], 0);
     assert_eq!(shop.stored(), before);
+    // It was the old one that stayed.
+    let used = (Some(0), vec!["chosen /orders k-1".to_owned()]);
+    assert_eq!(shop.orders(), used);
+}
 
-    // An update that was killed as it wrote, and then the removal.
-    shop.version("newer.obi.json", true, described_otherwise);
-    let digest = shop.offered("newer.obi.json");
-    let update = [
-        "runtime",
-        "update",
-        "shop",
-        "newer.obi.json",
-        "--accept",
-        &digest,
-    ];
-    let left = shop.killed(1, &update);
-    assert_eq!(
-        (left.code, shop.stored().len()),
-        (ABORTED, before.len() + 1),
-        "{left:?}"
-    );
-    let remove = ["runtime", "remove", "shop"];
-    shop.desk.beside(&remove, 0);
-    assert_eq!(shop.stored(), [""; 0]);
-
-    // A removal itself, once the registration is gone. Repeated, it finishes.
+/// A shortcut and a file can disappear independently of a stored login.
+#[test]
+fn a_removed_shortcut_leaves_the_login_for_its_file() {
     let shop = Shop::new(true);
-    assert_eq!(shop.killed(3, &remove).code, ABORTED);
-    assert!(!shop.stored().is_empty());
-    let again = shop.desk.beside(&remove, 0);
-    let says =
-        "already absent: interface shop. The context that a stopped removal had left is removed";
-    assert_eq!(again.trim_end(), says);
-    assert_eq!(shop.stored(), [""; 0]);
+    let desk = &shop.desk;
+    desk.does(&["shortcut", "add", "cart", SHOP]);
+    let before = shop.stored();
+    desk.does(&["shortcut", "remove", "cart"]);
+    assert_eq!(shop.stored(), before);
     assert_eq!(
-        shop.desk.beside(&remove, 0).trim_end(),
-        "already absent: interface shop"
+        shop.orders(),
+        (Some(0), vec!["chosen /orders k-1".to_owned()])
     );
-
-    // Of a file that was deleted by hand ob knows less. What it names works.
-    let shop = Shop::new(true);
-    fs::remove_file(shop.desk.at("config/interfaces/shop.obi")).unwrap();
-    let again = shop.desk.beside(&remove, 0);
-    assert!(
-        again.contains("context is stored for a registration that is gone"),
-        "{again}"
-    );
-    let named = again.split_once("hint: ob ").unwrap().1;
-    let named = named.split_once(" removes it").unwrap().0;
-    shop.desk.beside(&named.split(' ').collect::<Vec<_>>(), 0);
-    assert_eq!(shop.stored(), [""; 0]);
+    fs::remove_file(desk.at(SHOP)).unwrap();
+    assert_eq!(shop.stored(), before);
+    desk.does(&["context", "remove", SHOP, "api"]);
+    assert!(shop.stored().is_empty());
 }
 
 /// Neither a write that was stopped nor one that was finished shows a login that
@@ -1735,7 +1665,7 @@ fn an_encrypted_login_is_replaced_or_stays() {
     let used = (Some(0), vec!["chosen /orders k-1".to_owned()]);
     assert_eq!(shop.orders(), used);
     let keys = desk.context(&json!({"credentials": {&at: {"key": "k-2"}}}));
-    let set = ["context", "set", "interface:shop", "api", &keys];
+    let set = ["context", "set", SHOP, "api", &keys];
     let shows_none = || {
         for bytes in shop.stored().into_iter().map(read) {
             assert!(bytes.starts_with(b"ob:windows-dpapi:1\n"));
@@ -1752,56 +1682,22 @@ fn an_encrypted_login_is_replaced_or_stays() {
     assert_eq!(shop.orders(), (Some(0), vec!["chosen /orders".to_owned()]));
 }
 
-/// A store that asks a person is used only by a command that may ask. What a
-/// killed update left there waits for one, and is not lost with a next update.
+/// Discovering and forgetting a shortcut must not ask the credential store.
 #[test]
-fn what_a_killed_ob_left_makes_no_quiet_command_ask() {
-    for again in [false, true] {
-        let shop = Shop::new(true);
-        let desk = &shop.desk;
-        shop.asks();
-        shop.version("newer.obi.json", true, described_at_other_paths);
-        let digest = shop.offered("newer.obi.json");
-        let update = [
-            "runtime",
-            "update",
-            "shop",
-            "newer.obi.json",
-            "--accept",
-            &digest,
-        ];
-        // The document is saved, and the store was not asked again yet.
-        assert_eq!(shop.killed(4, &update).code, ABORTED);
-        assert!(desk.at("config/contexts/next").exists());
-
-        // What an update would do is said without a question.
-        shop.version("newest.obi.json", true, |obi| {
-            described_at_other_paths(obi);
-            obi["description"] = "The newest.".into();
-        });
-        let asked = || fs::read_to_string(desk.at("config/asks/asked")).unwrap();
-        let before = asked();
-        let digest = shop.offered("newest.obi.json");
-        assert_eq!(asked(), before);
-        assert!(desk.at("config/contexts/next").exists());
-
-        if again {
-            let update = [
-                "runtime",
-                "update",
-                "shop",
-                "newest.obi.json",
-                "--accept",
-                &digest,
-            ];
-            desk.beside(&update, 0);
-        }
-        assert_eq!(
-            shop.orders(),
-            (Some(0), vec!["chosen /v2/orders k-1".to_owned()])
-        );
-        assert!(!desk.at("config/contexts/next").exists());
-    }
+fn quiet_shortcut_commands_ask_for_no_login() {
+    let shop = Shop::new(true);
+    let desk = &shop.desk;
+    shop.asks();
+    let before = shop.asked();
+    desk.does(&["shortcut", "add", "cart", SHOP]);
+    desk.does(&["list"]);
+    desk.does(&["shortcut", "remove", "cart"]);
+    assert_eq!(shop.asked(), before);
+    assert_eq!(
+        shop.orders(),
+        (Some(0), vec!["chosen /orders k-1".to_owned()])
+    );
+    assert!(shop.asked() > before);
 }
 
 /// What is stored for another document may be of use to a call that has nothing
@@ -1880,7 +1776,7 @@ fn a_call_says_that_it_waits_for_a_store_that_asks() {
         let shop = Shop::new(true);
         shop.asks();
         shop.desk.write("config/asks/open", "");
-        let words = [&ORDERS[..4], timeout].concat();
+        let words = [&shop.call()[..4], timeout].concat();
         let mut call = shop.desk.ob_with_ctrl_c(By::Itself, &words);
         let call = call.spawn().unwrap();
         wait(|| shop.asked() == 1);
@@ -1920,20 +1816,19 @@ fn a_step_says_that_it_waits_for_a_store_that_asks() {
             obi["operations"]["all"] = json!({});
             obi["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
             obi["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs", "data": {
-                "nodes": {"get": "orders"}, "edges": [["$input", "get"], ["get", "$output"]]
+                "nodes": {"get": {"operation": "orders"}}, "edges": [["$input", "get"], ["get", "$output"]]
             }});
         });
-        desk.does(&["runtime", "register", "all", "graph.obi.json"]);
         let port = shop.ports[1];
         let context = desk.context(&json!({
             "credentials": {format!("http://127.0.0.1:{port}"): {"key": "k-1"}},
         }));
-        desk.does(&["context", "set", "interface:all", "api", &context]);
+        desk.does(&["context", "set", "graph.obi.json", "api", &context]);
         let port = json!({"server": {"variables": {"port": port.to_string()}}});
         let set = [
             "context",
             "set",
-            "interface:all",
+            "graph.obi.json",
             "api",
             "--operation",
             "orders",
@@ -1943,7 +1838,7 @@ fn a_step_says_that_it_waits_for_a_store_that_asks() {
         shop.desk.write("config/asks/open", "");
         let words = [
             "invoke",
-            "interface:all",
+            "graph.obi.json",
             "all",
             "--no-input",
             "--timeout",
@@ -1985,68 +1880,38 @@ fn a_step_says_that_it_waits_for_a_store_that_asks() {
     assert!(details.contains("Its call was not sent"), "{left:?}");
 }
 
-/// What a person stores next is added to what a killed update left waiting,
-/// not to what was there before.
+/// Neither a later store nor an explicit removal can revive a stopped write.
 #[test]
-fn what_is_stored_next_is_added_to_what_waits() {
-    let set = ["context", "set", "interface:shop", "api"];
-    for how in [&["--operation", "orders"][..], &["--all-operations"], &[]] {
+fn the_next_edit_does_not_recover_a_stopped_login() {
+    for remove in [false, true] {
         let shop = Shop::new(true);
         let desk = &shop.desk;
-        shop.asks();
-        shop.version("newer.obi.json", true, described_at_other_paths);
-        let digest = shop.offered("newer.obi.json");
-        let update = [
-            "runtime",
-            "update",
-            "shop",
-            "newer.obi.json",
-            "--accept",
-            &digest,
-        ];
-        assert_eq!(shop.killed(4, &update).code, ABORTED);
-        assert!(desk.at("config/contexts/next").exists());
-
-        let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
         let at = format!("http://127.0.0.1:{}", shop.ports[1]);
-        let keys = json!({"credentials": {at: {"key": "k-1"}}});
-        let value = desk.context(if how.is_empty() { &keys } else { &port });
-        desk.beside(&[&set[..], how, &[&value]].concat(), 0);
-        let new = (Some(0), vec!["chosen /v2/orders k-1".to_owned()]);
-        assert_eq!(shop.orders(), new, "{how:?}");
-    }
-}
-
-/// An update that was killed before it saved leaves a copy of what was stored.
-/// It goes when the person removes the sign-in or a choice.
-#[test]
-fn a_removed_sign_in_leaves_no_copy_of_a_killed_update() {
-    for how in [&[][..], &["--operation", "orders"]] {
-        let shop = Shop::new(true);
-        let desk = &shop.desk;
-        shop.asks();
-        shop.version("newer.obi.json", true, described_at_other_paths);
-        let digest = shop.offered("newer.obi.json");
-        let update = [
-            "runtime",
-            "update",
-            "shop",
-            "newer.obi.json",
-            "--accept",
-            &digest,
-        ];
-        assert_eq!(shop.killed(3, &update).code, ABORTED);
-        assert!(desk.at("config/contexts/next").exists());
-        let was = (Some(0), vec!["chosen /orders k-1".to_owned()]);
-        assert_eq!(shop.orders(), was);
-
-        let remove = ["context", "remove", "interface:shop", "api"];
-        desk.beside(&[&remove[..], how].concat(), 0);
-        assert!(!desk.at("config/contexts/next").exists(), "{how:?}");
-        let left = (fs::read_dir(desk.at("config/asks")).unwrap())
-            .map(|file| fs::read_to_string(file.unwrap().path()).unwrap())
-            .filter(|text| text.contains("k-1"));
-        assert_eq!(left.count(), how.len() / 2, "{how:?}");
+        let other = desk.context(&json!({"credentials": {at: {"key":"k-2"}}}));
+        let set = ["context", "set", SHOP, "api", &other];
+        assert_eq!(shop.killed(1, &set).code, ABORTED);
+        if remove {
+            desk.does(&["context", "remove", SHOP, "api"]);
+            assert!(shop.stored().is_empty());
+            assert!(shop.orders().1.is_empty());
+        } else {
+            let choice =
+                desk.context(&json!({"server":{"variables":{"port":shop.ports[1].to_string()}}}));
+            desk.does(&[
+                "context",
+                "set",
+                SHOP,
+                "api",
+                "--operation",
+                "orders",
+                &choice,
+            ]);
+            assert_eq!(
+                shop.orders(),
+                (Some(0), vec!["chosen /orders k-1".to_owned()])
+            );
+            assert_eq!(shop.stored().len(), 1);
+        }
     }
 }
 
@@ -2065,11 +1930,15 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
         let long = "t".repeat(letters - 1600);
         let tokens = json!({"key": long, "other": "u".repeat(800), "third": "v".repeat(800)});
         let value = desk.context(&json!({"credentials": {at: tokens}}));
-        let words = [&["context", "set", "interface:shop", "api", &value], rest].concat();
+        let words = [&["context", "set", SHOP, "api", &value], rest].concat();
         desk.beside(&words, code)
     };
     set(1700, &[], 0);
-    let room = 1700 + 8192 - text().len();
+    // A file's optional terms for carrying a sign-in across edits are
+    // dropped before refusing a record. Measure the mandatory bytes.
+    let mut compact: Value = serde_json::from_str(&text()).unwrap();
+    compact.as_object_mut().unwrap().remove("terms");
+    let room = 1700 + 8192 - serde_json::to_vec(&compact).unwrap().len();
     set(room, &["--dry-run"], 0);
     set(room, &[], 0);
     let full = text();
@@ -2087,60 +1956,13 @@ fn a_store_of_little_room_keeps_a_whole_login_or_refuses_it() {
     // Longer than the port that is stored as the choice for stock.
     let port = "1".repeat(20);
     let choice = desk.context(&json!({"server": {"variables": {"port": port}}}));
-    let one = [
-        "context",
-        "set",
-        "interface:shop",
-        "api",
-        "--operation",
-        "stock",
-    ];
+    let one = ["context", "set", SHOP, "api", "--operation", "stock"];
     for rest in [&["--dry-run"][..], &[]] {
         let err = desk.beside(&[&one[..], &[&choice], rest].concat(), 2);
         assert!(err.contains("holds at most 8192 in one"), "{err}");
         assert_eq!(text(), full);
     }
     assert_eq!(shop.orders().0, Some(0));
-}
-
-/// A record that waits for a version is 33 bytes longer. An update for which
-/// a system's store has no room is refused, and changes nothing.
-#[test]
-fn an_update_fits_a_store_of_little_room_or_changes_nothing() {
-    for (spare, fits) in [(33, true), (32, false)] {
-        let shop = Shop::new(true);
-        let desk = &shop.desk;
-        let record = shop.asks();
-        let text = fs::read_to_string(&record).unwrap();
-        let longer = "1".repeat(8192 - spare - text.len());
-        let bytes = text.replacen("\"k-1", &format!("\"k-1{longer}"), 1);
-        fs::write(&record, &bytes).unwrap();
-        shop.version("newer.obi.json", true, described_at_other_paths);
-        let digest = shop.offered("newer.obi.json");
-        let update = [
-            "runtime",
-            "update",
-            "shop",
-            "newer.obi.json",
-            "--accept",
-            &digest,
-        ];
-        let left = desk.left(desk.ob(By::Itself, &update).spawn().unwrap());
-        assert_eq!(left.code == Some(0), fits, "{left:?}");
-        let (_, got) = shop.orders();
-        assert_eq!(
-            got,
-            [if fits {
-                "chosen /v2/orders"
-            } else {
-                "chosen /orders"
-            }]
-        );
-        if !fits {
-            assert!(left.err.contains("holds at most 8192"), "{left:?}");
-            assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
-        }
-    }
 }
 
 /// What an update wrote and ob cannot read concerns its own source alone. ob
@@ -2151,44 +1973,27 @@ fn an_unreadable_record_concerns_its_own_source_alone() {
     for (text, removes) in [("{broken", true), (newer, false)] {
         let shop = Shop::new(false);
         let desk = &shop.desk;
-        desk.does(&["runtime", "register", "other", SHOP]);
+        let records = shop.stored();
+        assert_eq!(records.len(), 1);
+        let record = desk.at("config/contexts").join(&records[0]);
+        fs::copy(desk.at(SHOP), desk.at("other.json")).unwrap();
         let port = json!({"server": {"variables": {"port": shop.ports[1].to_string()}}});
         let port = desk.context(&port);
         let set = |of: &str| {
             let set = ["context", "set", of, "api", "--operation", "orders", &port];
             desk.beside(&set, 0);
         };
-        set("interface:other");
-        shop.version("newer.obi.json", false, described_at_other_paths);
-        let digest = shop.offered("newer.obi.json");
-        let update = [
-            "runtime",
-            "update",
-            "shop",
-            "newer.obi.json",
-            "--accept",
-            &digest,
-        ];
-        // The document is saved, and what goes with it is not in place yet.
-        assert_eq!(shop.killed(3, &update).code, ABORTED);
-        let next = fs::read_dir(desk.at("config/contexts/next")).unwrap();
-        let next: Vec<_> = (next.map(|file| file.unwrap().path()))
-            .filter(|path| path.file_name().unwrap().len() == 64)
-            .collect();
-        let [record] = &next[..] else {
-            panic!("{next:?}")
-        };
-        fs::write(record, text).unwrap();
-
-        let left = desk.left(desk.ob(By::Itself, &ORDERS).spawn().unwrap());
+        set("other.json");
+        fs::write(&record, text).unwrap();
+        let left = desk.left(desk.ob(By::Itself, &shop.call()).spawn().unwrap());
         assert!(left.code != Some(0) && shop.got().is_empty(), "{left:?}");
         assert!(
             left.err
-                .contains("cannot read the context stored for interface:shop api"),
+                .contains("cannot read the context stored for shop.obi.json api"),
             "{left:?}"
         );
         // Everything else goes on, and one that began before an update too.
-        let others = ["invoke", "interface:other", "orders", "--no-input", "--"];
+        let others = ["invoke", "other.json", "orders", "--no-input", "--"];
         let chosen = |left: Left| {
             assert_eq!(
                 (left.code, shop.got()),
@@ -2197,22 +2002,20 @@ fn an_unreadable_record_concerns_its_own_source_alone() {
             );
         };
         chosen(desk.left(desk.ob(By::Itself, &others).spawn().unwrap()));
-        chosen(desk.held(&others, || desk.updates("other", "newer.obi.json")));
-        set(SHOP);
+        chosen(desk.held_at("hold-begin", &others, || {
+            shop.version("other.json", false, described_at_other_paths)
+        }));
         let list = desk.beside(&["context", "list"], 0);
         assert_eq!(list.matches("cannot read").count(), 1, "{list}");
         assert!(record.exists());
         if removes {
             assert!(
                 left.err
-                    .contains("ob context remove interface:shop api removes it"),
+                    .contains("ob context remove shop.obi.json api removes it"),
                 "{left:?}"
             );
-            desk.beside(&["context", "remove", "interface:shop", "api"], 0);
-            assert_eq!(
-                shop.orders(),
-                (Some(0), vec!["default /v2/orders".to_owned()])
-            );
+            desk.beside(&["context", "remove", SHOP, "api"], 0);
+            assert_eq!(shop.orders(), (Some(0), vec!["default /orders".to_owned()]));
             assert!(!record.exists());
         } else {
             assert!(left.err.contains("use the ob that wrote it"), "{left:?}");
@@ -2220,237 +2023,138 @@ fn an_unreadable_record_concerns_its_own_source_alone() {
     }
 }
 
-/// An update between the two things that a call reads as it begins, and the call
-/// begins again: wholly the new one.
+/// Replacing the file and explicitly approving its new source before lookup
+/// may restart an ordinary invocation. Never apply the new grant to old bytes.
 #[test]
 fn a_call_begins_with_a_version_and_what_is_stored_for_it() {
-    for (changes, code, sent) in [
-        (
-            at_other_paths as fn(&mut Value),
+    let shop = Shop::new(true);
+    let desk = &shop.desk;
+    let at = format!("http://127.0.0.1:{}", shop.ports[1]);
+    let keys = desk.context(&json!({"credentials":{at:{"key":"k-reviewed"}}}));
+    let replace = || {
+        shop.version(SHOP, true, described_at_other_paths);
+        desk.beside(&["context", "set", SHOP, "api", &keys], 0);
+        let choice =
+            desk.context(&json!({"server":{"variables":{"port":shop.ports[1].to_string()}}}));
+        desk.beside(
+            &[
+                "context",
+                "set",
+                SHOP,
+                "api",
+                "--operation",
+                "orders",
+                &choice,
+            ],
             0,
-            &["chosen /v2/orders k-1"][..],
-        ),
-        (without_orders, 2, &[]),
-    ] {
-        let shop = Shop::new(true);
-        shop.version("newer.obi.json", true, changes);
-        let update = || shop.desk.updates("shop", "newer.obi.json");
-        let left = shop.desk.held_at("hold-begin", &ORDERS, update);
-        assert_eq!(
-            (left.code, &*shop.got()),
-            (
-                Some(code),
-                &*sent.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>()
-            ),
-            "{left:?}"
         );
-    }
+    };
+    let left = desk.held_at("hold-begin", &shop.call(), replace);
+    assert_eq!(
+        (left.code, shop.got()),
+        (Some(0), vec!["chosen /v2/orders k-reviewed".to_owned()]),
+        "{left:?}"
+    );
 }
 
-/// An operation that an update removes and a later one brings back is a new one:
-/// it is called, and finds no choice from before.
+/// A choice removed while the operation is absent is gone when it returns.
 #[test]
-fn an_operation_that_comes_back_has_no_choice() {
+fn an_operation_that_comes_back_has_no_removed_choice() {
     let shop = Shop::new(false);
-    shop.version("newer.obi.json", false, without_orders);
-    shop.desk.updates("shop", "newer.obi.json");
-    shop.desk.updates("shop", SHOP);
+    shop.version(SHOP, false, without_orders);
+    shop.desk
+        .does(&["context", "remove", SHOP, "api", "--operation", "orders"]);
+    shop.version(SHOP, false, |_| ());
     for _ in 0..2 {
         assert_eq!(shop.orders(), (Some(0), vec!["default /orders".to_owned()]));
     }
 }
 
-/// An ob that is killed before any of its writes leaves the old version with all
-/// it had, or the new one with all that it keeps. Nothing of the old one comes
-/// back with a later update.
+/// Before every write to a file-backed or encrypted store, terminate the writer.
+/// Every subsequent call sees a complete choice, and repeated reads agree.
 #[test]
 fn a_change_that_is_killed_has_happened_or_has_not() {
-    let sent = |what: &str| (Some(0), vec![what.to_owned()]);
-    let old = sent("chosen /orders");
-    let absent = (Some(2), vec![]);
-    for (encrypted, (changes, new)) in [false, true].into_iter().flat_map(|it| {
-        [
-            (Some(without_orders as fn(&mut Value)), absent.clone()),
-            (Some(described_at_other_paths), sent("chosen /v2/orders")),
-            (Some(from_another_source), sent("default /v2/orders")),
-            (None, absent.clone()),
-        ]
-        .map(|case| (it, case))
-    }) {
-        let (mut before, mut after) = (0, 0);
-        for at in 1.. {
-            let shop = Shop::new(false);
-            if encrypted {
-                shop.encrypted();
+    for encrypted in [false, true] {
+        for remove in [false, true] {
+            let mut finished = false;
+            for at in 1..=16 {
+                let shop = Shop::new(false);
+                if encrypted {
+                    shop.encrypted();
+                }
+                let desk = &shop.desk;
+                let port = desk
+                    .context(&json!({"server":{"variables":{"port":shop.ports[0].to_string()}}}));
+                let mut words = vec![
+                    "context",
+                    if remove { "remove" } else { "set" },
+                    SHOP,
+                    "api",
+                    "--operation",
+                    "orders",
+                ];
+                if !remove {
+                    words.push(&port);
+                }
+                let left = shop.killed(at, &words);
+                let now = shop.orders();
+                assert_eq!(shop.orders(), now);
+                desk.beside(&["context", "list"], 0);
+                assert!(shop.stored().iter().all(|file| file.len() == 64));
+                let new = (Some(0), vec!["default /orders".to_owned()]);
+                if left.code == Some(0) {
+                    assert_eq!(now, new);
+                    assert!(at > 1);
+                    finished = true;
+                    break;
+                }
+                assert_eq!(left.code, ABORTED, "{left:?}");
+                let old = (Some(0), vec!["chosen /orders".to_owned()]);
+                assert!(now == old || now == new, "{now:?}");
             }
-            let desk = &shop.desk;
-            let digest = changes.map(|changes| {
-                shop.version("newer.obi.json", false, changes);
-                shop.offered("newer.obi.json")
-            });
-            let words = match &digest {
-                Some(digest) => vec![
-                    "runtime",
-                    "update",
-                    "shop",
-                    "newer.obi.json",
-                    "--accept",
-                    digest,
-                ],
-                None => vec!["runtime", "remove", "shop"],
-            };
-            let left = shop.killed(at, &words);
-            let now = shop.orders();
-            assert_eq!(shop.orders(), now);
-            // The next use of the store finishes it.
-            desk.beside(&["context", "list"], 0);
-            let stored = shop.stored();
-            assert!(stored.iter().all(|file| file.len() == 64), "{stored:?}");
-            assert!(!desk.at("config/contexts/next").exists());
-            if changes.is_none() && now == new {
-                assert_eq!(stored, [""; 0], "killed before write {at}");
-            }
-            if left.code == Some(0) {
-                assert_eq!(now, new);
-                break;
-            }
-            assert_eq!(left.code, ABORTED, "{left:?}");
-            if now == old {
-                before += 1;
-            } else {
-                assert_eq!(now, new, "killed before write {at}");
-                after += 1;
-            }
-            if now == new && new.0 == Some(2) && changes.is_some() {
-                desk.updates("shop", SHOP);
-                assert_eq!(shop.orders(), sent("default /orders"));
-            }
+            assert!(finished);
         }
-        assert!(before > 0 && after > 0, "{before} {after}");
     }
 }
 
-/// A sign-in that a person removes while ob asks whether a program may run is
-/// not used by the yes.
-#[test]
-fn a_yes_uses_no_sign_in_that_is_gone() {
-    for removes in [false, true] {
-        let desk = Desk::two();
-        let url = serve(acme().to_string());
-        desk.does(&["runtime", "remove", "one"]);
-        desk.does(&["runtime", "register", "one", &url, "--at", "one"]);
-        desk.signs_in("one", &json!({"ACCOUNT": "ACCOUNT-one"}));
-        let remove = [
-            desk.file("own/ob").display().to_string(),
-            "context".into(),
-            if removes { "remove" } else { "list" }.into(),
-            "interface:one".into(),
-            if removes { "tool" } else { "-Fjson" }.into(),
-        ];
-        let steps = json!([["Run it? [y/N] ", {"run": remove, "reply": "y"}]]);
-        let done = Command::new(python())
-            .arg(support(programs::TERMINAL))
-            .arg(desk.file("own/ob"))
-            .args(["one", "list"])
-            .env("PATH", desk.search_path())
-            .env("OB_SERVICE_TTY_COLUMNS", "1000")
-            .env("OB_CONFIG_DIR", desk.at("config"))
-            .env("OB_SERVICE_TTY_STEPS", steps.to_string())
-            .output()
-            .unwrap();
-        let ran = fs::read_to_string(desk.at("record/starts"))
-            .unwrap()
-            .contains("own/acme");
-        let err = String::from_utf8(done.stderr).unwrap();
-        assert_eq!(
-            (done.status.code(), ran),
-            if removes {
-                (Some(3), false)
-            } else {
-                (Some(0), true)
-            },
-            "{err}"
-        );
-        assert_eq!(
-            err.contains("was removed while ob asked, so the program was not run"),
-            removes,
-            "{err}"
-        );
-    }
-}
-
-/// Where ob could not read the document, it could not read the words after the
-/// command either. The call ends with that, also once the record is repaired,
-/// and never runs without them.
+/// Where ob could not read the file, it could not read the words after the command
+/// either. The call ends with that, also once the file is back, and never runs
+/// without them.
 #[test]
 fn a_call_never_runs_without_the_words_it_was_given() {
     let desk = Desk::two();
-    let record = desk.at("config/interfaces/one.obi");
-    let whole = fs::read(&record).unwrap();
-    for words in [
-        &["one", "list", "--word", "only-this"][..],
-        &["invoke", "interface:one", "list"],
-    ] {
-        fs::write(&record, [&whole[..], b" "].concat()).unwrap();
-        let left = desk.held(words, || fs::write(&record, &whole).unwrap());
+    let (file, away) = (desk.at(ONE), desk.at("away"));
+    let path = file.to_str().unwrap();
+    for start in ["one", path] {
+        fs::rename(&file, &away).unwrap();
+        let words = [start, "list", "--word", "only-this"];
+        let left = desk.held(&words, || fs::rename(&away, &file).unwrap());
         assert_eq!((left.code, &*left.out), (Some(2), ""), "{left:?}");
         assert_eq!(left.starts, [""; 0], "{left:?}");
-        assert!(left.err.contains("cannot read interface:one"), "{left:?}");
+        assert!(left.err.contains("does not exist"), "{left:?}");
     }
 }
 
-/// A program of an interface that a person has not agreed to does not start, by
-/// whatever way the call came, and the call that asked cannot agree for them.
+/// An outer yes cannot authorize the program named by an address shortcut.
 #[test]
-fn a_registered_command_asks_for_itself() {
+fn an_address_shortcut_cannot_start_the_tool_of_its_document() {
     let desk = Desk::two();
     let url = serve(acme().to_string());
-    desk.does(&["runtime", "remove", "one"]);
-    desk.does(&["runtime", "register", "one", &url, "--at", "one"]);
+    desk.does(&["shortcut", "remove", "one"]);
+    desk.does(&["shortcut", "add", "one", &url]);
     for more in [&[][..], &["--yes"]] {
-        let ended = desk.same(CALLER, &[&["one.list"][..], more].concat(), 1);
-        assert_eq!((ended.code, &*ended.out), (Some(1), ""), "{ended:?}");
-        assert_eq!(ended.starts, [""; 0], "{ended:?}");
-        assert!(ended.err.contains("was not allowed to run"), "{ended:?}");
-    }
-}
-
-/// Two commands that ob would not have accepted together lead nowhere.
-#[test]
-fn words_that_lead_to_two_commands_lead_to_none() {
-    let desk = Desk::two();
-    let list = ["one.list"];
-    desk.same(CALLER, &list, 1);
-    // A record made beside the others, as a copied folder would hold it.
-    let other = desk.at("other");
-    let mut register = desk.ob(
-        By::Itself,
-        &[
-            "runtime",
-            "register",
-            "zwei",
-            "acme.obi.json",
-            "--at",
-            "one",
-        ],
-    );
-    let done = desk.left(register.env("OB_CONFIG_DIR", &other).spawn().unwrap());
-    assert_eq!(done.code, Some(0), "{done:?}");
-    fs::copy(
-        other.join("interfaces/zwei.obi"),
-        desk.at("config/interfaces/zwei.obi"),
-    )
-    .unwrap();
-    let process = desk.call(By::Process, CALLER, &list);
-    let itself = desk.call(By::Itself, CALLER, &list);
-    for ended in [&process, &itself] {
-        assert_eq!(
-            (ended.runs.len(), &*ended.starts),
-            (0, &["own/ob".to_owned()][..])
+        let ended = desk.left(
+            desk.ob(By::Itself, &[more, &["one", "list"]].concat())
+                .spawn()
+                .unwrap(),
         );
-        assert!(ended.err.contains("so ob runs neither"), "{ended:?}");
+        assert_eq!((ended.code, &*ended.out), (Some(3), ""), "{ended:?}");
+        assert!(ended.starts.is_empty(), "{ended:?}");
+        assert!(
+            ended.err.contains("from an address ob starts no program"),
+            "{ended:?}"
+        );
     }
-    assert_eq!(itself.apart_from_delivery(), process.apart_from_delivery());
 }
 
 /// A command that writes more than its caller takes is stopped there.
@@ -2568,8 +2272,7 @@ fn calls_in_a_circle_end_at_one_depth_over_both_ways() {
         document["bindings"] = json!({"again.ob": {
             "operation": "again", "source": "ob", "data": {"command": format!("{next} again")}
         }});
-        desk.write("circle.obi.json", &document.to_string());
-        desk.does(&["runtime", "register", name, "circle.obi.json", "--at", name]);
+        desk.shortcut(name, &document);
     };
     own("circle", "round");
     own("round", "circle");
@@ -2578,6 +2281,7 @@ fn calls_in_a_circle_end_at_one_depth_over_both_ways() {
         assert!(ended.err.contains("already inside 8 others"), "{ended:?}");
         assert_eq!(ended.code, Some(1), "{ended:?}");
     };
+    desk.write("record/bound-starts", "");
     let process = desk.call(By::Process, CALLER, &["circle.again"]);
     deepest(&process, &["process"; 8]);
     assert_eq!(process.starts_of_ob(), 8);
@@ -2587,53 +2291,32 @@ fn calls_in_a_circle_end_at_one_depth_over_both_ways() {
     // With variables of its own, every other step needs a process.
     let environment = json!({"PATH": desk.path.to_str(), "OB_CONFIG_DIR": desk.at("config")});
     let context = desk.context(&json!({"environment": environment}));
-    desk.does(&["context", "set", "interface:circle", "ob", &context]);
+    desk.does(&["context", "set", "circle", "ob", &context]);
     let mixed = desk.call(By::Itself, CALLER, &["circle.again"]);
     deepest(&mixed, &["memory", "process"].repeat(4));
     assert_eq!(mixed.starts_of_ob(), 4);
 }
 
-/// A command of a file is a process of its own, as `ob invoke` with a file is, and
-/// one that comes back to itself ends at the same depth.
+/// A command that names its own file ends at the same depth.
 #[test]
-fn a_command_of_a_file_is_a_process_and_its_circle_ends() {
+fn a_command_of_a_file_that_calls_itself_ends() {
     let desk = Desk::two();
-    let document = |words: &str, usage: &str| {
-        json!({
-            "openbindings": "0.2.0", "operations": {"again": {}},
-            "sources": {"ob": {"kind": "local.usage-7.7.r1", "data": {
-                "document": format!("name \"ob\"\nbin \"ob\"\n{usage}")
-            }}},
-            "bindings": {"again.ob": {
-                "operation": "again", "source": "ob", "data": {"command": words}
-            }}
-        })
-    };
-    let below = |above: &str, name: &str| {
-        format!("cmd \"{above}\" {{ cmd \"{name}\" {{ output \"json\" framing=\"json\"; }}; }}\n")
-    };
-    let one = document("acme.obi.json list", &below("acme.obi.json", "list"));
-    desk.write("one.obi.json", &one.to_string());
-    let circle = document("circle.obi.json again", &below("circle.obi.json", "again"));
+    let mut circle = runs_ob(&["circle.obi.json".to_owned(), "go".into()]);
+    circle["name"] = json!("Circle");
     desk.write("circle.obi.json", &circle.to_string());
-    for by in [By::Process, By::Itself] {
-        let ended = desk.call(by, "one.obi.json", &["again"]);
+    for (by, way, starts) in [(By::Process, "process", 8), (By::Itself, "memory", 0)] {
+        let ended = desk.call(by, "circle.obi.json", &["go"]);
+        assert_eq!(ended.by(), [way; 8], "{ended:?}");
         assert_eq!(
             (ended.code, ended.starts_of_ob()),
-            (Some(0), 1),
-            "{ended:?}"
-        );
-        let ended = desk.call(by, "circle.obi.json", &["again"]);
-        assert_eq!(
-            (ended.code, ended.starts_of_ob()),
-            (Some(1), 8),
+            (Some(1), starts),
             "{ended:?}"
         );
         assert!(ended.err.contains("already inside 8 others"), "{ended:?}");
     }
 }
 
-/// A command of an address is a process too, for a call, a step of a graph and
+/// A command of an address is a process, for a call, a step of a graph and
 /// --preflight. ob contacts nothing to find that out: the process fetches the
 /// document once and calls its operation once.
 #[test]
@@ -2671,7 +2354,7 @@ fn a_command_of_an_address_is_fetched_by_its_own_process_alone() {
     let document = json!({
         "openbindings": "0.2.0", "operations": {"again": {}, "steps": {}},
         "sources": {
-            "ob": {"kind": "local.usage-7.7.r1", "data": {"document": usage}},
+            "ob": {"kind": "local.usage-7.7.r2", "data": {"document": usage}},
             "graphs": {"kind": "local.operation-graph.r1"}
         },
         "bindings": {
@@ -2679,7 +2362,7 @@ fn a_command_of_an_address_is_fetched_by_its_own_process_alone() {
                 "operation": "again", "source": "ob", "data": {"command": format!("{url} show")}
             },
             "steps.graph": {"operation": "steps", "source": "graphs", "data": {
-                "nodes": {"one": "again"}, "edges": [["$input", "one"], ["one", "$output"]]
+                "nodes": {"one": {"operation": "again"}}, "edges": [["$input", "one"], ["one", "$output"]]
             }}
         }
     });
@@ -3049,7 +2732,7 @@ fn a_graph_names_the_step_of_which_something_may_still_run() {
     let desk = Desk::two();
     desk.script("own/beside", Does::Says("7"));
     let mut document = caller();
-    let nodes = json!({"held": "one.list", "beside": "beside"});
+    let nodes = json!({"held": {"operation": "one.list"}, "beside": {"operation": "beside"}});
     let edges = json!([
         ["$input", "held"],
         ["$input", "beside"],
@@ -3058,11 +2741,11 @@ fn a_graph_names_the_step_of_which_something_may_still_run() {
     document["operations"]["both"] = json!({});
     document["operations"]["beside"] = json!({});
     document["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
-    document["sources"]["tool"] = json!({"kind": "local.usage-7.7.r1", "data": {
+    document["sources"]["tool"] = json!({"kind": "local.usage-7.7.r2", "data": {
         "document": "bin \"beside\"\noutput \"json\" framing=\"json\"\n"
     }});
     document["bindings"]["beside.tool"] = json!({
-        "operation": "beside", "source": "tool", "data": {"input": "{\"stdin\": $string($)}"}
+        "operation": "beside", "source": "tool", "data": {"stdinFraming":"json", "input":{"stdin":{"whole":true}}}
     });
     document["bindings"]["both.graph"] = json!({
         "operation": "both", "source": "graphs", "data": {"nodes": nodes, "edges": edges}
@@ -3104,7 +2787,7 @@ fn a_graph_names_the_step_of_which_something_may_still_run() {
     desk.write("too-much", &too_many_lines());
     desk.script("own/acme", Does::Gives { ticks: false });
     let data = &mut document["bindings"]["both.graph"]["data"];
-    data["nodes"]["held"] = json!("one.whole");
+    data["nodes"]["held"]["operation"] = json!("one.whole");
     data["edges"] = json!([
         ["$input", "beside"],
         ["beside", "held"],
@@ -3132,7 +2815,7 @@ fn says_that_ob_gave_up(text: &str, json: &str) {
 /// A command that waits for something else hears of the stop: here for a program
 /// of its own that says nothing, and for the context store that another holds.
 #[test]
-fn a_registered_command_stops_what_it_waits_for() {
+fn a_command_of_a_file_stops_what_it_waits_for() {
     let desk = Desk::two();
     let ticks = desk.at("record/ticks");
     // It ends with the folder at the latest, if a test fails.

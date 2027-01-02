@@ -1,11 +1,11 @@
-//! What the kind `local.usage-7.7.r1` needs from a Usage file. The module in `guest/` writes
+//! The facts read from a Usage file. The module in `guest/` writes
 //! these as JSON and this crate reads them back, and both compile this file.
 use serde::{Deserialize, Serialize};
 
 /// The command line that one Usage file describes.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Cli {
-    /// The program's name. It holds no path separator and does not say where the program is.
+    /// The declared program name, if any. No file is selected or opened.
     pub bin: String,
     /// Whether the program takes a word from the name it is run under, unless that is `bin`.
     pub multicall: bool,
@@ -13,7 +13,7 @@ pub struct Cli {
     /// flag, beside those that [`Flag::config`] names.
     pub unknown_setting: bool,
     /// Every command, each before the commands below it. The first is the program itself.
-    /// [`Cli::command`] finds the one that a binding names.
+    /// [`Cli::command`] finds a named command.
     pub commands: Vec<Command>,
 }
 
@@ -24,7 +24,7 @@ pub struct Command {
     pub path: Vec<String>,
     /// Other words that the tool accepts for the last of those names.
     pub aliases: Vec<String>,
-    /// Why no binding can use it.
+    /// Why this command cannot be planned.
     pub refusal: Option<Refusal>,
     /// Whether the tool finds more commands below it by running another program.
     pub(crate) mount: bool,
@@ -61,6 +61,8 @@ pub struct Command {
 pub struct Flag {
     /// Its first long spelling, or its first letter when it has no long one, without hyphens.
     pub name: String,
+    /// What Usage's library calls it: the label before its spellings, or else `name`.
+    pub label: String,
     /// Its long spellings, without hyphens.
     pub long: Vec<String>,
     /// Its spellings of one letter, without the hyphen.
@@ -75,15 +77,19 @@ pub struct Flag {
     pub unclear: Option<String>,
     /// Whether the commands below accept it after their own names too.
     pub global: bool,
-    /// Whether its declaration requires it, without a condition. A call can still leave it out
-    /// when a default, a variable or a setting supplies it.
+    /// Whether its declaration requires it, whatever a condition says. A call can still leave
+    /// it out when a default, a variable or a setting supplies it.
     pub required: bool,
     /// Whether it can be given several times.
     pub var: bool,
+    /// Whether the tool uses how often it is given.
+    pub count: bool,
     /// The value it takes. A flag without one is a switch.
     pub arg: Option<Arg>,
     /// Whether the value must be attached with `=`.
     pub require_equals: bool,
+    /// Whether this flag can stand alone, with or without a default for a missing value.
+    pub optional_value: bool,
     /// Whether this switch accepts `=true` and `=false`.
     pub bool_value: bool,
     /// What the tool uses when it is not given. `arg` can have a default of its own, and so it
@@ -93,9 +99,9 @@ pub struct Flag {
     pub default_if: bool,
     /// The environment variables that supply it, first to last.
     pub env: Vec<String>,
-    /// The settings in the file's `config` that name one of its spellings.
+    /// The settings in the file's `config` that name one of its spellings or its label.
     pub config: Vec<String>,
-    /// The spellings of flags that it replaces.
+    /// The spellings or labels of flags that it replaces.
     pub overrides: Vec<String>,
     /// Whether it must be given alone.
     pub exclusive: bool,
@@ -110,8 +116,8 @@ pub struct Arg {
     pub name: String,
     /// Why a call cannot give it.
     pub refusal: Option<Refusal>,
-    /// Whether its declaration requires it, without a condition. A call can still leave it out
-    /// when a default, a variable or a setting supplies it.
+    /// Whether its declaration requires it, whatever a condition says. A call can still leave
+    /// it out when a default, a variable or a setting supplies it.
     pub required: bool,
     /// Whether it takes several words, and the most it takes.
     pub var: bool,
@@ -153,7 +159,7 @@ pub struct Output {
     pub framing: Framing,
     /// Whether the command writes it when nothing selects another.
     pub default: bool,
-    /// The spelling of the switch that selects it.
+    /// The spelling or label of the switch that selects it.
     pub select: Option<String>,
 }
 
@@ -175,24 +181,24 @@ pub struct ExitCode {
     pub help: String,
 }
 
-/// Why something cannot be used, in the words that `ob` shows.
+/// Why a declaration cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Refusal {
     pub class: Class,
     pub message: String,
 }
 
-/// The kind's classes of refusal that this crate gives.
+/// The reason a declaration was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Class {
-    /// Data that the kind's rules do not allow.
-    NotValid,
-    /// A binding that does not fit the file.
-    Unusable,
-    /// Something that this version of the kind leaves out.
-    Excluded,
+    /// An invalid declaration.
+    Invalid,
+    /// A request that does not match a declaration.
+    Unresolved,
+    /// A feature outside the supported subset.
+    UnsupportedFeature,
     /// A limit of this reader, or a file that Usage's own reader refuses.
-    NotSupported,
+    ReaderLimit,
 }
 
 impl Refusal {

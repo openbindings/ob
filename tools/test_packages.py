@@ -1,6 +1,6 @@
 """Package the crates that read, run and describe Usage tools: python3 -B tools/test_packages.py
 
-Each must package from its manifest and carry its license, and ob-usage-reader the notices of
+Each must package from its manifest and carry its license, and usage-plan the notices of
 the module it embeds. This packages without compiling. No crate is published.
 """
 from pathlib import Path

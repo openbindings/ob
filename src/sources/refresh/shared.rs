@@ -49,6 +49,8 @@ pub(super) fn advice<'a>(
             context: Context::try_from(JsonValue::parse("{}").ok()?).ok()?,
             choices: Default::default(),
             renewal_places: vec![],
+            left: vec![],
+            given: None,
         },
     };
     let before = Document::from_json(record.context.value().value().clone());

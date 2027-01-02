@@ -244,13 +244,12 @@ fn a_run_in_memory_leaves_what_a_process_leaves() {
     }
 }
 
-/// The command for programs answers with what `ob validate` reports of the same
-/// document, and warns of nothing. In memory it leaves what a process leaves.
+/// A single document read from stdin has the same report in both deliveries.
 #[test]
 fn one_document_gets_the_answer_that_ob_validate_reports() {
     let dir = folder(GOOD);
     let left_out = r#"{"openbindings":"0.2.0","operations":{"a":{"input":{"$ref":"https://x.example/s"}}},
-"sources":{"s":{"kind":"local.usage-7.7.r1","data":{}}}}"#;
+"sources":{"s":{"kind":"local.usage-7.7.r2","data":{}}}}"#;
     for (text, conclusion, code) in [
         (GOOD, "conformant", 0),
         (left_out, "conformant", 0),
@@ -264,24 +263,16 @@ fn one_document_gets_the_answer_that_ob_validate_reports() {
         ),
     ] {
         let given = || io::Cursor::new(text.as_bytes().to_vec());
-        let words = ["runtime", "validate-document"];
+        let words = ["validate", "-F", "json", "-"];
         let memory = in_memory(dir.path(), &words, given(), Kept::whole());
         assert_eq!(memory, as_a_process(dir.path(), &words, text, true));
-        assert_eq!((memory.status, &*memory.stderr), (Some(code), ""), "{text}");
+        assert_eq!(memory.status, Some(code), "{text}");
         let answer: serde_json::Value = serde_json::from_str(&memory.stdout).unwrap();
-        assert_eq!(answer["conclusion"], conclusion, "{text}");
-        let words = ["validate", "-F", "json", "-"];
-        let person = in_memory(dir.path(), &words, given(), Kept::whole());
-        assert_eq!(person.status, memory.status, "{text}");
-        let report: serde_json::Value = serde_json::from_str(&person.stdout).unwrap();
-        let mut entry = report["documents"][0].clone();
-        entry.as_object_mut().unwrap().remove("document").unwrap();
+        let documents = answer["documents"].as_array().unwrap();
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0]["conclusion"], conclusion, "{text}");
         if code == 3 {
-            let problem = &answer["problems"][0];
-            assert_eq!(problem["code"], "unsupported-version");
-            assert_eq!(problem["message"], entry["error"]["message"]);
-        } else {
-            assert_eq!(answer, entry, "{text}");
+            assert!(documents[0]["error"]["message"].is_string(), "{answer}");
         }
     }
 }
@@ -384,10 +375,8 @@ fn a_stopped_run_ends_before_the_next_entry() {
         let status = enter(words.map(Into::into).collect(), run);
         (status, asked.load(Ordering::Relaxed))
     };
-    for words in [
-        &["validate", "--format", "json", "-"][..],
-        &["runtime", "validate-document"],
-    ] {
+    {
+        let words = &["validate", "--format", "json", "-"];
         let (status, whole) = flushes(words, usize::MAX);
         assert_eq!(status, 0);
         assert!(whole >= 30, "asked only {whole} times");
@@ -510,48 +499,35 @@ fn ob_runs_these_commands_inside_itself_and_no_other() {
         asked.only_reads().ok()
     };
     for words in [
-        "runtime validate-document",
-        "runtime call listInterfaces",
-        "runtime call listBundledInterfaces",
-        "runtime call getBundledInterface",
         "validate -",
         "validate - -q -F json --operation a --examples",
     ] {
         assert_eq!(inside(words), Some(true), "{words}");
     }
     for words in [
-        "invoke interface:a op",
-        "invoke interface:a op --input {} --binding b --yes --no-input --timeout 1s",
-        "invoke interface:a op -F json --preflight",
-        "invoke interface:a op --frames",
-        "invoke interface:a op --input -",
+        "invoke Cargo.toml op",
+        "invoke Cargo.toml op --input {} --binding b --yes --no-input --timeout 1s",
+        "invoke Cargo.toml op -F json --preflight",
+        "invoke Cargo.toml op --frames",
+        "invoke Cargo.toml op --input -",
+        "invoke src/../Cargo.toml op --input {} --yes -F json --preflight",
     ] {
         assert_eq!(inside(words), Some(false), "{words}");
     }
     for words in [
-        "runtime call registerInterface",
-        "runtime call removeInterface",
-        "runtime call restoreBundledInterface",
-        "runtime call other",
-        "runtime list",
-        "runtime show a",
-        "runtime describe a",
-        "runtime register a a.json",
-        "runtime remove a",
-        "runtime expose a --at a",
-        "runtime unexpose a --at a",
-        "runtime restore documents",
         "validate a.json",
         "validate - a.json",
         "validate - --kinds",
         "validate - --input {} --operation a",
         "invoke a.json op",
+        "invoke src op",
+        "invoke Cargo.toml op --native",
         "invoke - op",
         "invoke https://a.example op",
-        "invoke interface:a op --input @a.json",
-        "invoke interface:a op --context @a.json",
+        "invoke Cargo.toml op --input @a.json",
+        "invoke Cargo.toml op --context @a.json",
         "init a.json",
-        "show interface:a",
+        "show Cargo.toml",
         "fmt a.json",
         "merge a.json b.json",
         "bundle a.json",
@@ -561,9 +537,9 @@ fn ob_runs_these_commands_inside_itself_and_no_other() {
         "context list",
         "context set a.json s @c.json",
         "context remove a.json s",
-        "delegate list",
-        "delegate remove a",
-        "delegate add a.json --job pull",
+        "provider list",
+        "provider remove a",
+        "provider add a.json --job pull",
     ] {
         assert_eq!(inside(words), None, "{words}");
     }

@@ -110,7 +110,6 @@ pub fn register(registry: &mut Registry) {
         .marked_local_preflight()
         .marked_own_errors()
         // It sends nothing and starts nothing, so there is nothing to report.
-        .marked_reporting()
-        .marked_preview();
+        .marked_reporting();
     registry.register(provider);
 }

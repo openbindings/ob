@@ -23,8 +23,54 @@ use own_bindings::{FILE, FILE_BINDINGS};
 fn bindings() -> impl Iterator<Item = (&'static str, &'static str)> {
     FILE_BINDINGS
         .into_iter()
-        .map(|(name, data)| (name, partial::binding(name).unwrap_or(data)))
-        .chain(REGISTRATION_BINDINGS)
+        .map(|(name, data)| (name, open_placement(name).unwrap_or(data)))
+}
+
+// Independently authored open maps accept extra top-level members. Keep
+// the original fixture available to verify explicit migration refusals.
+fn open_placement(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "copyOperations" => {
+            r#"{"command":"merge","format":"json","input":{"args":{"obi":"file","from":"from"},"flags":{"operation":{"member":"operations","nonempty":true}}}}"#
+        }
+        "embedSchemas" => {
+            r#"{"command":"bundle","format":"json","input":{"args":{"obi":"file","uri":{"member":"schemas","nonempty":true}}}}"#
+        }
+        "pullSource" => {
+            r#"{"command":"source pull","format":"json","input":{"args":{"obi":"file","key":{"member":"key","nonempty":true}},"flags":{"apply":"apply"}}}"#
+        }
+        "callOperation" => {
+            r#"{"command":"invoke","stdinFraming":"json","input":{"args":{"obi":"file","operation":"operation"},"flags":{"no-input":{"const":true},"input":{"withStdin":"-"}},"stdin":"input"}}"#
+        }
+        _ => return partial::binding(name),
+    })
+}
+
+#[test]
+fn retired_command_programs_do_not_become_native_placements() {
+    let cli = ob_usage::read(FILE.as_bytes()).unwrap();
+    for name in [
+        "copyOperations",
+        "embedSchemas",
+        "pullSource",
+        "callOperation",
+    ] {
+        let prior = openbindings::JsonValue::parse(partial::binding(name).unwrap()).unwrap();
+        assert!(
+            ob_usage::Binding::new(&cli, Some(prior.view())).is_err(),
+            "{name}"
+        );
+        let current = openbindings::JsonValue::parse(open_placement(name).unwrap()).unwrap();
+        let binding = ob_usage::Binding::new(&cli, Some(current.view())).unwrap();
+        if name == "callOperation" {
+            let input = openbindings::JsonValue::parse(
+                r#"{"file":"a","operation":"b","input":"@probe.json","unrelated":null}"#,
+            )
+            .unwrap();
+            let run = binding.run(Some(&input), None).unwrap();
+            assert_eq!(run.input.as_deref(), Some(&br#""@probe.json""#[..]));
+        }
+    }
 }
 
 /// The one command that no binding here has, and why.
@@ -33,51 +79,6 @@ const LEFT_OUT: [(&str, &str); 1] = [(
     "its value is a secret, which would become the input of an operation",
 )];
 
-/// Keep exercising the current registration commands in this test.
-const REGISTRATION_BINDINGS: [(&str, &str); 9] = [
-    (
-        "registerInterface",
-        r#"{"command": "runtime register", "format": "json",
-        "input": {"args": {"name": "name", "obi": "file"}, "flags": {"at": "path"}}}"#,
-    ),
-    (
-        "listInterfaces",
-        r#"{"command": "runtime list", "format": "json"}"#,
-    ),
-    (
-        "showInterface",
-        r#"{"command": "runtime show", "format": "json", "input": {"args": {"name": "name"}}}"#,
-    ),
-    (
-        "describeCommands",
-        r#"{"command": "runtime describe", "stdoutFraming": "json", "input": {"args": {"name": "name"}}}"#,
-    ),
-    (
-        "addCommand",
-        r#"{"command": "runtime expose", "format": "json",
-        "input": {"args": {"name": "name", "operation": "operation"}, "flags": {"at": "path"}}}"#,
-    ),
-    (
-        "removeCommand",
-        r#"{"command": "runtime unexpose",
-        "input": {"args": {"name": "name"}, "flags": {"at": "path"}}}"#,
-    ),
-    (
-        "updateInterface",
-        r#"{"command": "runtime update", "format": "json",
-        "input": {"args": {"name": "name", "obi": "file"}, "flags": {"accept": "digest"}}}"#,
-    ),
-    (
-        "removeInterface",
-        r#"{"command": "runtime remove", "input": {"args": {"name": "name"}}}"#,
-    ),
-    (
-        "restoreInterface",
-        r#"{"command": "runtime restore", "format": "json", "input": {"args": {"name": "name"}}}"#,
-    ),
-];
-
-/// The commands that ob runs inside itself when the program is the same file.
 const INSIDE: [&str; 2] = ["checkDocument", "callOperation"];
 
 struct Desk {
@@ -102,7 +103,7 @@ impl Desk {
         let desk = Self { folder, programs };
         let mut document = json!({
             "openbindings": "0.2.0", "operations": {}, "bindings": {},
-            "sources": {"ob": {"kind": "local.usage-7.7.r1", "data": {"document": FILE}}}
+            "sources": {"ob": {"kind": "local.usage-7.7.r2", "data": {"document": FILE}}}
         });
         for (name, data) in bindings() {
             let data: Value = serde_json::from_str(data).unwrap();
@@ -206,7 +207,7 @@ fn ob_is_called_through_its_own_usage_file() {
         let desk = Desk::new(own);
         for (operation, data) in bindings() {
             let any = json!({
-                "file": "interface:documents", "key": "k", "from": "f", "operation": "validate", "input": {},
+                "file": "ob.obi", "key": "k", "from": "f", "operation": "validate", "input": {},
                 "document": "{}", "contract": "c", "source": "s", "name": "n", "id": "i", "jobs": ["pull"],
                 "shell": "zsh", "path": "p", "address": "https://a.test", "folder": ".", "word": "w"
             });
@@ -229,7 +230,12 @@ fn ob_is_called_through_its_own_usage_file() {
         documents(&desk);
         sources(&desk);
         this_installation(&desk);
-        interfaces(&desk);
+        let call = json!({"file":"ob.obi","operation":"checkDocument","input":{"document":"{}"}});
+        let answer = desk.call("callOperation", call);
+        assert_eq!(
+            answer["documents"][0]["conclusion"], "non-conformant",
+            "{answer}"
+        );
         shortcuts(&desk);
     }
 }
@@ -328,11 +334,18 @@ fn sources(desk: &Desk) {
     add["native"] = json!("https://a.test/x");
     let several = "flags.native-file takes several words at once: that is not supported";
     refused("addSource", &add, several);
-    let either =
-        "flags.apply can be given with or without a value: value_optional is not supported";
-    for apply in [json!(true), json!("listNotes")] {
-        let input = json!({"file": "mine.obi", "key": "api", "apply": apply});
-        refused("pullSource", &input, either);
+    let mut input = json!({"file": "mine.obi", "key": "api", "apply": true});
+    refused("pullSource", &input, "flags.apply must be text");
+    // Never turn an explicit value into bare --apply, which applies every proposal.
+    for text in ["bindings/listNotes.api", "", "--prune"] {
+        input["apply"] = json!(text);
+        let (status, out, err) = desk.called("pullSource", &input, &["--preflight"]);
+        assert_eq!(status, Some(0), "{err}");
+        let shown: Value = serde_json::from_str(&out).unwrap();
+        let words = shown["run"]["words"].as_array().unwrap();
+        assert!(words.contains(&json!(format!("--apply={text}"))));
+        assert!(!words.contains(&json!("--apply")));
+        assert_eq!(desk.read("mine.obi"), mine);
     }
 
     desk.write(
@@ -351,7 +364,7 @@ fn sources(desk: &Desk) {
 }
 
 fn this_installation(desk: &Desk) {
-    let kind = "local.usage-7.7.r1";
+    let kind = "local.usage-7.7.r2";
     let all = desk.call("listKinds", Value::Null);
     assert!(
         all["kinds"]
@@ -371,77 +384,23 @@ fn this_installation(desk: &Desk) {
 
     let document = job_contract::callable_pull();
     let added = desk.call(
-        "addDelegate",
+        "addProvider",
         json!({"document": document, "jobs": ["pull"]}),
     );
     let id = added["delegate"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("{added}"));
     let there = || {
-        let list = desk.call("listDelegates", Value::Null);
+        let list = desk.call("listProviders", Value::Null);
         list.to_string().contains(id)
     };
     assert!(there());
-    desk.call("removeDelegate", json!({"id": id}));
+    desk.call("removeProvider", json!({"id": id}));
     assert!(!there());
 }
 
-fn interfaces(desk: &Desk) {
-    let register = json!({"name": "acme", "file": "contract.obi", "path": "shop"});
-    desk.call("registerInterface", register.clone());
-    let names = || {
-        let list = desk.call("listInterfaces", Value::Null);
-        let rows = list["interfaces"].as_array().unwrap().iter();
-        rows.map(|row| row["name"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(names(), ["acme"]);
-    // A second one of that name is refused, and the first stays.
-    let why = desk.fails("registerInterface", register, 1);
-    assert!(
-        why.contains("exit status 3: refused, nothing registered"),
-        "{why}"
-    );
-
-    let one = json!({"name": "acme", "operation": "addTask", "path": "add"});
-    let shown = || {
-        desk.call("showInterface", json!({"name": "acme"}))
-            .to_string()
-    };
-    let before = shown();
-    desk.call("addCommand", one);
-    assert_ne!(shown(), before);
-    desk.call("removeCommand", json!({"name": "acme", "path": "add"}));
-    assert_eq!(shown(), before);
-
-    let mut new = tasks();
-    new["name"] = json!("New tasks");
-    desk.write("new.obi", &new);
-    let mut update = json!({"name": "acme", "file": "new.obi"});
-    let why = desk.fails("updateInterface", update.clone(), 1);
-    // The status's own text names the option too, without a digest.
-    let mut words = why.split_whitespace();
-    let digest = words.find(|word| word.starts_with("sha256:"));
-    update["digest"] = json!(digest.unwrap_or_else(|| panic!("{why}")));
-    desk.call("updateInterface", update);
-    assert!(shown().contains("New tasks"));
-
-    desk.call("restoreInterface", json!({"name": "documents"}));
-    assert_eq!(names(), ["acme", "documents"]);
-    let told = desk.call("describeCommands", json!({"name": "documents"}));
-    assert!(told["operations"]["validate"].is_object(), "{told}");
-    let call = json!({"file": "interface:documents", "operation": "validate", "input": {"document": "{}"}});
-    assert_eq!(
-        desk.call("callOperation", call)["conclusion"],
-        "non-conformant"
-    );
-    for name in ["acme", "documents"] {
-        desk.call("removeInterface", json!({"name": name}));
-    }
-    assert_eq!(names(), [""; 0]);
-}
-
 fn shortcuts(desk: &Desk) {
+    desk.write("new.obi", &tasks());
     let words = || {
         let list = desk.call("listFolder", json!({}));
         let rows = list["shortcuts"].as_array().unwrap().iter();
@@ -465,7 +424,7 @@ fn a_saved_command_keeps_the_file_and_reads_it_again() {
         json!({
             "openbindings": "0.2.0",
             "operations": {"buildInvoice": {}},
-            "sources": {"cmd": {"kind": "local.usage-7.7.r1", "data": {"document": FILE}}},
+            "sources": {"cmd": {"kind": "local.usage-7.7.r2", "data": {"document": FILE}}},
             "bindings": {"write": {"operation": "buildInvoice", "source": "cmd", "data": {
                 "command": "init", "stdoutFraming": "json",
                 "input": {"args": {"obi": {"const": "-"}}, "flags": {"name": {"const": name}}}
@@ -576,7 +535,7 @@ fn written_commands_take_their_described_inputs() {
             ("pullSource", json!({"file":"target"})),
             (
                 "callOperation",
-                json!({"file":"interface:documents","operation":"validate","input":{"document":"{}"}}),
+                json!({"file":"ob.obi","operation":"checkDocument","input":{"document":"{}"}}),
             ),
             ("listKinds", Value::Null),
             ("listContexts", json!({"file":"ob.obi"})),
@@ -584,9 +543,9 @@ fn written_commands_take_their_described_inputs() {
             ("listFolder", Value::Null),
             ("addShortcut", json!({"word":"atlas","file":"ob.obi"})),
             ("removeShortcut", json!({"word":"atlas"})),
-            ("addDelegate", json!({"document":"{}","jobs":["pull"]})),
-            ("listDelegates", Value::Null),
-            ("removeDelegate", json!({"id":"missing"})),
+            ("addProvider", json!({"document":"{}","jobs":["pull"]})),
+            ("listProviders", Value::Null),
+            ("removeProvider", json!({"id":"missing"})),
             ("describeInterface", Value::Null),
             ("printCompletion", json!({"shell":"zsh"})),
         ];
@@ -671,12 +630,12 @@ fn written_commands_refuse_unknown_fields_before_acting() {
             "word",
         ),
         (
-            "addDelegate",
+            "addProvider",
             json!({"document":"{}","jobs":["pull"]}),
             "dryRun",
             "document, jobs",
         ),
-        ("removeDelegate", json!({"id":"test"}), "dryRun", "id"),
+        ("removeProvider", json!({"id":"test"}), "dryRun", "id"),
     ] {
         let mut extra = input.clone();
         extra[unknown] = json!("caller value");
@@ -748,18 +707,18 @@ fn written_commands_distinguish_preflight_from_an_unrecognized_option() {
         silent("removeShortcut", &remove);
         assert_eq!(shortcuts(), json!([]));
 
-        let delegates = || desk.call("listDelegates", Value::Null);
+        let delegates = || desk.call("listProviders", Value::Null);
         let before = delegates();
         for jobs in [json!("pull"), json!(["pull"])] {
             let register = json!({"document":job_contract::callable_pull(),"jobs":jobs});
-            check("addDelegate", &register);
+            check("addProvider", &register);
             assert_eq!(delegates(), before);
-            let reply = desk.call("addDelegate", register);
+            let reply = desk.call("addProvider", register);
             let id = reply["delegate"]["id"].as_str().unwrap();
             let remove = json!({"id":id});
-            check("removeDelegate", &remove);
+            check("removeProvider", &remove);
             assert!(delegates().to_string().contains(id));
-            silent("removeDelegate", &remove);
+            silent("removeProvider", &remove);
             assert_eq!(delegates(), before);
         }
 

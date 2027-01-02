@@ -375,7 +375,7 @@ fn no_check(
     let id = provider.origin();
     let what = if id != "built-in" {
         format!(
-            "delegate {}, whose descriptor ob consults for {shown}, does not check it, but adding a source needs the kind's check",
+            "provider {}, whose descriptor ob consults for {shown}, does not check it, but adding a source needs the kind's check",
             text::visible(id)
         )
     } else {
@@ -405,7 +405,7 @@ fn no_check(
 fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
     let id = delegate.origin();
     Error::refuse(format!(
-        "delegate {} cannot check {}: {}; nothing was written",
+        "provider {} cannot check {}: {}; nothing was written",
         text::visible(id),
         text::visible(delegate.kind()),
         cause.message()
@@ -500,6 +500,9 @@ fn command(m: &ArgMatches, kind: Option<&str>, given: &str, compare: bool) -> St
             command.push_str(" --replace");
         }
         command.push_str(" --dry-run --pull");
+    }
+    if let Some(prefix) = arg(m, "prefix") {
+        command.push_str(&crate::sources::prefix_option(prefix));
     }
     if arg(m, "format").is_some_and(|format| format == "json") {
         command.push_str(" -F json");
@@ -1386,8 +1389,7 @@ struct Kept {
 /// What the replacement of a source by one of the same kind keeps of its stored
 /// context (Decision 3): with --keep-context, or when the answer at a terminal
 /// is yes. A dry run asks nothing, and without either the record is not read,
-/// as before. Each credential is checked by the rule that an update of a
-/// registered interface has ([crate::service::carry]), against all that the source
+/// as before. [crate::service::carry] checks each credential against all that the source
 /// describes, since a later pull can bind any of it. A record
 /// ob cannot read refuses the add when --keep-context asked to keep it, so
 /// nothing is written or removed; asked at a terminal, it is not kept, and
@@ -1400,7 +1402,7 @@ fn kept(
     provider: &Provider,
     same_kind: bool,
 ) -> Result<Option<Kept>> {
-    use crate::service::carry::{Passage, Side, Stored, left};
+    use crate::service::carry::{Passage, Side, Stored, left, scopes};
     let path = one(m, "obi");
     let flagged = flag(m, "keep-context");
     let asked = !preview(m) && prompt::terminal();
@@ -1435,7 +1437,7 @@ fn kept(
     let credentials = passage.credentials(&stored);
     let going = credentials.iter().filter(|one| one.not.is_none());
     let scopes = match passage.fate.goes_on() {
-        true => passage.scopes(going.map(|one| &*one.name)),
+        true => scopes((&reach[0], &reach[1]), going.map(|one| &*one.name)),
         false => vec![],
     };
     let alike = text::Alike::logins(credentials.iter().map(|one| one.name.as_str()));
@@ -1494,7 +1496,7 @@ fn summary(verb: &str, key: &str, source: JsonRef<'_>, provider: &Provider) -> S
     }
     let id = provider.origin();
     if id != "built-in" {
-        parts.push(format!("checked by delegate {}", text::visible(id)));
+        parts.push(format!("checked by provider {}", text::visible(id)));
     }
     format!(
         "{verb} source {} ({})",
@@ -1602,7 +1604,7 @@ fn checked(
                     )
                 } else {
                     format!(
-                        "configure context on delegate {}",
+                        "configure context on provider {}",
                         text::visible(provider.origin())
                     )
                 };

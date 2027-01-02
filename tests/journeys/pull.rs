@@ -517,9 +517,9 @@ fn required_inside_a_body() {
 
 #[test]
 #[ignore = "requires a loopback socket for a hand-mapped binding"]
-fn invoke_unassessed_expression() {
+fn invoke_unassessed_selection() {
     let j = Journey::new(
-        "call through a renamed parameter and call through an expression",
+        "call through a renamed parameter and review a selected response",
         1,
     );
     let host = &j.servers[0];
@@ -554,14 +554,23 @@ fn invoke_unassessed_expression() {
     doc["bindings"]["read.kiln"]["data"]["input"] =
         Value::String(r#"{"query":{"native":tray}}"#.into());
     j.file(DOC, doc.to_string());
+    call(&j, "read", &["--input", r#"{"tray":4}"#], 2)
+        .says(&["ERR_BINDING_NOT_FOUND", "embedded expressions are retired"]);
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!({"query":{"native":"tray"}});
+    doc["bindings"]["read.kiln"]["data"]["output"] = json!({"receipt":true});
+    doc["operations"]["read"]["output"] = json!({"type":"object","required":["status"]});
+    j.file(DOC, doc.to_string());
     host.expect(
         Wire::new("GET", "/read?native=4", "*/*"),
         Reply::new(204, ""),
     );
-    call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
+    assert_eq!(
+        call(&j, "read", &["--input", r#"{"tray":4}"#], 0).json(),
+        json!({"status":204})
+    );
     for _ in 0..2 {
         let check = j.run(&["source", "pull", DOC, "kiln", "--check"], 4);
-        check.says(&["unassessed", "openbindings.openapi.input-not-mapped"]);
+        check.says(&["unassessed", "openbindings.openapi.native-placement"]);
         assert!(!check.err.contains("--keep="));
         assert_eq!(j.obi(), doc);
     }
@@ -569,7 +578,10 @@ fn invoke_unassessed_expression() {
         Wire::new("GET", "/read?native=4", "*/*"),
         Reply::new(204, ""),
     );
-    call(&j, "read", &["--input", r#"{"tray":4}"#], 0);
+    assert_eq!(
+        call(&j, "read", &["--input", r#"{"tray":4}"#], 0).json(),
+        json!({"status":204})
+    );
     j.finish();
 }
 
@@ -640,7 +652,7 @@ fn an_adapted_reply_remains_unassessed_across_replacements() {
         json!({"$ref":"#/components/responses/Reply"});
     add(&j, &spec);
     let mut doc = j.obi();
-    doc["bindings"]["read.kiln"]["data"]["output"] = json!("$body.name");
+    doc["bindings"]["read.kiln"]["data"]["output"] = json!({"pointer":"/name"});
     doc["operations"]["read"]["output"] = json!({"type":"string"});
     j.file(DOC, doc.to_string());
     let pull = |arg: &str, code| j.run(&["source", "pull", DOC, "kiln", arg, "-Fjson"], code);
@@ -695,7 +707,7 @@ fn an_adapted_reply_remains_unassessed_across_replacements() {
     assert_eq!(doc["bindings"], after["bindings"]);
     assert_eq!(doc["operations"], after["operations"]);
     let mut edited = after;
-    edited["bindings"]["read.kiln"]["data"]["output"] = json!("$body.child.name");
+    edited["bindings"]["read.kiln"]["data"]["output"] = json!({"pointer":"/child/name"});
     j.file(DOC, edited.to_string());
     review(&pull("--check", 4).json());
     assert_eq!(j.obi(), edited);

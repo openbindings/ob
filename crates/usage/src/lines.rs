@@ -2,7 +2,7 @@
 //! still runs (US77-072 to US77-082).
 use crate::{
     Binding, Failure, Framing,
-    answer::{MARK, evaluate, json, unread},
+    answer::{MARK, json, unread},
     data::Answers,
 };
 use ob_tool::{NotWhole, Outcome};
@@ -103,13 +103,10 @@ impl Lines<'_> {
         let text = text.map_err(|_| unread(self.named(), "is not UTF-8 text".into()))?;
         let value = json(text, self.limits).map_err(|why| unread(self.named(), why))?;
         self.decoded = true;
-        match &self.binding.data.output {
-            None => Ok(Some(value)),
-            Some(text) => {
-                let member = format!("output for line {}", self.ended);
-                evaluate(&member, text, Some(&value), None)
-            }
-        }
+        self.binding
+            .project(value)
+            .map(Some)
+            .map_err(|failure| unread(self.named(), failure.message))
     }
 
     /// The line that ended last, for a message.
@@ -127,7 +124,7 @@ mod tests {
     #[test]
     fn split_mark_and_blank_lines_are_not_records() {
         let cli = crate::read(b"bin \"t\"\n").unwrap();
-        let data = JsonValue::parse(r#"{"stdoutFraming":"jsonl","output":"missing"}"#).unwrap();
+        let data = JsonValue::parse(r#"{"stdoutFraming":"jsonl"}"#).unwrap();
         let binding = Binding::new(&cli, Some(data.view())).unwrap();
         let outcome = Outcome {
             status: Status::Exit(0),
@@ -140,14 +137,40 @@ mod tests {
             ("{}\n  ", true),
         ] {
             let mut lines = binding.lines(JsonLimits::default()).unwrap();
+            let mut records = Vec::new();
             for byte in text.as_bytes().chunks(1) {
                 let mut piece = byte;
-                assert!(lines.next(&mut piece).unwrap().is_none());
+                records.extend(lines.next(&mut piece).unwrap());
                 assert!(piece.is_empty());
             }
             let (last, read) = lines.finish(&outcome).unwrap();
-            assert!(last.is_none());
+            records.extend(last);
+            assert_eq!(records.len(), usize::from(decoded));
             assert_eq!(read, decoded);
+        }
+    }
+
+    #[test]
+    fn prior_line_survives_missing_location_and_failed_tail() {
+        let cli = crate::read(b"bin \"t\"\n").unwrap();
+        let data =
+            JsonValue::parse(r#"{"stdoutFraming":"jsonl","output":{"pointer":"/id"}}"#).unwrap();
+        let binding = Binding::new(&cli, Some(data.view())).unwrap();
+        for (status, expected) in [(0, crate::answer::OUTPUT), (2, crate::answer::STATUS)] {
+            let mut lines = binding.lines(JsonLimits::default()).unwrap();
+            let mut piece = &b"{\"id\":9,\"\\u0069d\":null}\n{}"[..];
+            assert_eq!(lines.next(&mut piece).unwrap().unwrap().text(), "null");
+            assert!(lines.next(&mut piece).unwrap().is_none());
+            let outcome = Outcome {
+                status: Status::Exit(status),
+                output: Ok(vec![]),
+                messages: Tail::default(),
+            };
+            let failure = lines.end(&outcome).unwrap_err();
+            assert_eq!(failure.code, expected);
+            if status == 0 {
+                assert!(failure.message.starts_with("line 2 of the output of "));
+            }
         }
     }
 }

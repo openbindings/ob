@@ -33,6 +33,9 @@ impl Files {
     fn read(&self, name: &str) -> String {
         fs::read_to_string(self.path(name)).unwrap()
     }
+    fn value(&self, name: &str) -> Value {
+        serde_json::from_str(&self.read(name)).unwrap()
+    }
     fn write(&self, name: &str, text: &str) {
         fs::write(self.path(name), text).unwrap();
     }
@@ -497,7 +500,8 @@ fn help_prints_the_compare_pages() {
     let merging = f.run(&["help", "merging"], 0);
     assert!(stdout(&merging).contains("bindingsSkipped"));
     assert!(stdout(&merging).contains("work on a separate copy"));
-    assert!(stdout(&merging).contains("even if a later merge fails"));
+    assert!(stdout(&merging).contains("other operations of <obi> use too"));
+    assert!(stdout(&merging).contains("Check the target of each binding"));
     assert!(!stdout(&merging).contains("--replace"));
     let topic = f.run(&["help", "exit-codes"], 0);
     assert!(!stdout(&topic).contains("warns when that hides a definite no"));
@@ -1055,7 +1059,7 @@ fn a_dependency_the_other_document_declares_hints_the_order() {
     let missing = "no operation of alder carries refund or pay.refund";
     assert!(
         stdout(&out).contains(&format!(
-            "\n  {missing}, so this breaks callers of shop file served by alder\n"
+            "\n  {missing}. shop file consumes this operation without offering a binding\n"
         )),
         "{}",
         stdout(&out)
@@ -1636,7 +1640,7 @@ hint: keep what a has with --ours, or take what b has with --theirs
 fn a_source_clash_keeps_the_replacement_a_separate_edit() {
     let f = Files::new();
     let api = |version: &str| {
-        json!({"kind":"local.openapi-3.1.r3",
+        json!({"kind":"local.openapi-3.1.r4",
             "data":{"document":{"openapi":"3.1.0","info":{"title":"T","version":version},"paths":{}}}})
     };
     let mut a = doc(json!({"ship":{}}));
@@ -1651,12 +1655,21 @@ fn a_source_clash_keeps_the_replacement_a_separate_edit() {
     f.json("the b", b.clone());
     const ROUTE: &str = "hint: work on a copy of the incoming file. In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run\nhint: replacing a source can redirect or break existing bindings even if the next merge fails\n";
     let original = f.read("a");
-    for extra in [&[][..], &["--theirs"]] {
-        let out = f.run(&[&["merge", "a", "the b"][..], extra].concat(), 3);
-        assert!(stderr(&out).ends_with(ROUTE), "{}", stderr(&out));
-        assert!(!stderr(&out).contains("--replace"));
-        assert_eq!(f.read("a"), original);
-    }
+    // No server is named, so ob cannot tell that both are of one service.
+    let out = f.run(&["merge", "a", "the b"], 3);
+    let theirs = "hint: take what the b has with --theirs --attach ship.api\n";
+    assert!(
+        stderr(&out).ends_with(&format!("{theirs}{ROUTE}")),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("--replace"));
+    assert_eq!(f.read("a"), original);
+    let out = f.run(&["merge", "a", "the b", "--theirs"], 3);
+    let command =
+        "hint: if you want that, ob merge a 'the b' --theirs --attach ship.api takes it\n";
+    assert!(stderr(&out).contains(command), "{}", stderr(&out));
+    assert_eq!(f.read("a"), original);
     let piped = f.stdin(&["merge", "a", "-"], &b.to_string(), 3);
     assert!(
         stderr(&piped).contains("save the donor to a file of its own")
@@ -1710,13 +1723,12 @@ fn merge_does_not_recommend_changing_a_shared_source_before_retrying() {
     f.two(a, b);
     let original = f.read("a");
     let donor = f.read("b");
-    for extra in [
-        &[][..],
-        &["--ours"],
-        &["--theirs"],
-        &["--theirs", "--dry-run"],
-    ] {
-        let args = ["merge", "a", "b", "--operation", "list", "-F", "json"];
+    let args = ["merge", "a", "b", "--operation", "list", "-F", "json"];
+    // Nothing that <obi> calls changes with its own side.
+    let ours = report(&f.run(&[&args[..], &["--ours"]].concat(), 0));
+    assert_eq!(pointers(&ours["kept"]), ["/sources/api"]);
+    assert_eq!(f.read("a"), original);
+    for extra in [&[][..], &["--theirs"], &["--theirs", "--dry-run"]] {
         let out = f.run(&[&args[..], extra].concat(), 3);
         let summary = report(&out);
         assert_eq!(summary["applied"], false);
@@ -1732,6 +1744,7 @@ fn merge_does_not_recommend_changing_a_shared_source_before_retrying() {
             assert_eq!(location["document"], name);
             assert_eq!(location["pointer"], "/sources/api");
         }
+        assert!(stderr(&out).contains("mine of a uses it too"));
         assert!(stderr(&out).contains("work on a copy of the incoming file"));
         assert!(stderr(&out).contains("replacing a source can redirect or break existing bindings even if the next merge fails"));
         assert!(!stderr(&out).contains("--replace"));
@@ -1740,6 +1753,184 @@ fn merge_does_not_recommend_changing_a_shared_source_before_retrying() {
         assert_eq!(f.read("b"), donor);
     }
 }
+/// An OBI of a task service at `server`, whose description has this title.
+fn service(server: &str, title: &str) -> Value {
+    let done = json!({"responses":{"204":{"description":"Done"}}});
+    let api = json!({
+        "openapi":"3.1.0",
+        "info":{"title":title,"version":"1"},
+        "servers":[{"url":server}],
+        "paths":{"/tasks":{"get":done,"post":done},"/tasks/new":{"put":done},"/closed":{"get":done}}
+    });
+    let mut service = doc(json!({"list":{},"add":{}}));
+    service["sources"] = json!({"api":{"kind":"local.openapi-3.1.r4","data":{"document":api}}});
+    service["bindings"] = json!({
+        "list.api":{"operation":"list","source":"api","data":{"path":"/tasks","method":"get"}},
+        "add.api":{"operation":"add","source":"api","data":{"path":"/tasks","method":"post"}}
+    });
+    service
+}
+const SERVICE: &str = "https://tasks.invalid/v1";
+
+/// A publisher's newer version changes the source and what a call sends, adds one
+/// operation, and lacks two that the author has, one of them with the same source.
+#[test]
+fn merge_takes_a_publishers_newer_version_and_keeps_what_only_the_author_has() {
+    let f = Files::new();
+    let mut mine = service(SERVICE, "Tasks");
+    mine["x-local"] = json!("kept");
+    mine["operations"]["mine"] = json!({"description":"My own"});
+    mine["operations"]["closed"] = json!({});
+    mine["bindings"]["closed.api"] =
+        json!({"operation":"closed","source":"api","data":{"path":"/closed","method":"get"}});
+    let mut newer = service(SERVICE, "Tasks, renamed");
+    newer["operations"]["count"] = json!({});
+    newer["bindings"]["count.api"] =
+        json!({"operation":"count","source":"api","data":{"path":"/closed","method":"get"}});
+    let put = json!({"path":"/tasks/new","method":"put"});
+    newer["bindings"]["add.api"]["data"] = put.clone();
+    f.two(mine.clone(), newer.clone());
+    let before = f.read("a");
+
+    // The preview writes nothing, with a side or without.
+    let merge = ["merge", "a", "b"];
+    let asked = f.run(&[&merge[..], &["--dry-run"]].concat(), 3);
+    let tried = f.run(&[&merge[..], &["--dry-run", "--theirs"]].concat(), 0);
+    for (out, when) in [(&asked, "with --theirs"), (&tried, "after the merge")] {
+        let said = stderr(out);
+        for part in [
+            &format!("{when}, a compares so with what it is now:"),
+            "\n  keeps \"closed\" and \"mine\", which b does not have\n",
+            "POST /tasks becomes PUT /tasks/new",
+            "count",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("calls an address it did not"), "{said}");
+    }
+    assert!(
+        stderr(&asked).ends_with("hint: take what b has with --theirs\n"),
+        "{}",
+        stderr(&asked)
+    );
+    // Without --dry-run a refusal stays short.
+    let refused = f.run(&merge, 3);
+    assert!(
+        !stderr(&refused).contains("compares so"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(f.read("a"), before);
+
+    f.run(&[&merge[..], &["--theirs"]].concat(), 0);
+    let result = f.value("a");
+    let mut expected = mine;
+    expected["sources"] = newer["sources"].clone();
+    expected["bindings"]["add.api"]["data"] = put;
+    expected["operations"]["count"] = json!({});
+    expected["bindings"]["count.api"] = newer["bindings"]["count.api"].clone();
+    assert_eq!(result, expected);
+}
+
+/// Two publishers can both use the names list, list.api and api. So a source that
+/// leads elsewhere, or may, is taken only by the binding's name, and the refusal has
+/// the command for a service that did move.
+#[test]
+fn merge_takes_no_other_service_for_a_newer_version() {
+    let f = Files::new();
+    let mine = service(SERVICE, "Tasks");
+    let mut other_kind = service(SERVICE, "Tasks");
+    other_kind["sources"]["api"] = json!({"kind":"example.queue","data":{"at":SERVICE}});
+    let command = "hint: if you want that, ob merge a b --theirs --attach add.api --attach list.api takes it\n";
+    for (from, change) in [
+        (
+            service("https://other.invalid/v1", "Tasks"),
+            "calls an address it did not: \"https://other.invalid/v1\"",
+        ),
+        // Relative to where the description was, which nothing says.
+        (service("/v1", "Tasks"), ""),
+        (other_kind, "example.queue"),
+    ] {
+        f.two(mine.clone(), from.clone());
+        let before = f.read("a");
+        for extra in [&["--theirs"][..], &["--theirs", "--dry-run"]] {
+            let out = f.run(&[&["merge", "a", "b"][..], extra].concat(), 3);
+            let said = stderr(&out);
+            for part in [
+                "ob cannot tell that its calls still go to the same servers or program",
+                "with --theirs --attach add.api --attach list.api, a compares so",
+                change,
+                command,
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            assert_eq!(f.read("a"), before);
+        }
+        // One of the two is not enough, since they share the source.
+        f.run(&["merge", "a", "b", "--theirs", "--attach", "add.api"], 3);
+        assert_eq!(f.read("a"), before);
+        let both = ["--attach", "add.api", "--attach", "list.api"];
+        f.run(&[&["merge", "a", "b", "--theirs"][..], &both].concat(), 0);
+        assert_eq!(f.value("a")["sources"], from["sources"]);
+    }
+    // The control: the same server at another path is the same service.
+    f.two(mine, service("https://tasks.invalid/v2", "Tasks"));
+    f.run(&["merge", "a", "b", "--theirs"], 0);
+}
+
+/// Your binding stays out of the merge, since its new source needs a yes, while
+/// another one brings in the source that yours still uses.
+#[test]
+fn merge_leaves_no_binding_behind_on_a_source_that_leads_elsewhere() {
+    let f = Files::new();
+    let mine = service(SERVICE, "Tasks");
+    let mut newer = service("https://other.invalid/v1", "Tasks");
+    newer["sources"]["new"] = mine["sources"]["api"].clone();
+    newer["bindings"]["list.api"]["source"] = json!("new");
+    let one = ["merge", "a", "b", "--theirs", "--attach", "add.api"];
+    f.two(mine.clone(), newer.clone());
+    let before = f.read("a");
+    let refused = f.run(&one, 3);
+    let said = stderr(&refused);
+    for part in [
+        "binding list.api of a stays as it is and would call source api of b, which comes with add.api",
+        "ob merge a b --theirs --attach add.api --attach list.api takes it",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(f.read("a"), before);
+    f.run(&[&one[..], &["--attach", "list.api"]].concat(), 0);
+    assert_eq!(f.value("a")["bindings"], newer["bindings"]);
+
+    // Where the source goes on to the same servers, nothing leads elsewhere.
+    let mut same = newer;
+    same["sources"]["api"] = service(SERVICE, "Tasks, renamed")["sources"]["api"].clone();
+    f.two(mine.clone(), same);
+    f.run(&one, 0);
+    assert_eq!(
+        f.value("a")["bindings"]["list.api"],
+        mine["bindings"]["list.api"]
+    );
+}
+
+/// One operation of a newer version cannot change what the others call.
+#[test]
+fn merge_of_one_operation_leaves_the_source_of_the_others() {
+    let f = Files::new();
+    f.two(
+        service(SERVICE, "Tasks"),
+        service(SERVICE, "Tasks, renamed"),
+    );
+    let before = f.read("a");
+    let one = ["merge", "a", "b", "--theirs", "--operation", "list"];
+    let out = f.run(&one, 3);
+    let said = stderr(&out);
+    assert!(said.contains("add of a uses it too"), "{said}");
+    assert!(said.contains("or also name --operation add"), "{said}");
+    assert_eq!(f.read("a"), before);
+    f.run(&[&one[..], &["--operation", "add"]].concat(), 0);
+}
+
 /// A call that names no binding takes the operation's only one, so a merge
 /// that gives an operation with one binding a second warns that a call must
 /// then choose, naming both, and in a dry run says it would (choice 79). An
@@ -2469,12 +2660,30 @@ fn merge_refused_for_its_conflicts_prints_them() {
         json!([{"slot":"output","document":"a"}])
     );
     assert!(found[0].get("issues").is_none() && found[0].get("notCompared").is_none());
-    // --ours settles a side, not the source's data.
-    let found = conflicts(&["merge", "a", "b", "--ours"]);
+    // No incoming binding here would be redirected by keeping our source.
+    let before = f.read("a");
+    let kept = report(&f.run(&["merge", "a", "b", "--ours", "-F", "json"], 0));
+    let mut entries = pointers(&kept["kept"]);
+    entries.sort_unstable();
     assert_eq!(
-        found.iter().map(named).collect::<Vec<_>>(),
-        ["source s rebinds: b/sources/s a/sources/s"]
+        entries,
+        ["/bindings/put.t", "/operations/mine", "/sources/s"]
     );
+    assert_eq!(f.read("a"), before);
+    // An additional incoming binding would be redirected. It still must fail.
+    let mut incoming = f.value("b");
+    incoming["operations"]["extra"] = json!({});
+    incoming["bindings"]["extra.s"] = json!({"operation":"extra","source":"s"});
+    f.json("b", incoming);
+    let found = conflicts(&["merge", "a", "b", "--ours"]);
+    assert!(
+        found
+            .iter()
+            .map(named)
+            .any(|issue| issue == "source s rebinds: b/sources/s a/sources/s"),
+        "{found:?}"
+    );
+    assert_eq!(f.read("a"), before);
     // A named schema a copied operation reaches.
     let reach = json!({"$ref":"#/schemas/T"});
     let mut a = doc(json!({"login":{"input":reach}}));
@@ -2675,6 +2884,9 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
     let mut held = source(json!({"op": string, "new":{}}), 1);
     held["bindings"] =
         json!({"new.s":{"operation":"new","source":"s"},"o":{"operation":"op","source":"s"}});
+    let mut only_op = held.clone();
+    only_op["operations"].as_object_mut().unwrap().remove("new");
+    only_op["bindings"].as_object_mut().unwrap().remove("new.s");
     for (a, b, hints, works) in [
         // --theirs would replace S, which y uses.
         (
@@ -2697,9 +2909,16 @@ fn merge_offers_a_side_only_where_the_whole_merge_would_take_it() {
             vec![schema],
             [false, false],
         ),
-        // A source clash refuses either.
+        // The binding of op would call another source under --theirs.
         (
             held,
+            source(json!({"op": integer, "new":{}}), 2),
+            vec![ours, named, route],
+            [true, false],
+        ),
+        // A new operation would call the older source under --ours.
+        (
+            only_op,
             source(json!({"op": integer, "new":{}}), 2),
             vec![named, route],
             [false, false],
@@ -5096,7 +5315,7 @@ fn checkout_documents() -> (Value, Value) {
         "pay.shop": {"operation": "pay", "source": "shop"},
         "notify.shop": {"operation": "notify", "source": "shop"},
         "checkout.graph": {"operation": "checkout", "source": "graphs", "data": {
-            "nodes": {"charge": "pay", "tell": "notify"},
+            "nodes": {"charge": {"operation": "pay"}, "tell": {"operation": "notify"}},
             "edges": [["$input", "charge"], ["charge", "tell"], ["tell", "$output"]]
         }}
     });
@@ -5191,7 +5410,7 @@ fn merge_says_that_it_cannot_read_a_graph() {
     data.as_object_mut().unwrap().remove("edges");
     f.two(ours, from.clone());
     let out = f.run(&["merge", "a", "b", "--operation", "checkout"], 0);
-    let said = "warning: binding checkout.graph for checkout is a graph that ob cannot read, so its steps were not checked\n  a graph has nodes, edges and each, and no \"edge\"\n";
+    let said = "warning: binding checkout.graph for checkout is a graph that ob cannot read, so its steps were not checked\n  a graph has nodes and edges, and no \"edge\"\n";
     assert!(stderr(&out).contains(said), "{}", stderr(&out));
     let got: Value = serde_json::from_str(&f.read("a")).unwrap();
     assert_eq!(

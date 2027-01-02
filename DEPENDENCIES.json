@@ -433,6 +433,30 @@
       ]
     },
     {
+      "name": "bounded-jsonata",
+      "version": "0.2.0",
+      "declared_license": "Apache-2.0",
+      "repository": "https://github.com/openbindings/openapi",
+      "source": "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "sha256": "74f210994ca12174e06ec1e2d313bbfa3d5dae9cf0d28396286a95ee6f624abb",
+          "retrieved_from": null
+        },
+        {
+          "path": "NOTICE",
+          "sha256": "81d9504476e631c0f42ad38d2c5fbf7353140de3e20450cae4c7b0fe5a0cd142",
+          "retrieved_from": null
+        },
+        {
+          "path": "THIRD-PARTY-NOTICES.txt",
+          "sha256": "3a2137100bd8227260b4617f6095d061f81af0f262931660d9091ba9d36a2a1d",
+          "retrieved_from": null
+        }
+      ]
+    },
+    {
       "name": "bytecount",
       "version": "0.6.9",
       "declared_license": "Apache-2.0/MIT",
@@ -858,12 +882,17 @@
       "name": "dynamic-openapi-client",
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
-      "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=ece3145e933bdee43f674022297a8791ceb76bc2#ece3145e933bdee43f674022297a8791ceb76bc2",
+      "repository": "https://github.com/endpin/sightread-openapi",
+      "source": "git+https://github.com/endpin/sightread-openapi?rev=a6bff965896038842b1a2821f1963ebe0675b636#a6bff965896038842b1a2821f1963ebe0675b636",
       "notices": [
         {
           "path": "LICENSE",
           "sha256": "c488144839d0b195ac899d50139d84ae138d84500ff16427f7c1275ae874cc7b",
+          "retrieved_from": null
+        },
+        {
+          "path": "NOTICE",
+          "sha256": "aa13c9341ba74faa71ae47de294d90496ab360808c96529ac1abfc0ca19d41e1",
           "retrieved_from": null
         }
       ]
@@ -872,8 +901,8 @@
       "name": "dynamic-openapi-client-reqwest",
       "version": "0.0.0",
       "declared_license": "Apache-2.0",
-      "repository": "https://github.com/openbindings/openapi-client",
-      "source": "git+https://github.com/openbindings/openapi-client?rev=ece3145e933bdee43f674022297a8791ceb76bc2#ece3145e933bdee43f674022297a8791ceb76bc2",
+      "repository": "https://github.com/endpin/sightread-openapi",
+      "source": "git+https://github.com/endpin/sightread-openapi?rev=a6bff965896038842b1a2821f1963ebe0675b636#a6bff965896038842b1a2821f1963ebe0675b636",
       "notices": [
         {
           "path": "GZIP-NOTICES.md",
@@ -959,6 +988,25 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2",
+          "retrieved_from": null
+        }
+      ]
+    },
+    {
+      "name": "exact-json-value",
+      "version": "0.2.0",
+      "declared_license": "Apache-2.0",
+      "repository": "https://github.com/openbindings/sdk",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "sha256": "74f210994ca12174e06ec1e2d313bbfa3d5dae9cf0d28396286a95ee6f624abb",
+          "retrieved_from": null
+        },
+        {
+          "path": "NOTICE",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
@@ -2073,6 +2121,25 @@
       ]
     },
     {
+      "name": "multipart-wire",
+      "version": "0.2.0",
+      "declared_license": "Apache-2.0",
+      "repository": "https://github.com/openbindings/openapi",
+      "source": "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "sha256": "74f210994ca12174e06ec1e2d313bbfa3d5dae9cf0d28396286a95ee6f624abb",
+          "retrieved_from": null
+        },
+        {
+          "path": "NOTICE",
+          "sha256": "3d382791a8e7caba94d3d1f040925a281981bc33b3863948a8a3d0fbd1c61927",
+          "retrieved_from": null
+        }
+      ]
+    },
+    {
       "name": "num",
       "version": "0.4.3",
       "declared_license": "MIT OR Apache-2.0",
@@ -2259,10 +2326,10 @@
     },
     {
       "name": "openbindings",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2271,17 +2338,17 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-context",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2290,17 +2357,17 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-http-discovery",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2309,17 +2376,17 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-internal-cancellation",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2328,36 +2395,17 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
-          "retrieved_from": null
-        }
-      ]
-    },
-    {
-      "name": "openbindings-internal-json",
-      "version": "0.2.0-alpha.1",
-      "declared_license": "Apache-2.0",
-      "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
-      "notices": [
-        {
-          "path": "LICENSE",
-          "sha256": "74f210994ca12174e06ec1e2d313bbfa3d5dae9cf0d28396286a95ee6f624abb",
-          "retrieved_from": null
-        },
-        {
-          "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-internal-schema",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2366,7 +2414,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "ce02ddf99b0175d1858076bc11f05df63df5ecfe267232a26881e53b3b2a16b5",
+          "sha256": "12cd44f9d3139c05f726202d6a4e58acb85731d66e525b3fd95fa67ca8158403",
           "retrieved_from": null
         },
         {
@@ -2383,10 +2431,10 @@
     },
     {
       "name": "openbindings-invocation",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2395,17 +2443,17 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-json-schema-evaluator",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2414,7 +2462,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         },
         {
@@ -2426,10 +2474,10 @@
     },
     {
       "name": "openbindings-jsonata",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=f3952af617e894fc6a5671f3200d40ed47bc012f#f3952af617e894fc6a5671f3200d40ed47bc012f",
+      "source": "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151",
       "notices": [
         {
           "path": "LICENSE",
@@ -2440,20 +2488,15 @@
           "path": "NOTICE",
           "sha256": "3d382791a8e7caba94d3d1f040925a281981bc33b3863948a8a3d0fbd1c61927",
           "retrieved_from": null
-        },
-        {
-          "path": "THIRD-PARTY-NOTICES.txt",
-          "sha256": "7e3ac0f9e2cf270af2a34802b548a618b64c025f9e6511b3e46fbb093e999639",
-          "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-kind-description",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2462,17 +2505,17 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-openapi",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/openapi",
-      "source": "git+https://github.com/openbindings/openapi?rev=f3952af617e894fc6a5671f3200d40ed47bc012f#f3952af617e894fc6a5671f3200d40ed47bc012f",
+      "source": "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151",
       "notices": [
         {
           "path": "LICENSE",
@@ -2488,10 +2531,10 @@
     },
     {
       "name": "openbindings-schema-comparison",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2500,17 +2543,17 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
     },
     {
       "name": "openbindings-source-pull",
-      "version": "0.2.0-alpha.1",
+      "version": "0.2.0",
       "declared_license": "Apache-2.0",
       "repository": "https://github.com/openbindings/sdk",
-      "source": "git+https://github.com/openbindings/sdk?rev=8ae66caf1088272fe4f983de9f4b57aca8eb7f7e#8ae66caf1088272fe4f983de9f4b57aca8eb7f7e",
+      "source": "git+https://github.com/openbindings/sdk?rev=3576b548ab594e47834ba4b0615691ff7ce8413c#3576b548ab594e47834ba4b0615691ff7ce8413c",
       "notices": [
         {
           "path": "LICENSE",
@@ -2519,7 +2562,7 @@
         },
         {
           "path": "NOTICE",
-          "sha256": "d52a27869339268a842549b9ae4c4a9005e3e94f7a5b5602d06bb280ad342b31",
+          "sha256": "5039a8177ab5bba2edb0cecd6d20d825f83bc8e0b5da9f25355df5a862c58fb5",
           "retrieved_from": null
         }
       ]
@@ -3600,6 +3643,25 @@
         {
           "path": "LICENSE",
           "sha256": "6ac8711fb340c62ce0a4ecd463342d3fa0e8e70de697c863a2e1c0c53006003c",
+          "retrieved_from": null
+        }
+      ]
+    },
+    {
+      "name": "sse-blocks",
+      "version": "0.2.0",
+      "declared_license": "Apache-2.0",
+      "repository": "https://github.com/openbindings/openapi",
+      "source": "git+https://github.com/openbindings/openapi?rev=f4fba4cd11d728efec9cd580eabbe2e5dac9a151#f4fba4cd11d728efec9cd580eabbe2e5dac9a151",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "sha256": "74f210994ca12174e06ec1e2d313bbfa3d5dae9cf0d28396286a95ee6f624abb",
+          "retrieved_from": null
+        },
+        {
+          "path": "NOTICE",
+          "sha256": "3d382791a8e7caba94d3d1f040925a281981bc33b3863948a8a3d0fbd1c61927",
           "retrieved_from": null
         }
       ]

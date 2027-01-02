@@ -6,11 +6,13 @@ mod folder;
 mod frames;
 pub(crate) mod interfaces;
 mod jobs;
+pub(crate) use jobs::{contracts, uses};
 mod list;
 mod manage;
 
 mod read;
 pub(crate) mod resolve;
+pub(crate) mod review;
 pub(crate) mod shortcuts;
 mod store;
 pub(crate) use store::state_dir;
@@ -24,7 +26,6 @@ use crate::{
     text,
 };
 use clap::ArgMatches;
-use interfaces::own::Unanswered;
 use openbindings::ConformantDocument;
 use std::io::{self, Write};
 
@@ -151,39 +152,12 @@ pub(crate) fn dispatch(
     args: &ArgMatches,
     warnings: &Warnings,
 ) -> Option<io::Result<u8>> {
-    use CommandId::*;
     let json = args
         .try_get_one::<String>("format")
         .ok()
         .flatten()
         .is_some_and(|f| f == "json");
-    // Keep registration changes and their context in the same store,
-    // including changes requested through the runtime's own interface.
-    let changes_registration = match id {
-        RuntimeRegister | RuntimeExpose | RuntimeUnexpose | RuntimeRestore | RuntimeUpdate
-        | RuntimeRemove => true,
-        RuntimeCall => !args
-            .get_one::<String>("operation")
-            .is_some_and(|op| interfaces::runtime::only_reads(op)),
-        _ => false,
-    };
-    let result = match id {
-        _ if changes_registration
-            && let Err(problem) = crate::service::store::require_default_profile() =>
-        {
-            Err(Unanswered::Problem(problem))
-        }
-        RuntimeList => interfaces::commands::list(json),
-        RuntimeShow => interfaces::commands::show(args, json),
-        RuntimeRemove => interfaces::commands::remove(args),
-        RuntimeUnexpose => interfaces::commands::unexpose(args),
-        _ => compiled(id, args, json, warnings)?.map_err(Unanswered::Problem),
-    };
-    let result = match result {
-        Ok(answer) => Ok(answer),
-        Err(Unanswered::Problem(problem)) => Err(problem),
-        Err(Unanswered::Said(status)) => return Some(Ok(status)),
-    };
+    let result = compiled(id, args, json, warnings)?;
     Some(print(
         result,
         &mut crate::output::stdout(),
@@ -207,12 +181,6 @@ fn compiled(
         DelegateAdd => manage::add(args, json, warnings),
         DelegateRemove => manage::remove(args),
         DelegateList => manage::list(json),
-        RuntimeRegister => interfaces::commands::register(args, json, warnings),
-        RuntimeDescribe => interfaces::commands::describe(args, warnings),
-        RuntimeExpose => interfaces::commands::expose(args, json),
-        RuntimeRestore => interfaces::commands::restore(args, json),
-        RuntimeUpdate => interfaces::update::update(args, json, warnings),
-        RuntimeCall => interfaces::runtime::call(args),
         _ => return None,
     })
 }
@@ -233,12 +201,6 @@ fn describe_commands(args: &ArgMatches, warnings: &Warnings) -> Result<Answer> {
         return Err(
             uncoded("ob describe needs a local file, not standard input")
                 .hint("save the document to a file first".into()),
-        );
-    }
-    if interfaces::is_interface(given) {
-        return Err(
-            uncoded("ob describe needs a local file, not a registered interface")
-                .hint("ob runtime describe <name> prints an interface for its commands".into()),
         );
     }
     let loaded = shortcuts::file(given)?;
@@ -306,16 +268,13 @@ fn table(rows: &[Vec<String>], gaps: &[usize]) -> String {
     out
 }
 
-pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> Result<crate::network::Runtime> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(trouble(
             "use kinds::registry_async() inside an async runtime",
         ));
     }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(runtime_failure)
+    crate::network::Runtime::new().map_err(runtime_failure)
 }
 
 #[cfg(test)]
@@ -334,7 +293,7 @@ fn aggregate_snapshot_refuses_before_retaining_more_documents() {
 }
 
 fn runtime_failure(e: io::Error) -> Problem {
-    trouble(format!("cannot start the delegate runtime: {e}"))
+    trouble(format!("cannot start the provider runtime: {e}"))
         .hint("correct the system error and retry".into())
 }
 #[cfg(test)]
@@ -343,7 +302,7 @@ fn runtime_startup_names_the_host_error_and_repair() {
     let error = runtime_failure(io::Error::other("thread unavailable"));
     assert_eq!(
         error.message,
-        "cannot start the delegate runtime: thread unavailable"
+        "cannot start the provider runtime: thread unavailable"
     );
     assert_eq!(error.hints, ["correct the system error and retry"]);
 }

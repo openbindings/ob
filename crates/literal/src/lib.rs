@@ -23,14 +23,13 @@ use std::{
     sync::Arc,
 };
 
-/// The kind's name, and what the kind defines under it. **The one place where it is written.** It
-/// is a private name. No public one has been chosen.
+/// Single definition of the implementation identifier and the names derived from it.
 macro_rules! named {
     ($($rest:literal)?) => {
         concat!("local.json-literal.r1" $(, ".", $rest)?)
     };
 }
-/// The private kind string.
+/// The exact source kind for JSON Literal in `ob`.
 pub const KIND: &str = named!();
 
 const SUMMARY: &str = "One JSON value, written in the binding, is the answer.";
@@ -86,13 +85,28 @@ fn answer(request: &BindingRequest) -> Result<JsonValue, Refusal> {
         .binding(&request.binding)
         .ok_or(Refusal::NoSuchBinding)?;
     let source = binding.source();
-    if source.kind() != KIND {
-        return Err(Refusal::OtherKind);
+    Literal::answer(&source.kind(), source.data().is_some(), binding.data())
+}
+
+impl Literal {
+    /// Use the effective record of an already resolved binding. Pass `true` for
+    /// any source data, including null. Only an absent binding member is `None`.
+    ///
+    /// # Errors
+    /// Refuses a different kind, source data or a missing answer, in that order.
+    pub fn answer(
+        kind: &str,
+        has_source_data: bool,
+        data: Option<JsonValue>,
+    ) -> Result<JsonValue, Refusal> {
+        if kind != KIND {
+            return Err(Refusal::OtherKind);
+        }
+        if has_source_data {
+            return Err(Refusal::SourceData);
+        }
+        data.ok_or(Refusal::NoAnswer)
     }
-    if source.data().is_some() {
-        return Err(Refusal::SourceData);
-    }
-    binding.data().ok_or(Refusal::NoAnswer)
 }
 
 impl BindingInvoker for Literal {

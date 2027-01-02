@@ -23,20 +23,9 @@ pub(crate) enum CommandId {
     DelegateAdd,
     DelegateRemove,
     DelegateList,
-    RuntimeRegister,
-    RuntimeList,
-    RuntimeShow,
-    RuntimeDescribe,
-    RuntimeRemove,
-    RuntimeExpose,
-    RuntimeUnexpose,
-    RuntimeRestore,
-    RuntimeUpdate,
-    RuntimeCall,
-    RuntimeValidateDocument,
 }
 /// Every command, by the words that name it.
-const COMMANDS: [(&str, CommandId); 33] = [
+const COMMANDS: [(&str, CommandId); 22] = [
     ("ob describe", CommandId::Describe),
     ("ob init", CommandId::Init),
     ("ob get", CommandId::Get),
@@ -56,23 +45,9 @@ const COMMANDS: [(&str, CommandId); 33] = [
     ("ob list", CommandId::List),
     ("ob shortcut add", CommandId::ShortcutAdd),
     ("ob shortcut remove", CommandId::ShortcutRemove),
-    ("ob delegate add", CommandId::DelegateAdd),
-    ("ob delegate remove", CommandId::DelegateRemove),
-    ("ob delegate list", CommandId::DelegateList),
-    ("ob runtime register", CommandId::RuntimeRegister),
-    ("ob runtime list", CommandId::RuntimeList),
-    ("ob runtime show", CommandId::RuntimeShow),
-    ("ob runtime describe", CommandId::RuntimeDescribe),
-    ("ob runtime remove", CommandId::RuntimeRemove),
-    ("ob runtime expose", CommandId::RuntimeExpose),
-    ("ob runtime unexpose", CommandId::RuntimeUnexpose),
-    ("ob runtime restore", CommandId::RuntimeRestore),
-    ("ob runtime update", CommandId::RuntimeUpdate),
-    ("ob runtime call", CommandId::RuntimeCall),
-    (
-        "ob runtime validate-document",
-        CommandId::RuntimeValidateDocument,
-    ),
+    ("ob provider add", CommandId::DelegateAdd),
+    ("ob provider remove", CommandId::DelegateRemove),
+    ("ob provider list", CommandId::DelegateList),
 ];
 
 impl CommandId {

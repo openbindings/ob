@@ -1064,9 +1064,8 @@ fn copy_a_source_from_another_document() {
     let before = std::fs::read(j.path(copy)).unwrap();
     let refused = j.run(&["merge", copy, &format!("{origin}/donor")], 3);
     refused.says(&[
-        "save the donor to a file of its own",
-        "In that copy, rename the source and update the bindings that name it. Preview the merge with --dry-run",
-        "replacing a source can redirect or break existing bindings even if the next merge fails",
+        &format!("source provider has a different kind or data in {origin}/donor than in {copy}; nothing was written"),
+        &format!("keep what {copy} has with --ours, or take what {origin}/donor has with --theirs"),
     ]);
     assert!(!refused.err.contains("--replace"));
     assert_eq!(std::fs::read(j.path(copy)).unwrap(), before);
@@ -1151,7 +1150,7 @@ fn preview_then_select_prefixed_additions() {
 #[test]
 fn merge_keeps_source_replacement_separate_from_the_choice_of_side() {
     let source = |title| {
-        json!({"kind":"local.openapi-3.1.r3","data":{"document":{
+        json!({"kind":"local.openapi-3.1.r4","data":{"document":{
             "openapi":"3.1.0","info":{"title":title,"version":"1"},"paths":{}
         }}})
     };

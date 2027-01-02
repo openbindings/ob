@@ -207,6 +207,15 @@ impl Native {
             // Proceed with the call even when the diagnostic stream has closed.
             let _ = writeln!(crate::output::stderr(), "{line}");
         }
+        // Only the host knows whether the person would repeat a graph.
+        // A safe method here says nothing about its other steps.
+        let repeat = if crate::run::Run::here().step().is_none() {
+            crate::kinds::openapi_repeat_hint(&request)
+        } else if crate::kinds::safe_openapi_method(request.operation().method().as_str()) {
+            "This HTTP request asked for no change. Other steps may have acted. Check their effects before repeating the graph."
+        } else {
+            "This HTTP request and other steps may have taken effect. Check their effects before repeating the graph."
+        };
         let started = std::time::Instant::now();
         let (outcome, dispatched) = match client {
             Ok((client, names)) => {
@@ -219,7 +228,7 @@ impl Native {
                     &shown_origin,
                     &masked,
                     crate::kinds::safe_openapi_method(method.as_str()),
-                    Some(crate::kinds::openapi_repeat_hint(&request)),
+                    Some(repeat),
                     {
                         let progress = Rc::clone(&progress);
                         move || {
@@ -293,7 +302,7 @@ impl Native {
             report.invalid_content_coding();
         }
         Exchange::record_request(hop, masked);
-        Exchange::observe_native_openapi_response(&request, &outcome, invalid_gzip);
+        Exchange::observe_native_openapi_response(&request, &outcome, invalid_gzip, repeat);
         outcome
     }
 }
@@ -1234,7 +1243,12 @@ mod tests {
                         &url[url::Position::BeforePath..url::Position::AfterQuery],
                     ),
                 );
-                Exchange::observe_native_openapi_response(&request, &outcome, false);
+                Exchange::observe_native_openapi_response(
+                    &request,
+                    &outcome,
+                    false,
+                    crate::kinds::openapi_repeat_hint(&request),
+                );
                 outcome
             })
         }
@@ -1543,14 +1557,13 @@ mod tests {
     }
 
     /// An OBI whose binding `b` lists records from `origin` through a 3.2
-    /// source, as a JSON array or JSON Lines, mapping each value it gets
-    /// with `$sum(n)`.
-    fn records(origin: &str) -> openbindings::ConformantDocument {
+    /// source. The pointer applies to one decoded response value.
+    fn records(origin: &str, pointer: &str) -> openbindings::ConformantDocument {
         let record = serde_json::json!({"type":"object","properties":{"n":{"type":"integer"}}});
         let document = serde_json::json!({
             "openbindings":"0.2.0", "operations":{"list":{}},
             "bindings":{"b":{"operation":"list","source":"s",
-                "data":{"method":"get","path":"/items","output":"$sum(n)"}}},
+                "data":{"method":"get","path":"/items","output":{"pointer":pointer}}}},
             "sources":{"s":{"kind":openbindings_openapi::KIND_32,"data":{"document":{
                 "openapi":"3.2.0","info":{"title":"Records","version":"1"},
                 "servers":[{"url":origin}],
@@ -1607,20 +1620,17 @@ mod tests {
     /// Each value binding `b` of [records] answers through ob's own
     /// transport, compact as ob invoke prints it. `first` hears of the
     /// first value as it arrives. The call must complete.
-    async fn outputs(origin: &str, first: Option<tokio::sync::oneshot::Sender<()>>) -> Vec<String> {
-        outputs_through(Native::default(), origin, first).await
-    }
-
     async fn outputs_through(
         transport: impl Transport + 'static,
         origin: &str,
+        pointer: &str,
         mut first: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Vec<String> {
         use openbindings_invocation::{
             BindingInvokerExt, BindingRequest, CancellationToken, OutputEvent,
         };
         let kind = openbindings_openapi::KIND_32;
-        let document = records(origin);
+        let document = records(origin, pointer);
         let call = Exchange::observe(false, async move {
             let registry = crate::kinds::registry_with_openapi(transport);
             let provider = registry.for_invoke(kind).unwrap();
@@ -1651,11 +1661,14 @@ mod tests {
     }
 
     /// Serve `parts` as the body of one call through [records].
-    async fn served(fields: &str, parts: Vec<Vec<u8>>) -> Vec<String> {
+    async fn served(pointer: &str, fields: &str, parts: Vec<Vec<u8>>) -> Vec<String> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let parts = parts.into_iter().map(|part| (None, part)).collect();
-        let (_, values) = tokio::join!(answer(listener, fields, parts), outputs(&origin, None));
+        let (_, values) = tokio::join!(
+            answer(listener, fields, parts),
+            outputs_through(Native::default(), &origin, pointer, None)
+        );
         values
     }
 
@@ -1678,7 +1691,7 @@ mod tests {
         let call = async {
             tokio::join!(
                 answer(listener, JSONL, parts),
-                outputs(&origin, Some(first)),
+                outputs_through(Native::default(), &origin, "/n", Some(first)),
             )
         };
         let (_, values) = tokio::time::timeout(Duration::from_secs(10), call)
@@ -1729,14 +1742,14 @@ mod tests {
         let transport = Noting(Rc::default(), Rc::clone(&kept));
         let (_, values) = tokio::join!(
             answer(listener, JSONL, parts),
-            outputs_through(transport, &origin, None),
+            outputs_through(transport, &origin, "/n", None),
         );
         assert_eq!(values, ["2", "2", "2", "2"]);
         assert_eq!(kept.get(), Some(STREAM_PREFIX));
     }
 
-    /// $sum(n) maps each record of a JSON Lines body, 2 and then 5, where a
-    /// JSON array of the same records is one whole value, mapped once to 7.
+    /// Select n on each JSON Lines record, 2 then 5. The same records in
+    /// one JSON array permit selecting the second record's n once, yielding 5.
     /// An empty JSON Lines body has no record and answers no value. Records
     /// split across chunks and a gzip coding, removed as the body arrives,
     /// change none of it.
@@ -1744,14 +1757,21 @@ mod tests {
     #[ignore = "requires a loopback listener"]
     async fn a_record_sequence_maps_each_record_and_a_whole_body_once() {
         use std::io::Write;
-        for (media, fields, body, expected) in [
+        for (media, pointer, fields, body, expected) in [
             (
                 "jsonl",
+                "/n",
                 JSONL,
                 &b"{\"n\":2}\n{\"n\":5}\n"[..],
                 &["2", "5"][..],
             ),
-            ("json", JSON, &b"[{\"n\":2},{\"n\":5}]"[..], &["7"][..]),
+            (
+                "json",
+                "/1/n",
+                JSON,
+                &b"[{\"n\":2},{\"n\":5}]"[..],
+                &["5"][..],
+            ),
         ] {
             let split = vec![
                 body[..3].to_vec(),
@@ -1768,14 +1788,22 @@ mod tests {
             ];
             let coded = &format!("{fields}Content-Encoding: gzip\r\n");
             assert_eq!(
-                served(fields, vec![body.to_vec()]).await,
+                served(pointer, fields, vec![body.to_vec()]).await,
                 expected,
                 "{media}"
             );
-            assert_eq!(served(fields, split).await, expected, "{media}: split");
-            assert_eq!(served(coded, gzipped).await, expected, "{media}: gzip");
+            assert_eq!(
+                served(pointer, fields, split).await,
+                expected,
+                "{media}: split"
+            );
+            assert_eq!(
+                served(pointer, coded, gzipped).await,
+                expected,
+                "{media}: gzip"
+            );
         }
         let none: &[&str] = &[];
-        assert_eq!(served(JSONL, vec![]).await, none, "jsonl: empty");
+        assert_eq!(served("/n", JSONL, vec![]).await, none, "jsonl: empty");
     }
 }

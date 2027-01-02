@@ -19,14 +19,14 @@ use std::{
     rc::Rc,
 };
 
-const ADD: &str = "delegate add";
+const ADD: &str = "provider add";
 /// Its argument, as usage names it.
-const OBI: &str = "<delegate-obi>";
+const OBI: &str = "<provider-obi>";
 const SUPPLIED: read::Supplied<'static> = read::Supplied {
     other_line: Some(
-        "a delegate's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)",
+        "a provider's OBI comes from the tool's maker; ask them for one this ob reads (ob help documents says which versions)",
     ),
-    missing: "check the path; a delegate is registered by its OBI, given as a path, - or a URL, not by a command to run",
+    missing: "check the path; a provider is registered by its OBI, given as a path, - or a URL, not by a command to run",
 };
 
 fn values<'a>(args: &'a ArgMatches, key: &str) -> impl Iterator<Item = &'a str> {
@@ -149,7 +149,7 @@ pub(super) fn reach(
             .map(|cause| {
                 let hint = cause.remedy(&jobs::key(document, DESCRIBE_KIND));
                 Warning::new(format!(
-                    "ob cannot ask this delegate to describe a kind: {cause}"
+                    "ob cannot ask this provider to describe a kind: {cause}"
                 ))
                 .hints(vec![hint])
             })
@@ -176,7 +176,7 @@ pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<
         ));
     }
     settings.validate()?;
-    let given = super::arg(args, "delegate-obi")?;
+    let given = super::arg(args, "provider-obi")?;
     let (document, loaded) = read::document(given, ADD, OBI, Some(&SUPPLIED), warnings)?;
     let name = &loaded.name;
     let mut row = Registration {
@@ -204,7 +204,7 @@ pub(super) fn add(args: &ArgMatches, json: bool, warnings: &Warnings) -> Result<
         .collect();
     Ok(single(json, &row, &row.id)
         .summary(summary)
-        .done(format!("delegate {} was registered", row.id))
+        .done(format!("provider {} was registered", row.id))
         .warnings(warnings))
 }
 

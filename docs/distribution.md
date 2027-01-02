@@ -129,6 +129,13 @@ bytes from both sources and records package names, lengths and SHA-256 digests
 in `consumer.modules`. This checks inclusion. Reproducing the modules from source
 and testing their behavior are separate checks.
 
+The installed program also validates and invokes a Usage description of
+`ob kind`. Its result must match the direct listing. The listing identifies
+all nine built-ins and the capabilities of each. The consumer checks
+a JSON Literal result and runs a standalone JSONata expression both
+directly and through an operation graph. This covers only part of each
+kind's behavior.
+
 Each job checks out the candidate into `candidate` and the public commit
 `788a0d87dadb7085ecf1c0d76d5b6fb61299093a` into `predecessor` beside it,
 both without kept credentials, and the second without tags. A step then

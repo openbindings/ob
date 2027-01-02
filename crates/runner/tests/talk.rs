@@ -28,6 +28,7 @@ fn started(folder: &Folder, words: &[&str], limits: Limits) -> Talk {
         stdin: None,
         folder: folder.path(),
         environment: None,
+        nesting: None,
         mark: None,
     };
     talk(&program, &[], &limits).unwrap()
@@ -243,6 +244,7 @@ async fn added_variables_come_beside_the_others() {
             stdin: None,
             folder: folder.path(),
             environment,
+            nesting: None,
             mark: Some(("OB_D", "mark")),
         };
         let talk = talk(&program, &added, &Limits::default()).unwrap();
@@ -274,6 +276,7 @@ async fn what_cannot_start_says_so() {
         stdin: None,
         folder: folder.path(),
         environment: None,
+        nesting: None,
         mark: None,
     };
     let why = talk(&program, &[], &Limits::default()).err();

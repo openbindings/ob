@@ -157,8 +157,14 @@ fn a_documents_url_is_named_without_its_query() {
         };
         assert_eq!(first, Some(line), "{args:?}");
         for shown in stdout.lines().chain(stderr.lines()) {
-            let copied = shown.starts_with("hint: ") || shown.contains("; ob validate '");
-            assert!(copied || !shown.contains("SECRET"), "{args:?}: {shown}");
+            let copied = shown.starts_with("hint: ob ") || shown.contains("; ob validate '");
+            // Only the whole URL, quoted in the command, and nothing beside it.
+            let told = match copied {
+                true => shown.replace(&format!("'{url}'"), ""),
+                false => shown.to_owned(),
+            };
+            let secret = ["SECRET", "#frag"].iter().any(|it| told.contains(it));
+            assert!(!secret, "{args:?}: {shown}");
         }
     };
     let unknown = |what: &str, after: &str| format!("error: no {what} in {named}{after}");
@@ -439,7 +445,7 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
     let put = |name: &str, text: &str| std::fs::write(scratch.path().join(name), text).unwrap();
     put(
         "d.obi.json",
-        r#"{"openbindings":"0.2.0","operations":{"op":{"input":{}}},"sources":{"s":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"op.s":{"operation":"op","source":"s","data":{"path":"/x","method":"get"}}}}"#,
+        r#"{"openbindings":"0.2.0","operations":{"op":{"input":{}}},"sources":{"s":{"kind":"local.openapi-3.1.r4","data":{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"op.s":{"operation":"op","source":"s","data":{"path":"/x","method":"get"}}}}"#,
     );
     std::fs::create_dir(scratch.path().join("dir")).unwrap();
     let nodes = format!("{{\"a\":[{}0]}}", "0,".repeat(1_000_000));
@@ -492,7 +498,7 @@ fn a_context_object_and_kind_data_are_read_alike_in_every_command() {
         "d.obi.json",
         "t",
         "--kind",
-        "local.openapi-3.1.r3",
+        "local.openapi-3.1.r4",
         "--dry-run",
         "--data",
     ];

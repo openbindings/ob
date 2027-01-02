@@ -53,11 +53,11 @@ use windows_sys::Win32::{
         },
         Pipes::PeekNamedPipe,
         Threading::{
-            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
             INFINITE, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-            STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, ResumeThread,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -79,6 +79,7 @@ pub type Writer = NamedPipeServer;
 pub struct Process {
     program: Arc<OwnedHandle>,
     job: Job,
+    _nesting: Option<OwnedHandle>,
     /// Tells when the program has ended.
     ended: oneshot::Receiver<()>,
 }
@@ -155,12 +156,38 @@ impl Process {
         let thread = thread::Builder::new().name("ob-runner-wait".into());
         thread.spawn(wait).map_err(NotStarted::Setup)?;
 
-        let program = image.start(&job, streams.each_ref());
-        let program = Arc::new(program.map_err(|why| image.not_started(why))?);
+        let program_depth = program.nesting;
+        let (program, thread, pid) = image
+            .start(&job, streams.each_ref(), program.nesting.is_some())
+            .map_err(|why| image.not_started(why))?;
+        let nesting = if let Some(depth) = program_depth {
+            let marker = crate::session::publish(pid, depth)
+                .inspect_err(|_| job.kill())
+                .map_err(NotStarted::Setup)?;
+            // SAFETY: our primary thread was created suspended. No user code
+            // runs on marker failure. The job also kills on last close.
+            match unsafe { ResumeThread(thread.as_raw_handle()) } {
+                0 | 1 => (),
+                n => {
+                    let why = if n == u32::MAX {
+                        io::Error::last_os_error()
+                    } else {
+                        io::Error::other("the initial program thread remained suspended")
+                    };
+                    job.kill();
+                    return Err(NotStarted::Setup(why));
+                }
+            }
+            Some(marker)
+        } else {
+            None
+        };
+        let program = Arc::new(program);
         let _ = started.send(program.clone());
         let process = Self {
             program,
             job,
+            _nesting: nesting,
             ended,
         };
         Ok((process, ends))
@@ -291,7 +318,12 @@ impl Image {
     }
 
     /// Start it in `job`, with these streams and no other handle of this process.
-    fn start(&mut self, job: &Job, streams: [&File; 3]) -> io::Result<OwnedHandle> {
+    fn start(
+        &mut self,
+        job: &Job,
+        streams: [&File; 3],
+        suspended: bool,
+    ) -> io::Result<(OwnedHandle, OwnedHandle, u32)> {
         let job = [job.0.as_raw_handle()];
         let streams = streams.map(AsRawHandle::as_raw_handle);
         // A program that something else in this process starts just now can
@@ -327,7 +359,10 @@ impl Image {
                 ptr::null(),
                 ptr::null(),
                 1,
-                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT
+                    | if suspended { CREATE_SUSPENDED } else { 0 },
                 self.variables.as_ptr().cast(),
                 self.folder.as_ptr(),
                 &startup.StartupInfo,
@@ -335,13 +370,13 @@ impl Image {
             )
         })?;
         // SAFETY: both are new handles that nothing else closes.
-        let (program, _thread) = unsafe {
+        let (program, thread) = unsafe {
             (
                 OwnedHandle::from_raw_handle(started.hProcess),
                 OwnedHandle::from_raw_handle(started.hThread),
             )
         };
-        Ok(program)
+        Ok((program, thread, started.dwProcessId))
     }
 
     /// The reason. For a path that is too long the system says something else.
@@ -426,6 +461,28 @@ fn variables(program: &Program<'_>, added: &[(String, String)]) -> io::Result<Ve
         None => all.envs(env::vars_os()),
         Some(given) => all.envs(given.iter().map(|(name, value)| (name, value))),
     };
+    if program.nesting.is_some()
+        && program
+            .environment
+            .is_some_and(|given| all.get_envs().count() != given.len())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows treats two supplied variable names as one",
+        ));
+    }
+    // A name in the additions may replace an inherited name. Two additions
+    // may not collapse to one variable on this platform.
+    let mut explicit = Command::new("");
+    explicit
+        .env_clear()
+        .envs(added.iter().map(|(name, value)| (name, value)));
+    if explicit.get_envs().count() != added.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Windows treats two added variable names as one",
+        ));
+    }
     all.envs(added.iter().map(|(name, value)| (name, value)));
     all.envs(program.mark);
     let mut block = Vec::new();
@@ -582,6 +639,39 @@ pub async fn read(pipe: &mut Reader, into: &mut [u8]) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_supplied_name_keeps_its_spelling_and_duplicates_fail() {
+        let mut p = Program {
+            file: Path::new("tool.exe"),
+            folder: Path::new("."),
+            words: &[],
+            stdin: None,
+            environment: Some(&[]),
+            mark: None,
+            nesting: Some(3),
+        };
+        assert_eq!(variables(&p, &[]).unwrap(), [0, 0]);
+        let given = [
+            ("ob_program_depth".into(), "caller".into()),
+            ("OB_PROGRAM_DEPTH".into(), "0".into()),
+        ];
+        p.environment = Some(&given[..1]);
+        assert_eq!(
+            String::from_utf16(&variables(&p, &[]).unwrap()).unwrap(),
+            "ob_program_depth=caller\0\0"
+        );
+        p.environment = None;
+        assert_eq!(
+            variables(&p, &given).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        p.environment = Some(&given);
+        assert_eq!(
+            variables(&p, &[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 
     #[test]
     fn a_folder_is_given_without_its_start_if_it_stays_the_same_one() {

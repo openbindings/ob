@@ -27,12 +27,21 @@ use openbindings_kind_description::{
 };
 use std::io::{self, Write};
 
+/// Quoting alone cannot keep a leading hyphen from being read as a flag.
+fn prefix_option(prefix: &str) -> String {
+    if prefix.starts_with('-') {
+        format!(" {}", text::shell(&format!("--prefix={prefix}")))
+    } else {
+        format!(" --prefix {}", text::shell(prefix))
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
 /// The hint that names the kinds this ob supports (STYLE S6).
 const SHOWS_KINDS: &str = "ob kind shows the kinds this ob supports, and for what";
 /// The hint for support ob could not establish (STYLE S4).
-const SHOWS_REGISTRATIONS: &str = "ob delegate list shows the registrations";
+const SHOWS_REGISTRATIONS: &str = "ob provider list shows the registrations";
 
 /// The commands available to a kind explaining a source finding.
 pub(crate) struct SourceCommands<'a> {
@@ -673,7 +682,7 @@ fn dispatch(
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
-    // A URL or a registered interface is refused in the sentence every command that
+    // A URL is refused in the sentence every command that
     // changes a document gives it (STYLE S4).
     if obi::read_only(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
@@ -922,7 +931,7 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
     if let Some(cause) = crate::install::bridge::call_failed(op, error) {
         let id = provider.origin();
         let mut failed = Error::usage(format!(
-            "{message} through delegate {}: {cause}",
+            "{message} through provider {}: {cause}",
             text::visible(id),
         ));
         failed.details = crate::install::bridge::answer_details(error);
@@ -952,6 +961,15 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
 fn unasked(error: &io::Error, provider: &Provider) -> Option<Error> {
     use crate::install::bridge;
     let id = provider.origin();
+    if let Some(why) = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<bridge::ExcludedCheck>())
+    {
+        return Some(Error::refuse(why.to_string()).hint(bridge::owner_step(
+            id,
+            "check the provider's input schema before sending source data",
+        )));
+    }
     let cause = bridge::never_asked(id, error)?;
     Some(
         Error::refuse(cause.message())
@@ -980,7 +998,7 @@ fn unusable(
         );
     }
     Error::usage(format!(
-        "{message} through delegate {}: its {op} answer {why}",
+        "{message} through provider {}: its {op} answer {why}",
         text::visible(id)
     ))
     .hint(crate::install::bridge::owner_step(
@@ -1052,9 +1070,9 @@ fn unestablished(registry: &Registry, kind: &str, what: &str) -> Option<String> 
         .map(|id| text::visible(id).into_owned())
         .collect();
     let noun = if ids.len() == 1 {
-        "delegate"
+        "provider"
     } else {
-        "delegates"
+        "providers"
     };
     (!ids.is_empty()).then(|| {
         format!(
@@ -1169,8 +1187,8 @@ fn provider_failures_identify_the_task_and_the_source_repair() {
     );
 }
 
-/// A lookup of a name blocks a thread, and a source command that gave up does not wait
-/// for it.
+/// A lookup of a name blocks a thread, and a command that gave up on a source or on a
+/// delegate does not wait for it.
 #[cfg(test)]
 #[test]
 fn a_command_that_gave_up_waits_for_no_name_lookup() {
@@ -1178,20 +1196,22 @@ fn a_command_that_gave_up_waits_for_no_name_lookup() {
         sync::mpsc,
         time::{Duration, Instant},
     };
-    let (begins, begun) = mpsc::channel();
-    let (_answer, never) = mpsc::channel::<()>();
-    let rt = runtime().ok().unwrap();
-    rt.block_on(async {
-        tokio::task::spawn_blocking(move || {
-            begins.send(()).unwrap();
-            // Whoever does wait for it comes to an end as well.
-            let _ = never.recv_timeout(Duration::from_secs(60));
+    for rt in [runtime().ok(), crate::install::runtime().ok()] {
+        let rt = rt.unwrap();
+        let (begins, begun) = mpsc::channel();
+        let (_answer, never) = mpsc::channel::<()>();
+        rt.block_on(async {
+            tokio::task::spawn_blocking(move || {
+                begins.send(()).unwrap();
+                // Whoever does wait for it comes to an end as well.
+                let _ = never.recv_timeout(Duration::from_secs(60));
+            });
         });
-    });
-    begun.recv().unwrap();
-    let gave_up = Instant::now();
-    drop(rt);
-    assert!(gave_up.elapsed() < Duration::from_secs(30));
+        begun.recv().unwrap();
+        let gave_up = Instant::now();
+        drop(rt);
+        assert!(gave_up.elapsed() < Duration::from_secs(30));
+    }
 }
 
 #[cfg(test)]

@@ -57,6 +57,16 @@ const UNSEEN: Duration = Duration::from_millis(250);
 static STARTING: Mutex<()> = Mutex::new(());
 
 pub type Reader = Receiver;
+
+pub(crate) fn spawn_failure(why: io::Error, guarded: bool) -> NotStarted {
+    match why.raw_os_error() {
+        Some(libc::ENOEXEC) => NotStarted::NotAProgram,
+        Some(libc::ENOLCK) if guarded => NotStarted::Setup(io::Error::other(
+            "could not register the program's nesting before starting it",
+        )),
+        _ => NotStarted::File(why),
+    }
+}
 pub type Writer = Sender;
 /// This process's end of a pipe that the program writes to, for a thread that waits.
 pub type Output = PipeReader;
@@ -64,6 +74,7 @@ pub type Output = PipeReader;
 /// A started program.
 pub struct Process {
     child: Child,
+    _hold: Option<crate::session::Hold>,
     /// Tells when a child of this process may have ended.
     ended: Signals,
 }
@@ -107,28 +118,50 @@ impl Process {
         // Listening also ends an inherited wish to ignore the end of children,
         // under which the system would collect them itself.
         let ended = signal(SignalKind::child()).map_err(NotStarted::Setup)?;
+        let (mut hold, mut link) = match program.nesting {
+            None => (None, None),
+            Some(depth) => {
+                let (hold, link) = crate::session::Hold::new(depth).map_err(NotStarted::Setup)?;
+                (Some(hold), Some(link))
+            }
+        };
         // Held until the command, which holds the program's ends of the pipes,
         // is dropped below.
         let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut command = Command::new(program.file);
         command.current_dir(program.folder);
         let image = Image::new(program, added).map_err(NotStarted::File)?;
-        // SAFETY: between fork and exec this makes two system calls. It takes
-        // no lock and allocates nothing.
+        // SAFETY: allocation and file preparation precede fork. The child
+        // only starts the session, links the record and calls execve.
         unsafe {
             command.pre_exec(move || {
                 process::setsid()?;
-                Err(image.start())
+                if let Some(link) = &mut link {
+                    link.before_exec()?;
+                }
+                let error = image.start();
+                if let Some(link) = &link {
+                    link.failed();
+                }
+                Err(error)
             })
         };
-
         let ends = connect(&mut command, given).and_then(take);
         let ends = ends.map_err(NotStarted::Setup)?;
-        let child = command.spawn().map_err(|why| match why.raw_os_error() {
-            Some(libc::ENOEXEC) => NotStarted::NotAProgram,
-            _ => NotStarted::File(why),
-        })?;
-        Ok((Self { child, ended }, ends))
+        let child = command
+            .spawn()
+            .map_err(|why| spawn_failure(why, hold.is_some()))?;
+        if let Some(h) = &mut hold {
+            h.record(child.id());
+        }
+        Ok((
+            Self {
+                child,
+                ended,
+                _hold: hold,
+            },
+            ends,
+        ))
     }
 
     /// Waits until the program has ended.
@@ -529,6 +562,7 @@ mod tests {
                     stdin: None,
                     folder: folder.path(),
                     environment: None,
+                    nesting: None,
                     mark: None,
                 };
                 let mut runtime = tokio::runtime::Builder::new_current_thread();
@@ -555,6 +589,7 @@ mod tests {
             stdin: None,
             folder: folder.path(),
             environment: None,
+            nesting: None,
             mark: None,
         };
         let hurry = Hurry::default();
@@ -584,6 +619,7 @@ mod tests {
             stdin: None,
             folder: folder.path(),
             environment: None,
+            nesting: None,
             mark: None,
         };
         let (mut running, mut pipes) = Process::start(&program).unwrap();
@@ -624,6 +660,7 @@ mod tests {
             stdin: None,
             folder: Path::new("/"),
             environment: None,
+            nesting: None,
             mark: None,
         };
         let (mut running, mut pipes) = Process::start(&program).unwrap();
@@ -643,6 +680,7 @@ mod tests {
             stdin: None,
             folder: folder.path(),
             environment: None,
+            nesting: None,
             mark: None,
         };
         let (mut running, mut pipes) = Process::start(&program).unwrap();

@@ -65,6 +65,7 @@ fn a_file_for_the_shell_is_refused_however_it_is_named() {
                 stdin: None,
                 folder: folder.path(),
                 environment: None,
+                nesting: None,
                 mark: None,
             };
             let result = run(&program, &Limits::default()).await;
@@ -109,6 +110,7 @@ fn no_other_name_gets_a_file_for_the_shell_to_run() {
                 stdin: None,
                 folder: folder.path(),
                 environment: None,
+                nesting: None,
                 mark: None,
             };
             let result = run(&program, &Limits::default()).await;
@@ -132,6 +134,7 @@ fn cmd_can_run_a_part_of_a_word() {
             stdin: None,
             folder: folder.path(),
             environment: None,
+            nesting: None,
             mark: None,
         };
         let result = run(&program, &Limits::default()).await;
@@ -151,6 +154,7 @@ fn a_program_runs_in_a_folder_that_is_named_with_the_verbatim_start() {
                 stdin: None,
                 folder: Path::new(here),
                 environment: None,
+                nesting: None,
                 mark: None,
             };
             run(&program, &Limits::default()).await
@@ -282,6 +286,7 @@ fn what_runs_ends_with_the_process_that_ran_it() {
                 stdin: None,
                 folder: Path::new(&folder),
                 environment: None,
+                nesting: None,
                 mark: None,
             };
             panic!("{:?}", run(&program, &PATIENT).await);
@@ -361,6 +366,7 @@ fn a_path_that_is_too_long_is_said_to_be() {
                 stdin: None,
                 folder: here,
                 environment: None,
+                nesting: None,
                 mark: None,
             };
             let result = run(&program, &Limits::default()).await;

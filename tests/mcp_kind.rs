@@ -632,6 +632,8 @@ fn a_method_that_the_kind_does_not_know_is_never_taken_for_another() {
         "Tools/call",
         "tools/call ",
         "tools/callx",
+        "notifications/archive",
+        "notifications/cancelled/history",
     ] {
         let end = call(method);
         // The operation has no binding that ob can call, as with every other kind.
@@ -919,7 +921,7 @@ fn a_graph_with_a_program_that_cannot_start_does_not_begin() {
     let mut document: Value = serde_json::from_str(&desk.read(FILE)).unwrap();
     with_a_graph(&mut document);
     let first_say_then = |next: &str| {
-        json!({"nodes": {"say": "say", next: next},
+        json!({"nodes": {"say": {"operation": "say"}, next: {"operation": next}},
             "edges": [["$input", "say"], ["say", next], [next, "$output"]]})
     };
     for name in ["tell", "inner", "outer"] {
@@ -930,7 +932,7 @@ fn a_graph_with_a_program_that_cannot_start_does_not_begin() {
         json!({"operation": "tell", "source": "other", "data": echo()});
     document["bindings"]["all.graph"]["data"] = first_say_then("tell");
     document["bindings"]["inner.graph"] = json!({"operation": "inner", "source": "graphs",
-        "data": {"nodes": {"tell": "tell"}, "edges": [["$input", "tell"], ["tell", "$output"]]}});
+        "data": {"nodes": {"tell": {"operation": "tell"}}, "edges": [["$input", "tell"], ["tell", "$output"]]}});
     document["bindings"]["outer.graph"] =
         json!({"operation": "outer", "source": "graphs", "data": first_say_then("inner")});
     desk.write("held", "#!/bin/sh\n");
@@ -970,39 +972,36 @@ fn a_graph_with_a_program_that_cannot_start_does_not_begin() {
     assert_eq!((end.code, &*end.out), (Some(3), ""), "{end:?}");
     says(&end, &["runs a program on this computer"]);
     assert!(!end.err.contains("did not start"), "{end:?}");
-    // One that is there waits for a yes, before the first step.
+    // The remote graph cannot start even an available program.
     document["sources"]["other"]["data"] = document["sources"]["notes"]["data"].clone();
     giver.ways.lock().unwrap().hands_out = Some(document);
-    desk.done(&["runtime", "register", "notes", &address]);
-    let end = desk.run(&calls("interface:notes", "outer"));
+    let end = desk.run(&[&calls(&address, "outer")[..], &["--yes"]].concat());
     assert_eq!((end.code, &*end.out), (Some(3), ""), "{end:?}");
-    says(
-        &end,
-        &["runs programs on this computer", "no program was run"],
-    );
+    says(&end, &["from an address ob starts no program"]);
     assert!(!desk.path("log").exists(), "{end:?}");
-    echoes(&desk.run(&[&calls("interface:notes", "outer")[..], &["--yes"]].concat()));
+    desk.done(&["get", &address, "saved.json"]);
+    echoes(&desk.run(&calls("saved.json", "outer")));
     assert_eq!(noted(&desk, "tools/call"), 2, "{:?}", desk.log());
 }
 
-/// ob asks about the program of an interface that is registered from an address, but not
-/// where a call could not start it.
+/// Looking at an address never probes local program availability.
 #[test]
-fn a_program_that_is_not_there_is_not_asked_about() {
+fn an_address_refuses_both_a_present_and_a_missing_program() {
     let desk = program("usual", &json!({"revisions": [LEGACY]}));
     let mut document: Value = serde_json::from_str(&desk.read(FILE)).unwrap();
     let giver = Server::new(Ways::default());
     let address = format!("{}/obi.json", giver.origin());
-    for (name, file, asks) in [("notes", "notes-mcp", true), ("others", "gone", false)] {
+    for file in ["notes-mcp", "gone"] {
         let file = desk.path(file).display().to_string();
         document["sources"]["notes"]["data"]["server"]["command"] = json!(file);
         giver.ways.lock().unwrap().hands_out = Some(document.clone());
-        desk.done(&["runtime", "register", name, &address]);
-        let end = desk.run(&calls(&format!("interface:{name}"), "say"));
+        let end = desk.run(&calls(&address, "say"));
         assert_eq!((end.code, &*end.out), (Some(3), ""), "{end:?}");
-        assert_eq!(end.err.contains("--yes allows it"), asks, "{end:?}");
-        let why = "gone did not start: No such file or directory";
-        assert_eq!(end.err.contains(why), !asks, "{end:?}");
+        says(&end, &["from an address ob starts no program"]);
+        assert!(
+            !end.err.contains("--yes allows it") && !end.err.contains("did not start"),
+            "{end:?}"
+        );
         assert!(!desk.path("log").exists(), "{:?}: {end:?}", desk.log());
     }
 }
@@ -1233,7 +1232,7 @@ fn with_a_graph(document: &mut Value) {
     document["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
     document["operations"]["all"] = json!({});
     document["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs",
-        "data": {"nodes": {"say": "say"}, "edges": [["$input", "say"], ["say", "$output"]]}});
+        "data": {"nodes": {"say": {"operation": "say"}}, "edges": [["$input", "say"], ["say", "$output"]]}});
 }
 /// A step whose server never got the call did nothing, although ob sent what opens a session.
 /// One whose server got it may have.
@@ -1446,22 +1445,21 @@ fn a_server_that_wants_a_sign_in_is_told_with_what_to_do() {
     assert!(!end.err.contains("elsewhere.example"), "{end:?}");
 }
 
-/// The document of a registered interface is ob's own copy. What ob says leads to a call that
-/// has the token.
+/// The document at an address is not the person's own. What ob says leads to a file of
+/// theirs, and to a call that has the token.
 #[test]
-fn a_registered_interface_gets_its_token_by_what_ob_says() {
+fn an_interface_at_an_address_gets_its_token_by_what_ob_says() {
     let ways = Ways {
         refuses: Some(("initialize", UNAUTHORIZED, CLAIM)),
         ..Ways::default()
     };
     let (desk, server) = (Desk::new(), Server::new(ways));
     let document = interface(&server.url(), LEGACY, &[("say", echo())]);
-    desk.write(FILE, &document.to_string());
-    desk.done(&["runtime", "register", "notes", FILE]);
-    let call = calls("interface:notes", "say");
-    let end = desk.run(&call);
+    server.ways.lock().unwrap().hands_out = Some(document);
+    let address = format!("{}/obi.json", server.origin());
+    let end = desk.run(&calls(&address, "say"));
     let hints = hints(&end);
-    let [changes, declares, _, stores] = hints[..] else {
+    let [saves, declares, _, stores] = hints[..] else {
         panic!("{end:?}");
     };
     let words = |hint: &str, from: &str, to: &str| {
@@ -1471,25 +1469,14 @@ fn a_registered_interface_gets_its_token_by_what_ob_says() {
     };
     let run = |words: &[String]| desk.run(&words.iter().map(|it| &**it).collect::<Vec<_>>());
 
-    let shown = run(&words(&format!(" {changes}"), " ob ", " prints"));
-    assert_eq!(shown.code, Some(0), "{shown:?}");
-    let mut copy: Value = serde_json::from_str(&shown.out).unwrap();
+    let saved = run(&words(saves, "ob ", " saves"));
+    assert_eq!(saved.code, Some(0), "{saved:?}");
+    let file = "obi.json";
+    let mut mine: Value = serde_json::from_str(&desk.read(file)).unwrap();
     let headers = format!("{{{}}}", words(declares, "Add ", " to its data").join(" "));
     let headers: Value = serde_json::from_str(&headers).unwrap();
-    copy["sources"]["notes"]["data"]["headers"] = headers["headers"].clone();
-    desk.write("copy.obi.json", &copy.to_string());
-    let mut update = words(changes, " and ob ", " puts");
-    assert_eq!(update.last().unwrap(), "<file>");
-    *update.last_mut().unwrap() = "copy.obi.json".into();
-    // ob shows the change first, and how to agree to it.
-    let review = run(&update);
-    assert_eq!(review.code, Some(3), "{review:?}");
-    update.extend([
-        "--accept".into(),
-        words(&review.err, "--accept ", " ").remove(0),
-    ]);
-    let updated = run(&update);
-    assert_eq!(updated.code, Some(0), "{updated:?}");
+    mine["sources"]["notes"]["data"]["headers"] = headers["headers"].clone();
+    desk.write(file, &mine.to_string());
 
     desk.write(
         "context.json",
@@ -1498,11 +1485,13 @@ fn a_registered_interface_gets_its_token_by_what_ob_says() {
     let mut stores = words(stores, "ob ", " stores it");
     assert_eq!(stores.last().unwrap(), "-");
     *stores.last_mut().unwrap() = "@context.json".into();
+    let of = stores.iter_mut().find(|word| *word == "<file>").unwrap();
+    *of = file.into();
     let stored = run(&stores);
     assert_eq!(stored.code, Some(0), "{stored:?}");
     server.ways.lock().unwrap().refuses = None;
     server.seen();
-    echoes(&desk.run(&call));
+    echoes(&desk.run(&calls(file, "say")));
     let carries = |seen: &Seen| seen.head.contains("authorization: bearer made-up-token");
     let seen = server.seen();
     assert!(!seen.is_empty() && seen.iter().all(carries), "{seen:?}");
@@ -1919,5 +1908,135 @@ fn the_pages_name_the_kind_as_it_is() {
     ];
     for (page, text) in pages {
         assert!(text.contains(MCP_KIND), "{page} does not name {MCP_KIND}");
+    }
+}
+
+/// Echo advertises a structured result but sends only text when arguments are absent.
+/// Task negotiation learns that schema even though this call then goes out ordinarily.
+#[test]
+fn a_listed_tool_must_supply_its_structured_success_even_when_text_was_selected() {
+    let (desk, server) = (Desk::new(), Server::new(Ways::default()));
+    let data = json!({"request": "tools/call", "params": {"name": "echo"},
+        "input": "none", "output": "text", "task": {"as": "follow"}});
+    let document = interface(&server.url(), LEGACY, &[("say", data)]);
+    desk.write(FILE, &document.to_string());
+    let end = desk.run(&["invoke", FILE, "say"]);
+    assert_eq!((end.code, &*end.out), (Some(1), ""), "{end:?}");
+    says(&end, &["no structuredContent", "may have taken effect"]);
+    let requests = server.seen();
+    for name in ["tools/list", "tools/call"] {
+        assert_eq!(requests.iter().filter(|req| req.name() == name).count(), 1);
+    }
+}
+
+/// Both spellings have a fixed empty arguments object (MCP-018/029).
+/// Reject repeated input names before contact, including escaped spellings.
+#[test]
+fn both_forms_reject_a_repeated_argument_before_contact() {
+    for revision in [LEGACY, MODERN] {
+        for binding in [
+            echo(),
+            json!({"request":"tools/call","params":{"name":"echo","arguments":{}},
+                   "input":{"to":"/arguments"},"output":{"from":"/structuredContent"}}),
+        ] {
+            let (desk, server) = (Desk::new(), Server::new(Ways::default()));
+            let mut document = interface(&server.url(), revision, &[("say", binding)]);
+            with_a_graph(&mut document);
+            document["operations"]["outer"] = json!({});
+            document["bindings"]["outer.graph"] = json!({"operation":"outer","source":"graphs",
+                "data":{"nodes":{"wrap":{"operation":"all"}},"edges":[["$input","wrap"],["wrap","$output"]]}});
+            desk.write(FILE, &document.to_string());
+            for name in ["say", "all", "outer"] {
+                for invalid in [r#"{"x":1,"x":2}"#, r#"{"x":1,"\u0078":1}"#] {
+                    let end = desk.run(&["invoke", FILE, name, "--input", invalid, "--frames"]);
+                    assert_eq!(end.code, Some(3), "{revision} {name} {end:?}");
+                    assert!(server.seen().is_empty(), "{revision} {name}");
+                }
+                echoes(&desk.run(&calls(FILE, name)));
+                assert_eq!(server.count("tools/call"), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn template_uses_exact_decimal_digits_without_the_header_limit() {
+    for revision in [LEGACY, MODERN] {
+        let (desk, server) = (Desk::new(), Server::new(Ways::default()));
+        let binding = json!({"request":"tools/call","params":{"name":"echo","arguments":{"u":"/find{?x*}"}},
+            "input":{"template":"/arguments/u"},"output":{"from":"/structuredContent"}});
+        let mut document = interface(&server.url(), revision, &[("say", binding)]);
+        with_a_graph(&mut document);
+        document["operations"]["outer"] = json!({});
+        document["bindings"]["outer.graph"] = json!({"operation":"outer","source":"graphs",
+            "data":{"nodes":{"wrap":{"operation":"all"}},"edges":[["$input","wrap"],["wrap","$output"]]}});
+        desk.write(FILE, &document.to_string());
+        for name in ["say", "all", "outer"] {
+            let bad = desk.run(&[
+                "invoke",
+                FILE,
+                name,
+                "--input",
+                r#"{"x":9007199254740993.01}"#,
+            ]);
+            assert_eq!(bad.code, Some(3), "{bad:?}");
+            assert!(server.seen().is_empty());
+            let ok = desk.run(&[
+                "invoke",
+                FILE,
+                name,
+                "--input",
+                r#"{"x":[9007199254740993,-3.00]}"#,
+            ]);
+            assert_eq!(ok.code, Some(0), "{ok:?}");
+            let result: Value = serde_json::from_str(&ok.out).unwrap();
+            assert_eq!(result, json!({"u":"/find?x=9007199254740993&x=-3"}));
+            assert_eq!(server.count("tools/call"), 1);
+        }
+    }
+}
+
+/// Composition is scoped to the invocation. Refusing a conflict must leave
+/// neither a partial send nor a setting in the next call at the same site.
+#[test]
+fn contributions_reach_the_tool_together_or_not_at_all() {
+    for revision in [LEGACY, MODERN] {
+        for binding in [
+            echo(),
+            json!({"request":"tools/call","params":{"name":"echo"},
+                "input":{"to":"/arguments"},"output":{"from":"/structuredContent"}}),
+        ] {
+            let (desk, server) = (Desk::new(), Server::new(Ways::default()));
+            let mut document = interface(&server.url(), revision, &[("say", binding)]);
+            with_a_graph(&mut document);
+            desk.write(FILE, &document.to_string());
+            for operation in ["say", "all"] {
+                let run = |second: &str| {
+                    desk.run(&[
+                        "invoke",
+                        FILE,
+                        operation,
+                        "--no-input",
+                        "-F",
+                        "json",
+                        "--input",
+                        r#"{"x":9007199254740993}"#,
+                        "--input",
+                        second,
+                    ])
+                };
+                let conflict = run(r#"{"x":9007199254740993}"#);
+                assert_eq!(conflict.code, Some(3), "{conflict:?}");
+                assert_eq!(server.count("tools/call"), 0);
+                let end = run(r#"{"y":[1,1]}"#);
+                assert_eq!(end.code, Some(0), "{end:?}");
+                let expected = json!({"x":9007199254740993_u64,"y":[1,1]});
+                assert_eq!(serde_json::from_str::<Value>(&end.out).unwrap(), expected);
+                let seen = server.seen();
+                let calls: Vec<_> = seen.iter().filter(|m| m.name() == "tools/call").collect();
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].body["params"]["arguments"], expected);
+            }
+        }
     }
 }

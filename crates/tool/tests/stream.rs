@@ -47,8 +47,10 @@ impl promises::Bench for Streams {
             program: None,
         }
     }
-    fn adds(&self, _: &Run) -> Option<(String, String)> {
-        Some((ob_tool::DEPTH.into(), "1".into()))
+    fn adds(&self, run: &Run) -> Option<(String, String)> {
+        run.environment
+            .is_none()
+            .then(|| (ob_tool::DEPTH.into(), "1".into()))
     }
 }
 

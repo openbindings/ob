@@ -77,34 +77,53 @@ impl<'a> Start<'a> {
     }
 }
 
-/// The variable that a process gets beside those of its run: how many runs it
+/// The variable given with an inherited environment: how many runs it
 /// is inside, itself included. A host reads it from its own surroundings, so a
 /// host that is started again by its own tool finds out, and calls in a circle
-/// come to an end. A program that clears it starts the count again.
+/// come to an end. Clearing it can reset a count carried only by inheritance.
 pub const DEPTH: &str = "OB_PROGRAM_DEPTH";
 /// How deep a run may be inside others.
-pub(crate) const DEEPEST: usize = 8;
+pub(crate) use ob_runner::DEEPEST;
 thread_local! {
     /// The runs in this process that this thread is inside.
     pub(crate) static INSIDE: Cell<usize> = const { Cell::new(0) };
 }
 
-/// How many runs this thread is inside of, over all processes ([`DEPTH`]).
+/// How many enclosing calls, including in-memory ones. A launch with a
+/// supplied environment uses the runner's out-of-band count instead of
+/// interpreting a caller's variable as host state. An unreadable count
+/// uses the most conservative scheduling limits and blocks new starts.
 pub fn inside() -> usize {
-    let around = env::var(DEPTH).ok().and_then(|depth| depth.parse().ok());
-    around.unwrap_or(0_usize).saturating_add(INSIDE.get())
+    checked_inside().map_or(DEEPEST, |(count, _)| count)
+}
+
+fn checked_inside() -> io::Result<(usize, bool)> {
+    let private = ob_runner::enclosing()?;
+    let around = match private {
+        None => env::var(DEPTH)
+            .ok()
+            .and_then(|depth| depth.parse().ok())
+            .unwrap_or(0),
+        Some(n) => n,
+    };
+    Ok((around.saturating_add(INSIDE.get()), private.is_some()))
 }
 
 /// How deep a run of `name` started here would be, unless that is too deep.
 pub(crate) fn depth(name: &str) -> Result<usize, NotStarted> {
-    let depth = inside();
+    next(name).map(|(depth, _)| depth)
+}
+
+fn next(name: &str) -> Result<(usize, bool), NotStarted> {
+    let (depth, private) = checked_inside()
+        .map_err(|_| failed(name, "cannot tell how many calls contain this one"))?;
     if depth >= DEEPEST {
         return Err(failed(
             name,
             &format!("this call is already inside {depth} others, so they may go in a circle"),
         ));
     }
-    Ok(depth + 1)
+    Ok((depth + 1, private))
 }
 
 /// How long a program at this depth has to end once asked to. A host inside a
@@ -159,7 +178,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
         run: &Run,
         talks: Option<Added<'_>>,
     ) -> Result<Settled, NotStarted> {
-        let depth = depth(&run.tool.name)?;
+        let (depth, private) = next(&run.tool.name)?;
         let (file, folder) = self.place(run)?;
         let start = Start {
             talks,
@@ -171,8 +190,26 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
             file,
             folder,
             depth,
+            private,
         })
     }
+}
+
+#[cfg(not(windows))]
+fn depth_name(key: &str) -> bool {
+    key == DEPTH
+}
+
+// Use the same case comparison as the runner's environment block.
+#[cfg(windows)]
+fn depth_name(key: &str) -> bool {
+    std::process::Command::new("")
+        .env_clear()
+        .env(DEPTH, "")
+        .env(key, "")
+        .get_envs()
+        .count()
+        == 1
 }
 
 /// Where a run that the host allowed is about to start.
@@ -180,16 +217,29 @@ pub(crate) struct Settled {
     pub file: PathBuf,
     pub folder: PathBuf,
     pub depth: usize,
+    private: bool,
 }
 impl Settled {
-    pub fn program<'a>(&'a self, run: &'a Run, mark: &'a str) -> Program<'a> {
+    pub fn program<'a>(
+        &'a self,
+        run: &'a Run,
+        mark: &'a str,
+        added: &[(String, String)],
+    ) -> Program<'a> {
+        // A caller's environment belongs to its program. A supplied value can even
+        // have the same name as the inherited counter. Carry depth separately then.
+        let separate = run.environment.is_some() || added.iter().any(|(key, _)| depth_name(key));
         Program {
             file: &self.file,
             words: &run.words,
             stdin: run.input.as_deref(),
             folder: &self.folder,
             environment: run.environment.as_deref(),
-            mark: Some((DEPTH, mark)),
+            mark: (!separate).then_some((DEPTH, mark)),
+            // On Unix a waiting intermediary can start a fresh session. Publish
+            // inherited launches inside a private one too, so parent lookup
+            // cannot mistakenly pick an older depth.
+            nesting: (separate || (cfg!(unix) && self.private)).then_some(self.depth),
         }
     }
     pub fn limits(&self, limits: &Limits, outlived: fn()) -> ob_runner::Limits {
@@ -215,7 +265,8 @@ impl Settled {
     ) -> Result<Outcome, NotStarted> {
         let mark = self.depth.to_string();
         let limits = self.limits(limits, outlived);
-        match start_program(&self.program(run, &mark), &limits).await {
+        let program = self.program(run, &mark, &[]);
+        match start_program(&program, &limits).await {
             Ok(ended) => Ok(Outcome {
                 status: status(ended.status),
                 output: Ok(ended.stdout),

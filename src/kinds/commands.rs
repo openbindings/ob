@@ -31,9 +31,7 @@ const OPS: [(&str, &str); 3] = [
 /// and invoke, the provider ob would use and why (choice 68), for which
 /// every registered delegate is asked.
 pub(crate) fn run(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = crate::network::Runtime::new()?;
     let kind = args.get_one::<String>("kind");
     let installed = match kind {
         Some(kind) => crate::installed_kinds::survey(kind, warnings),
@@ -81,7 +79,7 @@ fn origin(id: &str) -> String {
     if id == "built-in" {
         "built in".into()
     } else {
-        format!("delegate {}", visible(id))
+        format!("provider {}", visible(id))
     }
 }
 /// The provider as a table cell, with the preview mark ob kind <kind> shows.
@@ -280,7 +278,7 @@ async fn describe(
         let hints = if causes.iter().any(|cause| cause.next_step().is_some()) {
             Vec::new()
         } else {
-            vec!["ob delegate list shows the registrations".to_owned()]
+            vec!["ob provider list shows the registrations".to_owned()]
         };
         crate::output::message(
             err,
@@ -289,9 +287,9 @@ async fn describe(
                 "could not establish support for {}: {} {} could not be asked, {}",
                 visible(kind),
                 if unasked.len() == 1 {
-                    "delegate"
+                    "provider"
                 } else {
-                    "delegates"
+                    "providers"
                 },
                 text::series(&unasked, "and"),
                 causes
@@ -370,7 +368,7 @@ fn render_description(
         write!(out, "{}", json::closing(warnings))?;
     } else {
         show_description(out, d, id, preview)?;
-        // Last, the job rule applied to the kind (ob delegate --help).
+        // Last, the job rule applied to the kind (ob provider --help).
         writeln!(out)?;
         out.write_all(resolve::jobs_table(about.jobs).as_bytes())?;
     }

@@ -1,7 +1,7 @@
-//! Reads one Usage file, in the CLI description format of <https://usage.jdx.dev> as version
-//! 7.7.0 reads it, and gives the facts that a call needs. It applies the rules of the kind
-//! `local.usage-7.7.r1` about the file and the command (US77-009 to US77-017) and those
-//! about words and flags that the file alone decides. Its refusals are in the words of that kind.
+//! Inspect a supplied Usage 7.7.0 description and plan an argv from native values.
+//! No file lookup, process launch, environment access or automatic discovery.
+//! [`Planner`] takes typed occurrences. Its errors describe the declaration
+//! or a placement that would change a supplied value.
 //!
 //! Names and messages hold the file's text as it is, control characters too, so whoever prints
 //! them must escape those. An [`Allowance`] is for all the files of one document.
@@ -13,18 +13,21 @@
 //! every file ends as facts or as a [`Refusal`]. The limits count steps and not time, so a
 //! file has the same answer on every machine.
 //!
-//! This crate runs no command, including those a file names, and builds no command line.
+//! Planning constructs argument strings without running any command that a file names.
 //! The module is loaded by the first [`read`] and never before it.
 //!
-//! Private to the ob workspace (`publish = false`), not an API commitment.
+//! Private library. The owning host grants access and starts processes.
 mod facts;
+mod plan;
+pub use plan::{FlagValue, Occurrence, PlanError, Planner, in_order, spelling};
 
 pub use facts::*;
 use std::fmt;
 use std::sync::OnceLock;
 use wasmi::{
-    CompilationMode, Config, Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder,
-    TrapCode, WasmParams, WasmResults,
+    CompilationMode, Config, Engine, Instance, Module, ResourceLimiter, Store, StoreLimits,
+    StoreLimitsBuilder, TrapCode, WasmParams, WasmResults,
+    errors::{LimiterError, MemoryError, TableError},
 };
 
 static MODULE: &[u8] = include_bytes!("guest.wasm");
@@ -93,7 +96,7 @@ fn stopped(code: Option<TrapCode>) -> Refusal {
         ) => "document is too long, too deeply nested or too complex to read",
         _ => "document could not be read",
     };
-    Refusal::new(Class::NotSupported, message)
+    Refusal::new(Class::ReaderLimit, message)
 }
 
 impl Cli {
@@ -139,7 +142,7 @@ impl Cli {
                 format!("{} has no command {typed}", self.bin)
             }
         };
-        Refusal::new(Class::Unusable, message)
+        Refusal::new(Class::Unresolved, message)
     }
 }
 
@@ -151,17 +154,57 @@ fn answer(file: &[u8], given: u64) -> (Result<Vec<u8>, wasmi::Error>, u64) {
         .memory_size(MEMORY_BYTES)
         .trap_on_grow_failure(true)
         .build();
-    let mut store = Store::new(module.engine(), limits);
+    let mut store = Store::new(module.engine(), Limits(limits));
     store.limiter(|limits| limits);
     store.set_fuel(given).expect("the engine counts steps");
     let answer = asked(file, module, &mut store);
     (answer, store.get_fuel().expect("the engine counts steps"))
 }
 
+/// The limits of a store, but memory that too few steps are left for is not past a limit.
+/// `StoreLimits` would say so, and the file would be blamed for what others before it took.
+struct Limits(StoreLimits);
+impl ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        self.0.memory_growing(current, desired, maximum)
+    }
+    fn memory_grow_failed(&mut self, error: &MemoryError) -> Result<(), LimiterError> {
+        match error {
+            MemoryError::OutOfFuel { .. } => Ok(()),
+            error => self.0.memory_grow_failed(error),
+        }
+    }
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> Result<bool, LimiterError> {
+        self.0.table_growing(current, desired, maximum)
+    }
+    fn table_grow_failed(&mut self, error: &TableError) -> Result<(), LimiterError> {
+        self.0.table_grow_failed(error)
+    }
+    fn instances(&self) -> usize {
+        self.0.instances()
+    }
+    fn tables(&self) -> usize {
+        self.0.tables()
+    }
+    fn memories(&self) -> usize {
+        self.0.memories()
+    }
+}
+
 fn asked(
     file: &[u8],
     module: &Module,
-    mut store: &mut Store<StoreLimits>,
+    mut store: &mut Store<Limits>,
 ) -> Result<Vec<u8>, wasmi::Error> {
     let instance = Instance::new(&mut store, module, &[])?;
     let memory = instance
@@ -178,7 +221,7 @@ fn asked(
 
 fn call<P: WasmParams, R: WasmResults>(
     instance: &Instance,
-    store: &mut Store<StoreLimits>,
+    store: &mut Store<Limits>,
     name: &str,
     given: P,
 ) -> Result<R, wasmi::Error> {
@@ -189,7 +232,7 @@ fn call<P: WasmParams, R: WasmResults>(
 /// The module, which every call shares and only a call loads.
 fn module() -> &'static Module {
     static LOADED: OnceLock<Module> = OnceLock::new();
-    // Each start of ob pays for the functions that it uses, and not for the whole module. The
+    // Each start of the reader pays for the functions that it uses, and not for the whole module. The
     // steps of a function's first use include its translation and its validation, by its length,
     // so they too are the same on every machine.
     let load = || loaded(CompilationMode::Lazy).expect("the module is fixed and valid");
@@ -215,7 +258,7 @@ impl std::error::Error for Refusal {}
 
 #[cfg(test)]
 mod tests {
-    /// `ob` validates a function when it first uses it, so an invalid one could stay unseen.
+    /// The reader validates a function when it first uses it, so an invalid one could stay unseen.
     #[test]
     fn the_whole_module_is_valid() {
         super::loaded(wasmi::CompilationMode::Eager).unwrap();
@@ -250,5 +293,17 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(two.read(file), None);
         }
+    }
+
+    /// Wherever the steps of the others end, the file itself is not called too complex. This
+    /// one asks for much memory, which takes steps too.
+    #[test]
+    fn a_file_that_too_few_steps_are_left_for_is_not_blamed() {
+        let file = format!("bin \"x\" // {}\n", "x".repeat(1 << 19));
+        for left in (0..1 << 20).step_by(4096) {
+            let read = super::Allowance(left).read(file.as_bytes());
+            assert_eq!(read, None, "{left}");
+        }
+        assert!(super::read(file.as_bytes()).is_ok());
     }
 }

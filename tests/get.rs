@@ -374,6 +374,45 @@ fn force_replaces_a_file_and_nothing_else() {
     assert_eq!(desk.read("new"), TASKS);
 }
 
+/// What changes comes before the file is replaced, and only where there was one.
+#[test]
+#[ignore = "requires permission to bind a loopback listener"]
+fn force_first_says_what_changes() {
+    let server = |url: &str| called_at(json!({"url": url}), None, &["/a"]);
+    let old = server("https://a.test/v1");
+    let mut new = server("https://b.test/v1");
+    new["operations"]["added"] = json!({});
+    let (site, desk) = (Site::publishing(&new.to_string()), Desk::new());
+    let get = [&site.url, "x.json", "--force"];
+    assert!(desk.done(&get).starts_with("saved x.json"));
+
+    fs::write(desk.path("here/x.json"), old.to_string()).unwrap();
+    let said = desk.done(&get);
+    let (changes, saved) = said.split_once("saved x.json").unwrap();
+    assert!(
+        changes.starts_with("x.json compares so with what it was:\n"),
+        "{said}"
+    );
+    for part in [
+        "calls an address it did not: \"https://b.test/v1\"",
+        "added",
+    ] {
+        assert!(changes.contains(part), "{part}: {said}");
+    }
+    assert!(!saved.contains("compares so"), "{said}");
+    assert_eq!(desk.read("x.json"), new.to_string());
+
+    let same = desk.done(&get);
+    assert!(
+        same.starts_with("x.json is the same already\nsaved"),
+        "{same}"
+    );
+    fs::write(desk.path("here/x.json"), "mine").unwrap();
+    let other = desk.done(&get);
+    let why = "ob cannot say what changes in x.json: x.json as it was is no OBI that conforms\n";
+    assert!(other.starts_with(why), "{other}");
+}
+
 #[test]
 #[ignore = "requires permission to bind a loopback listener"]
 fn a_hyphen_prints_the_document() {
@@ -394,13 +433,13 @@ fn a_hyphen_prints_the_document() {
 /// ob can tell.
 fn everywhere() -> Value {
     let api = |server: &str| {
-        json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+        json!({"kind": "local.openapi-3.1.r4", "data": {"document": {
             "openapi": "3.1.0", "info": {"title": "t", "version": "1"},
             "servers": [{"url": server}],
             "paths": {"/a": {"get": {"responses": {"200": {"description": "ok"}}}}}
         }}})
     };
-    let tool = |name: &str| json!({"kind": "local.usage-7.7.r1", "data": {"document": format!("bin \"{name}\"\ncmd \"list\"\n")}});
+    let tool = |name: &str| json!({"kind": "local.usage-7.7.r2", "data": {"document": format!("bin \"{name}\"\ncmd \"list\"\n")}});
     let bound =
         |source: &str, data: Value| json!({"operation": "a", "source": source, "data": data});
     json!({
@@ -497,7 +536,7 @@ fn called_at(server: Value, location: Option<&str>, paths: &[&str]) -> Value {
         .collect();
     json!({
         "openbindings": "0.2.0", "operations": {"a": {}}, "bindings": bindings,
-        "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": data}}
+        "sources": {"api": {"kind": "local.openapi-3.1.r4", "data": data}}
     })
 }
 
@@ -573,6 +612,7 @@ fn text_and_report_name_the_same_servers() {
         let text = called_at(server, location, paths).to_string();
         let site = Site::publishing(&text);
         let told = desk.done(&[&site.url, "x.json", "--force"]);
+        let (_, told) = told.split_once("saved x.json: ").unwrap();
         let (_, lines) = told.split_once('\n').unwrap();
         assert_eq!(lines, said, "{text}");
         let ended = desk.get(&[&site.url, "x.json", "--force", "-F", "json"]);
@@ -639,7 +679,7 @@ fn a_long_list_starts_with_the_programs_and_a_graph_has_a_line() {
 fn references_do_not_hide_the_programs_of_a_document() {
     let desk = Desk::new();
     let to = |place: &str| json!({"$ref": place});
-    let source = json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\"\ncmd \"list\"\n"}});
+    let source = json!({"kind": "local.usage-7.7.r2", "data": {"document": "bin \"notes\"\ncmd \"list\"\n"}});
     let api = called_at(json!({"url": "https://a.test"}), None, &["/a"])["sources"]["api"].clone();
     let binding = json!({"operation": "a", "source": "cli", "data": {"command": "list"}});
     let document = |bound: &Value, cli: &Value, target: &Value| {

@@ -2026,7 +2026,7 @@ fn an_omitted_header_is_repaired_where_the_call_got_its_value() {
     spec["security"] = json!([{(scheme):[]}]);
     let doc = json!({
         "openbindings":"0.2.0","operations":{"read":{}},
-        "sources":{"kiln":{"kind":"local.openapi-3.1.r3","data":{"document":spec}}},
+        "sources":{"kiln":{"kind":"local.openapi-3.1.r4","data":{"document":spec}}},
         "bindings":{"read.kiln":{"source":"kiln","operation":"read","data":{
             "method":"get","path":"/read","input":{"query":{"page":"optional"}}
         }}}
@@ -2113,7 +2113,7 @@ fn masked_fields(j: &Journey, query: bool) {
     api["components"] = json!({"securitySchemes":{"First":{"type":"apiKey","in":"header","name":"Token"},"Second":scheme}});
     api["security"] = json!([{"First":[],"Second":[]}]);
     j.file(DOC,json!({"openbindings":"0.2.0","operations":{"read":{}},
-        "sources":{"kiln":{"kind":"local.openapi-3.2.r4","data":{"document":api}}},
+        "sources":{"kiln":{"kind":"local.openapi-3.2.r5","data":{"document":api}}},
         "bindings":{"read.kiln":{"source":"kiln","operation":"read","data":{"method":"get","path":"/read"}}}
     }).to_string());
 }
@@ -2223,7 +2223,7 @@ fn a_masked_name_never_sends_the_reader_to_a_sibling() {
     }});
     api["security"] = json!([{(hidden):[],(marker):[]}]);
     j.file(DOC,json!({"openbindings":"0.2.0","operations":{"read":{}},
-        "sources":{"kiln":{"kind":"local.openapi-3.2.r4","data":{"document":api}}},
+        "sources":{"kiln":{"kind":"local.openapi-3.2.r5","data":{"document":api}}},
         "bindings":{"read.kiln":{"source":"kiln","operation":"read","data":{"method":"get","path":"/read"}}}
     }).to_string());
     let mut file = json!({"credentials":{(url):{(hidden):"InvalidValue834é",(marker):hidden}}});

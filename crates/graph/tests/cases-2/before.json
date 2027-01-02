@@ -14,7 +14,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"feed": "feed", "restart": "restart"}, "edges": [["$input", "feed"], ["feed", "restart"], ["restart", "$output"]]}
+       "data": {"nodes": {"feed": {"operation": "feed"}, "restart": {"operation": "restart"}}, "edges": [["$input", "feed"], ["feed", "restart"], ["restart", "$output"]]}
       },
       "feed": {"operation": "feed", "source": "remote", "data": "feed"},
       "restart": {"operation": "restart", "source": "local", "data": "restart"}
@@ -47,7 +47,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"feed": "feed", "restart": "restart"}, "edges": [["$input", "feed"], ["feed", "restart"], ["restart", "$output"]]}
+       "data": {"nodes": {"feed": {"operation": "feed"}, "restart": {"operation": "restart"}}, "edges": [["$input", "feed"], ["feed", "restart"], ["restart", "$output"]]}
       },
       "feed": {"operation": "feed", "source": "remote", "data": "feed"},
       "restart": {"operation": "restart", "source": "local", "data": "restart"}
@@ -70,7 +70,6 @@
    "id": "a-fact-from-the-host",
    "about": "The kind does not say how many values the payment takes, but the host does. So the graph is refused before the first call.",
    "rules": ["OG-023", "OG-051"],
-   "open": [1],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -81,7 +80,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"feed": "feed", "pay": "pay"}, "edges": [["$input", "feed"], ["feed", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"feed": {"operation": "feed"}, "pay": {"operation": "pay"}}, "edges": [["$input", "feed"], ["feed", "pay"], ["pay", "$output"]]}
       },
       "feed": {"operation": "feed", "source": "remote", "data": "feed"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -115,7 +114,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "use": "use"}, "edges": [["$input", "check"], ["check", "use"], ["use", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "use": {"operation": "use"}}, "edges": [["$input", "check"], ["check", "use"], ["use", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "use": {"operation": "use", "source": "remote", "data": "use"}
@@ -136,59 +135,6 @@
    ]
   },
   {
-   "id": "several-out-of-each-into-a-graph",
-   "about": "A graph with `each` gives several receipts. The operation that takes only one of them is in another graph within.",
-   "rules": ["OG-016", "OG-023"],
-   "open": [1],
-   "documents": {
-    "main": {
-     "openbindings": "0.2.0",
-     "name": "Case",
-     "operations": {"main": {}, "payEach": {}, "file": {}, "feed": {}, "pay": {}, "book": {}},
-     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
-     "bindings": {
-      "main": {
-       "operation": "main",
-       "source": "graphs",
-       "data": {
-        "nodes": {"feed": "feed", "payEach": "payEach", "file": "file"},
-        "edges": [["$input", "feed"], ["feed", "payEach"], ["payEach", "file"], ["file", "$output"]]
-       }
-      },
-      "payEach": {"operation": "payEach", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]], "each": true}},
-      "file": {"operation": "file", "source": "graphs", "data": {"nodes": {"book": "book"}, "edges": [["$input", "book"], ["book", "$output"]]}},
-      "feed": {"operation": "feed", "source": "remote", "data": "feed"},
-      "pay": {"operation": "pay", "source": "remote", "data": "pay"},
-      "book": {"operation": "book", "source": "local", "data": "book"}
-     }
-    }
-   },
-   "suppliers": {
-    "feed": {"takes": "one", "gives": "many", "acts": "close", "answers": [{"give": ["r1", "r2", "r3"]}]},
-    "pay": {
-     "takes": "one",
-     "gives": "one",
-     "acts": "close",
-     "answers": [{"to": ["r1"], "give": ["paid r1"]}, {"to": ["r2"], "give": ["paid r2"]}, {"to": ["r3"], "give": ["paid r3"]}],
-     "effect": true
-    },
-    "book": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["booked"]}], "effect": true}
-   },
-   "runs": [
-    {
-     "run": {"document": "main", "binding": "main"},
-     "input": ["today"],
-     "expect": {
-      "end": "refused",
-      "outputs": [],
-      "calls": {},
-      "effects": {},
-      "report": {"cause": "call", "node": "file", "outcome": "refused", "data": {"cause": "several", "node": "book"}}
-     }
-    }
-   ]
-  },
-  {
    "id": "a-circle-further-down",
    "about": "Two graphs within call each other. The graph that was asked for is not part of the circle. The payment is not made.",
    "rules": ["OG-016", "OG-020", "OG-036"],
@@ -202,13 +148,13 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "a": "a"}, "edges": [["$input", "pay"], ["pay", "a"], ["a", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "a": {"operation": "a"}}, "edges": [["$input", "pay"], ["pay", "a"], ["a", "$output"]]}
       },
-      "a": {"operation": "a", "source": "graphs", "data": {"nodes": {"b": "b"}, "edges": [["$input", "b"], ["b", "$output"]]}},
+      "a": {"operation": "a", "source": "graphs", "data": {"nodes": {"b": {"operation": "b"}}, "edges": [["$input", "b"], ["b", "$output"]]}},
       "b": {
        "operation": "b",
        "source": "graphs",
-       "data": {"nodes": {"log": "log", "back": "a"}, "edges": [["$input", "log"], ["log", "back"], ["back", "$output"]]}
+       "data": {"nodes": {"log": {"operation": "log"}, "back": {"operation": "a"}}, "edges": [["$input", "log"], ["log", "back"], ["back", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "log": {"operation": "log", "source": "local", "data": "log"}
@@ -252,12 +198,12 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "order": "placeOrder"}, "edges": [["$input", "check"], ["check", "order"], ["order", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "order": {"operation": "placeOrder"}}, "edges": [["$input", "check"], ["check", "order"], ["order", "$output"]]}
       },
       "placeOrder": {
        "operation": "placeOrder",
        "source": "graphs",
-       "data": {"nodes": {"reserve": "reserve", "pay": "pay"}, "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}}, "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "$output"]]}
       },
       "check": {"operation": "check", "source": "local", "data": "check"},
       "reserve": {"operation": "reserve", "source": "remote", "data": "reserve"},
@@ -307,7 +253,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"read": "read", "keep": "keep"}, "edges": [["$input", "read"], ["read", "keep"], ["read", "$output"]]}
+       "data": {"nodes": {"read": {"operation": "read"}, "keep": {"operation": "keep"}}, "edges": [["$input", "read"], ["read", "keep"], ["read", "$output"]]}
       },
       "read": {"operation": "read", "source": "remote", "data": "read"},
       "keep": {"operation": "keep", "source": "remote", "data": "keep"}
@@ -348,6 +294,98 @@
        "calls": {"read": {"completed": 1}, "keep": {"mayHaveActed": 1}}
       }
      }
+    }
+   ]
+  },
+  {
+   "id": "a-missing-sign-in-chooses-nothing",
+   "about": "There are two ways to pay, and nobody chose. The host knows that the sign-in for the first is missing. That does not make the second the chosen one: both kinds are supported, so there is no supplier. If the host chose the second, it pays.",
+   "rules": ["OG-016", "OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+      },
+      "bankA": {"operation": "pay", "source": "remote", "data": "bankA"},
+      "bankB": {"operation": "pay", "source": "remote", "data": "bankB"}
+     }
+    }
+   },
+   "suppliers": {
+    "bankA": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid by A"]}], "effect": true},
+    "bankB": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid by B"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "name": "nobody chose",
+     "run": {"document": "main", "binding": "main"},
+     "host": {
+      "knownMissing": {
+       "bankA": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      }
+     },
+     "input": ["r1"],
+     "expect": {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "pay"}}
+    },
+    {
+     "name": "the second is chosen",
+     "run": {"document": "main", "binding": "main"},
+     "choices": {"operations": {"pay": "bankB"}},
+     "host": {
+      "knownMissing": {
+       "bankA": {
+        "message": "Sign in to the shop.",
+        "schema": {"type": "object", "required": ["token"], "properties": {"token": {"type": "string", "writeOnly": true}}}
+       }
+      }
+     },
+     "input": ["r1"],
+     "expect": {"end": "success", "outputs": ["paid by B"], "calls": {"bankB": [["r1"]]}, "effects": {"bankB": 1}}
+    }
+   ]
+  },
+  {
+   "id": "a-binding-that-cannot-be-read-chooses-nothing",
+   "about": "The reference of one binding leads nowhere. Nobody knows which operation it belongs to. So the one other way to pay does not count as chosen, and nothing is paid.",
+   "rules": ["OG-009", "OG-016", "OG-017"],
+   "documents": {
+    "main": {
+     "openbindings": "0.2.0",
+     "name": "Case",
+     "operations": {"main": {}, "pay": {}},
+     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
+     "bindings": {
+      "main": {
+       "operation": "main",
+       "source": "graphs",
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+      },
+      "bankA": {"$ref": "#/x-gone"},
+      "bankB": {"operation": "pay", "source": "remote", "data": "bankB"}
+     }
+    }
+   },
+   "suppliers": {
+    "bankB": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid by B"]}], "effect": true}
+   },
+   "runs": [
+    {
+     "run": {"document": "main", "binding": "main"},
+     "input": ["r1"],
+     "expect": [
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "supplier", "node": "pay"}},
+      {"end": "refused", "outputs": [], "calls": {}, "effects": {}, "report": {"cause": "graph"}}
+     ]
     }
    ]
   }

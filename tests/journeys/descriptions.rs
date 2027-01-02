@@ -339,7 +339,7 @@ fn patch_editions_and_yaml() {
         assert_eq!(
             source["kind"],
             if version.starts_with("3.0.") {
-                "local.openapi-3.0.r3"
+                "local.openapi-3.0.r4"
             } else {
                 KIND31
             }
@@ -455,7 +455,7 @@ fn acquire_and_repair() {
         // A 3.1 source keeps its kind: only --kind moves it to Swagger 2.0's.
         (
             "swagger: '2.0'",
-            "a Swagger 2.0 description, which local.openapi-3.1.r3 does not read",
+            "a Swagger 2.0 description, which local.openapi-3.1.r4 does not read",
         ),
         ("openapi: 3.1.1\nx-stamp:\n  <<: {name: pot}", "/x-stamp/<<"),
     ] {
@@ -500,7 +500,7 @@ fn swagger_calls_follow_host_base_path_and_schemes() {
     let add = ["source", "add", DOC, "kiln", "--from", "swagger.json"];
     j.file("swagger.json", spec(&first.url).to_string());
     j.run(&add, 0);
-    assert_eq!(j.obi()["sources"]["kiln"]["kind"], "local.openapi-2.0.r3");
+    assert_eq!(j.obi()["sources"]["kiln"]["kind"], "local.openapi-2.0.r4");
     j.run(&["source", "pull", DOC, "kiln"], 0)
         .says(&["bindings/jars.kiln"]);
     validate(&j);
@@ -1547,8 +1547,8 @@ fn edition_registry() {
         .iter()
         .map(|row| row["kind"].as_str().unwrap())
         .collect();
-    assert!(installed.contains(&KIND31) && installed.contains(&"local.openapi-3.0.r3"));
-    let kind = "local.openapi-3.2.r4";
+    assert!(installed.contains(&KIND31) && installed.contains(&"local.openapi-3.0.r4"));
+    let kind = "local.openapi-3.2.r5";
     assert!(installed.contains(&kind));
     assert!(!installed.contains(&"example.openapi@1"));
     for version in ["3.2.0", "3.2.1"] {
@@ -2114,7 +2114,10 @@ fn kind_describes_the_input_and_output_member_maps() {
     let j = Journey::new("inspect member maps before authoring a binding", 0);
     let shown = j.run(&["kind", KIND31], 0);
     for phrase in [
-        "A member map names the input member",
+        "Place an entire delivered value",
+        "name a member, or give a fixed value",
+        "Select a location or receipt",
+        "Member maps apply only to final 2xx replies",
         "A member map puts the body in a member",
     ] {
         assert!(shown.out.contains(phrase), "{}", shown.out);
@@ -2234,7 +2237,7 @@ fn unread_resource_selectors_stay_unassessed_on_each_check() {
     let mut doc = json!({
         "openbindings":"0.2.0",
         "operations":{"read":{}},
-        "sources":{"api":{"kind":"local.openapi-3.1.r3","data":{
+        "sources":{"api":{"kind":"local.openapi-3.1.r4","data":{
             "document":api("3.1.0", "https://example.test",
                 json!({"/read":{"$ref":"parts.yaml?key=routes#/Item"}})),
             "location":"http://127.0.0.1:19990/openapi.yaml"
@@ -2358,7 +2361,7 @@ fn pull_help_explains_an_unmatched_binding_in_a_partial_inventory() {
     let mut obi = json!({
         "openbindings":"0.2.0",
         "operations":{"postNotes":{}},
-        "sources":{"notes":{"kind":"local.openapi-3.1.r3","data":{
+        "sources":{"notes":{"kind":"local.openapi-3.1.r4","data":{
             "document":make_spec(true),
             "location":"https://example.test/openapi.json"
         }}},

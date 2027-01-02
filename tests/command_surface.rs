@@ -153,17 +153,17 @@ fn removed_commands_get_a_fixed_hint() {
 /// group has for it, as ob context rm does, and only where it has one.
 #[test]
 fn group_verbs_from_other_clis_name_the_command_they_mean() {
-    let remove = "ob delegate remove <id> removes a registration";
+    let remove = "ob provider remove <id> removes a registration";
     for (args, hint) in [
-        (vec!["delegate", "rm", "d_0001"], remove),
-        (vec!["delegate", "delete", "d_0001"], remove),
+        (vec!["provider", "rm", "d_0001"], remove),
+        (vec!["provider", "delete", "d_0001"], remove),
         (
-            vec!["delegate", "ls"],
-            "ob delegate list shows the registrations",
+            vec!["provider", "ls"],
+            "ob provider list shows the registrations",
         ),
         (
-            vec!["delegate", "get", "d_0001"],
-            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+            vec!["provider", "get", "d_0001"],
+            "ob provider list -F json shows a registration; remove it and add it again to change it",
         ),
         (
             vec!["context", "delete", "tasks.obi.json", "httpApi"],
@@ -242,24 +242,24 @@ fn removed_service_commands_get_the_drafted_hint() {
             "ob kind lists what this ob supports; ob kind <kind> describes a kind",
         ),
         (
-            vec!["delegate", "jobs"],
-            "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+            vec!["provider", "jobs"],
+            "ob provider --help states each job's rule; ob kind <kind> shows which provider ob would use",
         ),
         (
-            vec!["delegate", "resolve", "--job", "pull"],
-            "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+            vec!["provider", "resolve", "--job", "pull"],
+            "ob provider --help states each job's rule; ob kind <kind> shows which provider ob would use",
         ),
         (
-            vec!["delegate", "set", "d_0001"],
-            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+            vec!["provider", "set", "d_0001"],
+            "ob provider list -F json shows a registration; remove it and add it again to change it",
         ),
         (
-            vec!["delegate", "show", "d_0001"],
-            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+            vec!["provider", "show", "d_0001"],
+            "ob provider list -F json shows a registration; remove it and add it again to change it",
         ),
         (
-            vec!["delegate", "roles"],
-            "ob delegate --help states the jobs and their rule",
+            vec!["provider", "roles"],
+            "ob provider --help states the jobs and their rule",
         ),
         // What 0.1 called these jobs, each row ahead of its group's.
         (
@@ -297,8 +297,8 @@ fn removed_service_commands_get_the_drafted_hint() {
             "ob context set <obi> <source> <value> replaces what is stored for a source",
         ),
         (
-            vec!["delegate", "update", "d_0001"],
-            "ob delegate list -F json shows a registration; remove it and add it again to change it",
+            vec!["provider", "update", "d_0001"],
+            "ob provider list -F json shows a registration; remove it and add it again to change it",
         ),
         (
             vec!["fetch", "https://api.example.com"],
@@ -554,14 +554,14 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob has no source ad command\nhint: did you mean source add?\n",
         ),
         (
-            vec!["delegate", "ad", "x.obi.json"],
-            "error: ob has no delegate ad command\nhint: did you mean delegate add?\n",
+            vec!["provider", "ad", "x.obi.json"],
+            "error: ob has no provider ad command\nhint: did you mean provider add?\n",
         ),
         // A near spelling of a command still gets its guess; only the
         // table's own words get a fixed hint.
         (
-            vec!["delegat"],
-            "error: ob has no delegat command\nhint: did you mean delegate?\n",
+            vec!["provide"],
+            "error: ob has no provide command\nhint: did you mean provider?\n",
         ),
         (
             vec!["context", "gt", "tasks.obi.json"],
@@ -577,8 +577,12 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob source needs a command: add or pull\nhint: ob source --help shows the syntax\n",
         ),
         (
-            vec!["delegate"],
-            "error: ob delegate needs a command: add, list or remove\nhint: ob delegate --help shows the syntax\n",
+            vec!["delegate", "list"],
+            "error: ob has no delegate command\nhint: use ob provider add, list or remove for local registrations\n",
+        ),
+        (
+            vec!["provider"],
+            "error: ob provider needs a command: add, list or remove\nhint: ob provider --help shows the syntax\n",
         ),
         (
             vec!["validate", "tasks.obi.json", "--exam"],
@@ -587,8 +591,8 @@ fn usage_errors_are_obs_own_lines() {
         // ob's options follow the command, so one typed before it is not
         // called unknown.
         (
-            vec!["--no-input", "runtime", "update", "tasks"],
-            "error: --no-input is given before the command that takes it\nhint: options follow the command: ob runtime update --no-input ...\n",
+            vec!["--no-input", "invoke", "tasks.obi.json", "read"],
+            "error: --no-input is given before the command that takes it\nhint: options follow the command: ob invoke --no-input ...\n",
         ),
         (
             vec!["-F", "json", "show", "tasks.obi.json"],
@@ -693,8 +697,8 @@ fn usage_errors_are_obs_own_lines() {
             "error: ob compat takes no further argument \"--quiet\"\nhint: ob compat --help shows the syntax\n",
         ),
         (
-            vec!["delegate", "remove", "--", "d_9", "--force"],
-            "error: ob delegate remove takes no further argument \"--force\"\nhint: ob delegate remove --help shows the syntax\n",
+            vec!["provider", "remove", "--", "d_9", "--force"],
+            "error: ob provider remove takes no further argument \"--force\"\nhint: ob provider remove --help shows the syntax\n",
         ),
         (
             vec!["show", "--", "a", "--formt", "json"],
@@ -902,7 +906,7 @@ fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
     let path = dir.path();
     let document = serde_json::json!({
         "openbindings":"0.2.0", "operations":{}, "sources":{
-            "api":{"kind":"local.openapi-3.1.r3","data":{"document":{
+            "api":{"kind":"local.openapi-3.1.r4","data":{"document":{
                 "openapi":"3.1.0", "info":{"title":"Fixture","version":"1"},
                 "paths":{"/hello":{"get":{"operationId":"hello","responses":{
                     "200":{"description":"OK","content":{"application/json":{
@@ -925,7 +929,7 @@ fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
     assert_eq!(status, Some(0));
     let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        prose.contains("4 no verdict: a check could not decide, or a pull skipped a source or stopped comparing and may have written changes"),
+        prose.contains("4 no verdict: a check could not decide, or a pull skipped a source, stopped comparing or left callback uses for review. A pull may have saved other changes. Inspect the file before retrying."),
         "{topic}"
     );
 }
@@ -1259,7 +1263,7 @@ fn only_the_runs_warnings_write_a_warning_line() {
     for (path, code) in code() {
         let [line, word] = ["\"warning:", "\"warning\""].map(|it| code.matches(it).count());
         // Once the word is the name of one of MCP's log levels, and writes no line.
-        if path == *"crates/mcp/src/request.rs" {
+        if path == *"crates/mcp-protocol/src/request.rs" {
             assert_eq!((line, word), (0, 1), "{}", path.display());
             continue;
         }

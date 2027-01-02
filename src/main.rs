@@ -75,6 +75,10 @@ use std::{
 /// Commands ob 0.1 or an earlier draft had, and guesses at one, each with a
 /// hint that names what does the job now.
 const REMOVED: &[(&str, &str)] = &[
+    (
+        "delegate",
+        "use ob provider add, list or remove for local registrations",
+    ),
     // The first row that matches answers, so a group's own rows precede it.
     (
         "operation exec",
@@ -300,41 +304,41 @@ const REMOVED: &[(&str, &str)] = &[
         "ob kind lists what this ob supports; ob kind <kind> describes a kind",
     ),
     (
-        "delegate jobs",
-        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+        "provider jobs",
+        "ob provider --help states each job's rule; ob kind <kind> shows which provider ob would use",
     ),
     (
-        "delegate resolve",
-        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+        "provider resolve",
+        "ob provider --help states each job's rule; ob kind <kind> shows which provider ob would use",
     ),
     (
-        "delegate set",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider set",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate show",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider show",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate update",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider update",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate get",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider get",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate rm",
-        "ob delegate remove <id> removes a registration",
+        "provider rm",
+        "ob provider remove <id> removes a registration",
     ),
     (
-        "delegate delete",
-        "ob delegate remove <id> removes a registration",
+        "provider delete",
+        "ob provider remove <id> removes a registration",
     ),
-    ("delegate ls", "ob delegate list shows the registrations"),
+    ("provider ls", "ob provider list shows the registrations"),
     (
-        "delegate roles",
-        "ob delegate --help states the jobs and their rule",
+        "provider roles",
+        "ob provider --help states the jobs and their rule",
     ),
     (
         "version",
@@ -367,13 +371,16 @@ fn escape_crashes() {
         if trace.status() == std::backtrace::BacktraceStatus::Captured {
             let _ = writeln!(err, "{trace}");
         }
+        let _ = err.flush();
     }));
 }
 
 /// One run of ob, given its words, its own name first, and what it reads and
 /// writes: its exit status.
 fn enter(args: Vec<OsString>, run: Run) -> u8 {
-    run.clone().within(|| ended(command(args, &run), &run))
+    let status = run.clone().within(|| ended(command(args, &run), &run));
+    output::said();
+    status
 }
 
 /// The exit status of a run that came to `result`.
@@ -447,7 +454,6 @@ impl Asked {
 /// status is the error.
 fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
     let mut command = commands::root();
-    let typed = args.clone();
     if args
         .get(1)
         .is_some_and(|word| word == install::completion::ASK)
@@ -582,17 +588,6 @@ fn asked(args: Vec<OsString>, run: &Run) -> Result<Asked, io::Result<u8>> {
         // Whether standard error takes it changes nothing of what the command does.
         let _ = output::summary(&mut output::stderr(), line);
     }
-    let mut taken = taken.or_else(|| match id {
-        CommandId::Invoke => Taken::by(leaf.get_one::<String>("obi")?),
-        _ => None,
-    });
-    if let Some(taken) = &mut taken
-        && !leaf.contains_id("context")
-        && let Some(operation) = leaf.get_one::<String>("operation")
-        && !taken.begins(operation)
-    {
-        return asked(typed, run);
-    }
     Ok(Asked {
         id,
         path,
@@ -631,9 +626,6 @@ fn dispatch(
     }
     if id == CommandId::Validate {
         return validate::run(leaf, warnings);
-    }
-    if id == CommandId::RuntimeValidateDocument {
-        return validate::document(warnings);
     }
     if matches!(id, CommandId::Compat | CommandId::Merge) {
         return compare::run(id, leaf, warnings);

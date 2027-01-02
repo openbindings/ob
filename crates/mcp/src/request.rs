@@ -14,6 +14,7 @@ use crate::{
     schema::is_object,
     template::Template,
 };
+pub use mcp_protocol::request::*;
 use openbindings::{JsonKind, JsonRef, JsonValue};
 use std::collections::BTreeSet;
 
@@ -21,378 +22,14 @@ use std::collections::BTreeSet;
 /// within an ordinary stack.
 const MAX_PLACE: usize = 128;
 
-/// The requests that this implementation sends for a binding, to a server or to a client.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Method {
-    CallTool,
-    ListTools,
-    ListResources,
-    ListTemplates,
-    ReadResource,
-    ListPrompts,
-    GetPrompt,
-    Complete,
-    Subscribe,
-    Unsubscribe,
-    Listen,
-    SetLogLevel,
-    GetTask,
-    TaskResult,
-    ListTasks,
-    CancelTask,
-    Ping,
-    Discover,
-    /// Sent once, to open the exchange. A binding reads its result or, with `emit` alone, the
-    /// notices of the open session.
-    Initialize,
-    CreateMessage,
-    Elicit,
-    ListRoots,
+/// How a call is used as a task.
+#[derive(Clone, Debug)]
+pub struct Task {
+    /// `"follow"`: wait for the end. Otherwise `"handle"`: the handle is the answer.
+    pub follow: bool,
+    /// A number of milliseconds as the author wrote it.
+    pub ttl: Option<JsonValue>,
 }
-
-fn is_text(value: Option<JsonRef<'_>>) -> bool {
-    value.is_some_and(|value| value.kind() == JsonKind::String)
-}
-
-/// Absent, or an object whose values are all strings.
-fn holds_texts(value: Option<JsonRef<'_>>) -> bool {
-    value.is_none_or(|value| {
-        value.members().is_some_and(|mut members| {
-            members.all(|member| member.value.kind() == JsonKind::String)
-        })
-    })
-}
-
-impl Method {
-    const NAMES: [(Self, &'static str); 22] = [
-        (Self::CallTool, "tools/call"),
-        (Self::ListTools, "tools/list"),
-        (Self::ListResources, "resources/list"),
-        (Self::ListTemplates, "resources/templates/list"),
-        (Self::ReadResource, "resources/read"),
-        (Self::ListPrompts, "prompts/list"),
-        (Self::GetPrompt, "prompts/get"),
-        (Self::Complete, "completion/complete"),
-        (Self::Subscribe, "resources/subscribe"),
-        (Self::Unsubscribe, "resources/unsubscribe"),
-        (Self::Listen, "subscriptions/listen"),
-        (Self::SetLogLevel, "logging/setLevel"),
-        (Self::GetTask, "tasks/get"),
-        (Self::TaskResult, "tasks/result"),
-        (Self::ListTasks, "tasks/list"),
-        (Self::CancelTask, "tasks/cancel"),
-        (Self::Ping, "ping"),
-        (Self::Discover, "server/discover"),
-        (Self::Initialize, "initialize"),
-        (Self::CreateMessage, "sampling/createMessage"),
-        (Self::Elicit, "elicitation/create"),
-        (Self::ListRoots, "roots/list"),
-    ];
-
-    pub fn parse(name: &str) -> Option<Self> {
-        Self::NAMES.iter().find(|(_, known)| *known == name).map(|(method, _)| *method)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        Self::NAMES.iter().find(|(method, _)| *method == self).expect("every method has a name").1
-    }
-
-    /// Whether the revision defines this request for this side.
-    pub(crate) fn defined_by(self, side: Side, revision: Revision) -> bool {
-        let legacy = revision == Revision::Legacy2025;
-        match (self, side) {
-            // Under 2026-07-28 they are entries of `inputRequests`.
-            (Self::CreateMessage | Self::Elicit | Self::ListRoots, side) => side == Side::Client,
-            // Either side may ask the other, and either may keep tasks.
-            (Self::Ping, _) => legacy,
-            // Under 2026-07-28 tasks belong to an extension, which a binding would have to name.
-            (Self::GetTask | Self::TaskResult | Self::ListTasks | Self::CancelTask, _) => legacy,
-            (_, Side::Client) => false,
-            (
-                Self::SetLogLevel | Self::Subscribe | Self::Unsubscribe | Self::Initialize,
-                Side::Server,
-            ) => legacy,
-            (Self::Discover | Self::Listen, Side::Server) => !legacy,
-            (_, Side::Server) => true,
-        }
-    }
-
-    /// Whether one request reads one page, and a cursor names the next one.
-    pub(crate) fn has_pages(self) -> bool {
-        matches!(
-            self,
-            Self::ListTools
-                | Self::ListResources
-                | Self::ListTemplates
-                | Self::ListPrompts
-                | Self::ListTasks
-        )
-    }
-
-    /// What the described side must have declared, as a pointer into its capabilities. For what
-    /// depends on more than the method see [`Request::needs`].
-    pub(crate) fn capability(self) -> Option<&'static str> {
-        match self {
-            Self::CallTool | Self::ListTools => Some("/tools"),
-            Self::ListResources | Self::ListTemplates | Self::ReadResource => Some("/resources"),
-            Self::ListPrompts | Self::GetPrompt => Some("/prompts"),
-            Self::Complete => Some("/completions"),
-            Self::Subscribe | Self::Unsubscribe => Some("/resources/subscribe"),
-            Self::SetLogLevel => Some("/logging"),
-            Self::GetTask | Self::TaskResult => Some("/tasks"),
-            Self::ListTasks => Some("/tasks/list"),
-            Self::CancelTask => Some("/tasks/cancel"),
-            Self::CreateMessage => Some("/sampling"),
-            Self::ListRoots => Some("/roots"),
-            Self::Ping | Self::Discover | Self::Listen | Self::Initialize | Self::Elicit => None,
-        }
-    }
-
-    pub(crate) fn is_about_tasks(self) -> bool {
-        matches!(self, Self::GetTask | Self::TaskResult | Self::ListTasks | Self::CancelTask)
-    }
-
-    /// Whether the invocation stays open after the answer when `emit` is present.
-    pub fn opens(self) -> bool {
-        matches!(self, Self::SetLogLevel | Self::Subscribe | Self::Initialize)
-    }
-
-    /// Whether 2026-07-28 lets the answer be `input_required`.
-    pub fn continues(self) -> bool {
-        matches!(self, Self::CallTool | Self::ReadResource | Self::GetPrompt)
-    }
-
-    /// The parameter that `Mcp-Name` repeats.
-    pub fn name_member(self) -> Option<&'static str> {
-        match self {
-            Self::CallTool | Self::GetPrompt => Some("name"),
-            Self::ReadResource => Some("uri"),
-            _ => None,
-        }
-    }
-
-    /// The members that upstream requires of these parameters, and what each has to be. Under
-    /// 2025-11-25 [`Request::suits`] knows one more.
-    fn required(self, params: JsonRef<'_>) -> impl Iterator<Item = (&'static str, Check)> {
-        let always: &[(&'static str, Check)] = match self {
-            Self::CallTool | Self::GetPrompt => &[("name", is_text)],
-            Self::ReadResource | Self::Subscribe | Self::Unsubscribe => &[("uri", is_text)],
-            Self::Complete => &[("ref", is_reference), ("argument", is_argument)],
-            Self::GetTask | Self::TaskResult | Self::CancelTask => &[("taskId", is_text)],
-            Self::SetLogLevel => &[("level", is_level)],
-            Self::Listen => &[("notifications", is_filter)],
-            Self::CreateMessage => &[("messages", are_messages), ("maxTokens", is_number)],
-            Self::Elicit => &[("message", is_text)],
-            _ => &[],
-        };
-        let mode = params.get("mode").map(|mode| text(mode).unwrap_or_default());
-        let of_mode: &[(&'static str, Check)] = match (self, mode.as_deref()) {
-            (Self::Elicit, None | Some("form")) => &[("requestedSchema", is_form)],
-            (Self::Elicit, Some("url")) => &[("url", is_text)],
-            // Upstream has no other mode.
-            (Self::Elicit, Some(_)) => &[("mode", is_nothing)],
-            _ => &[],
-        };
-        always.iter().chain(of_mode).copied()
-    }
-
-    /// Whether finished parameters have the shape that upstream gives this request, as far as this
-    /// implementation looks.
-    fn accepts(self, params: JsonRef<'_>) -> bool {
-        let optional = match self {
-            Self::CallTool => params.get("arguments").is_none_or(is_object),
-            Self::GetPrompt => holds_texts(params.get("arguments")),
-            Self::Complete => {
-                params.get("context").is_none_or(is_object)
-                    && holds_texts(params.at("/context/arguments"))
-            }
-            method if method.has_pages() => {
-                params.get("cursor").is_none_or(|cursor| cursor.kind() == JsonKind::String)
-            }
-            _ => true,
-        };
-        optional && self.required(params).all(|(name, is_right)| is_right(params.get(name)))
-    }
-}
-
-/// Whether a member is what upstream wants there. An absent one is `None`.
-type Check = fn(Option<JsonRef<'_>>) -> bool;
-
-fn is_nothing(value: Option<JsonRef<'_>>) -> bool {
-    value.is_none()
-}
-fn is_number(value: Option<JsonRef<'_>>) -> bool {
-    value.is_some_and(|value| value.kind() == JsonKind::Number)
-}
-/// The prompt or the resource of a completion.
-fn is_reference(value: Option<JsonRef<'_>>) -> bool {
-    value.is_some_and(|value| match value.get("type").and_then(|sort| sort.as_str()).as_deref() {
-        Some("ref/prompt") => is_text(value.get("name")),
-        Some("ref/resource") => is_text(value.get("uri")),
-        _ => false,
-    })
-}
-fn is_argument(value: Option<JsonRef<'_>>) -> bool {
-    value.is_some_and(|value| is_text(value.get("name")) && is_text(value.get("value")))
-}
-/// What a listen asks for.
-fn is_filter(value: Option<JsonRef<'_>>) -> bool {
-    value.and_then(|filter| filter.members()).is_some_and(|mut members| {
-        members.all(|member| match member.name.as_str().as_deref() {
-            Some(ADDRESSES) => member.value.elements().is_some_and(|mut addresses| {
-                addresses.all(|address| address.kind() == JsonKind::String)
-            }),
-            Some(name) if LISTS.iter().any(|(flag, ..)| *flag == name) => {
-                member.value.kind() == JsonKind::Boolean
-            }
-            // For the extension that defines it to say.
-            _ => true,
-        })
-    })
-}
-/// The messages of a sampling request. What their content holds is not looked at.
-fn are_messages(value: Option<JsonRef<'_>>) -> bool {
-    let is_message = |message: JsonRef<'_>| {
-        let role = message.get("role").and_then(|role| role.as_str());
-        let content = message.get("content").map(|content| content.kind());
-        matches!(role.as_deref(), Some("user" | "assistant"))
-            && matches!(content, Some(JsonKind::Object | JsonKind::Array))
-    };
-    value.and_then(|value| value.elements()).is_some_and(|mut messages| messages.all(is_message))
-}
-/// The schema of a form. How it describes its fields is not looked at.
-fn is_form(value: Option<JsonRef<'_>>) -> bool {
-    value.is_some_and(|schema| {
-        schema.get("type").and_then(|sort| sort.as_str()).as_deref() == Some("object")
-            && schema.get("properties").is_some_and(is_object)
-    })
-}
-
-/// The capability to show a form. A client may declare it by naming no mode at all.
-pub(crate) const FORM: &str = "/elicitation/form";
-
-/// The part of a listen's filter that names resources.
-const ADDRESSES: &str = "resourceSubscriptions";
-pub(crate) const UPDATED: &str = "notifications/resources/updated";
-const LOG_MESSAGE: &str = "notifications/message";
-/// The flag of a listen's filter, the notice that it asks for and the capability it needs.
-pub(crate) const LISTS: [(&str, &str, &str); 3] = [
-    ("toolsListChanged", "notifications/tools/list_changed", "/tools/listChanged"),
-    ("promptsListChanged", "notifications/prompts/list_changed", "/prompts/listChanged"),
-    ("resourcesListChanged", "notifications/resources/list_changed", "/resources/listChanged"),
-];
-
-/// Whether the filter of a listen asks for something that only an extension defines.
-fn filter_of_extension(method: &str, params: JsonRef<'_>) -> bool {
-    method == "subscriptions/listen"
-        && params.get("notifications").and_then(|filter| filter.members()).is_some_and(
-            |mut members| {
-                members.any(|member| {
-                    member.name.as_str().is_none_or(|name| {
-                        name != ADDRESSES && LISTS.iter().all(|(flag, ..)| *flag != name)
-                    })
-                })
-            },
-        )
-}
-
-/// Whether an acknowledgement grants all that a listen asked for: every true flag and every entry
-/// of every list.
-pub(crate) fn grants(accepted: JsonRef<'_>, asked: JsonRef<'_>) -> bool {
-    asked.members().into_iter().flatten().all(|member| {
-        let given = member.name.as_str().and_then(|name| accepted.get(&name));
-        match member.value.elements() {
-            Some(mut wanted) => wanted.all(|wanted| {
-                given.and_then(|given| given.elements()).is_some_and(|mut entries| {
-                    entries
-                        .any(|entry| entry.as_str().is_some() && entry.as_str() == wanted.as_str())
-                })
-            }),
-            None => {
-                member.value.as_bool() != Some(true)
-                    || given.and_then(|given| given.as_bool()) == Some(true)
-            }
-        }
-    })
-}
-
-/// The log levels of both revisions.
-const LEVELS: [&str; 8] =
-    ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"];
-fn is_level(level: Option<JsonRef<'_>>) -> bool {
-    level.and_then(|level| level.as_str()).is_some_and(|level| LEVELS.contains(&&*level))
-}
-
-/// Whose capability upstream ties a notification to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Party {
-    Sender,
-    Receiver,
-}
-/// A notification of upstream's core that a binding can name.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Notice {
-    pub name: &'static str,
-    /// Which sides send it.
-    from: &'static [Side],
-    revisions: &'static [Revision],
-    /// What must have been declared for it, and by whom.
-    pub needs: Option<(Party, &'static str)>,
-}
-const BOTH: &[Side] = &[Side::Server, Side::Client];
-const LEGACY: &[Revision] = &[Revision::Legacy2025];
-static NOTICES: [Notice; 10] = {
-    use Party::{Receiver, Sender};
-    const SERVER: &[Side] = &[Side::Server];
-    const ALL: &[Revision] = &Revision::ALL;
-    const fn notice(
-        name: &'static str,
-        from: &'static [Side],
-        revisions: &'static [Revision],
-        needs: Option<(Party, &'static str)>,
-    ) -> Notice {
-        Notice { name, from, revisions, needs }
-    }
-    [
-        notice(PROGRESS, BOTH, ALL, None),
-        notice(LOG_MESSAGE, SERVER, ALL, Some((Sender, "/logging"))),
-        notice(UPDATED, SERVER, ALL, Some((Sender, "/resources/subscribe"))),
-        notice(LISTS[0].1, SERVER, ALL, Some((Sender, LISTS[0].2))),
-        notice(LISTS[1].1, SERVER, ALL, Some((Sender, LISTS[1].2))),
-        notice(LISTS[2].1, SERVER, ALL, Some((Sender, LISTS[2].2))),
-        notice(ACKNOWLEDGED, SERVER, &[Revision::Modern2026], None),
-        notice(TASK_STATE, BOTH, LEGACY, Some((Sender, "/tasks"))),
-        notice(ROOTS_CHANGED, &[Side::Client], LEGACY, Some((Sender, "/roots/listChanged"))),
-        notice(ELICITED, SERVER, LEGACY, Some((Receiver, "/elicitation/url"))),
-    ]
-};
-impl Notice {
-    fn named(name: &str) -> Option<&'static Self> {
-        NOTICES.iter().find(|notice| notice.name == name)
-    }
-
-    /// Whether finished parameters have the shape that upstream gives this notification.
-    fn accepts(&self, params: JsonRef<'_>) -> bool {
-        match self.name {
-            ELICITED => is_text(params.get("elicitationId")),
-            UPDATED => is_text(params.get("uri")),
-            TASK_STATE => {
-                let texts = ["taskId", "status", "createdAt", "lastUpdatedAt"];
-                let ttl = params.get("ttl").map(|ttl| ttl.kind());
-                texts.iter().all(|name| is_text(params.get(name)))
-                    && matches!(ttl, Some(JsonKind::Number | JsonKind::Null))
-            }
-            LOG_MESSAGE => is_level(params.get("level")) && params.get("data").is_some(),
-            PROGRESS => {
-                let token = params.get("progressToken").map(|token| token.kind());
-                matches!(token, Some(JsonKind::String | JsonKind::Number))
-                    && params.get("progress").is_some_and(|done| done.kind() == JsonKind::Number)
-            }
-            _ => true,
-        }
-    }
-}
-
 /// One notification that a binding sends.
 #[derive(Clone, Debug)]
 pub struct Told {
@@ -452,15 +89,6 @@ pub struct Request {
     pub task: Option<Task>,
 }
 
-/// How a call is used as a task.
-#[derive(Clone, Debug)]
-pub struct Task {
-    /// `"follow"`: wait for the end. Otherwise `"handle"`: the handle is the answer.
-    pub follow: bool,
-    /// A number of milliseconds as the author wrote it.
-    pub ttl: Option<JsonValue>,
-}
-
 /// Why an input value was not placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unplaced {
@@ -469,8 +97,6 @@ pub enum Unplaced {
     /// The value is one that this implementation cannot place, such as a key of an extension.
     Beyond,
 }
-
-pub(crate) const LOG_LEVEL: &str = "io.modelcontextprotocol/logLevel";
 
 /// A `_meta` key that belongs to the exchange.
 fn of_exchange(key: &str) -> bool {
@@ -527,37 +153,6 @@ fn path(pointer: &str) -> Option<Vec<String>> {
     if pointer.is_empty() { Some(Vec::new()) } else { pointer_tokens(pointer) }
 }
 
-/// The members of an object, their values as text. `None` for another value or an unusable name.
-pub(crate) fn owned(object: JsonRef<'_>) -> Option<Vec<(String, String)>> {
-    object
-        .members()?
-        .map(|member| Some((member.name.as_str()?.into_owned(), member.value.text().into_owned())))
-        .collect()
-}
-
-/// The object `fixed` with what `leaf` makes of the value at `path`. `None` when something fixed is
-/// in the way, or when `leaf` finds no answer. The caller bounds how long the path is.
-pub(crate) fn set(
-    fixed: Option<JsonRef<'_>>,
-    path: &[String],
-    leaf: &dyn Fn(Option<JsonRef<'_>>) -> Option<String>,
-) -> Option<String> {
-    let Some((first, rest)) = path.split_first() else {
-        return leaf(fixed);
-    };
-    let mut members = match fixed {
-        Some(fixed) => owned(fixed)?,
-        None => Vec::new(),
-    };
-    let inside = fixed.and_then(|fixed| fixed.get(first));
-    let text = set(inside, rest, leaf)?;
-    match members.iter().position(|(name, _)| name == first) {
-        Some(place) => members[place].1 = text,
-        None => members.push((first.clone(), text)),
-    }
-    Some(json::entries(&members))
-}
-
 /// Put `value` at `path` below what is fixed there. `None` also when members that would be joined
 /// repeat a name.
 fn join(fixed: JsonRef<'_>, path: &[String], value: JsonRef<'_>) -> Option<String> {
@@ -587,7 +182,168 @@ fn placed(
         }
         _ => return Ok(fixed.clone()),
     };
-    text.and_then(json::value).ok_or(Unplaced::Value)
+    admit(text, openbindings::JsonLimits::default())
+}
+
+// One accumulator belongs to one invocation. The binding and the method
+// establish the destination before the first input, never the first value.
+pub(crate) enum Contributions<'a> {
+    One(Option<JsonValue>),
+    Members {
+        template: Option<&'a Template>,
+        defined: std::collections::BTreeMap<String, usize>,
+        members: Vec<(String, String)>,
+        remaining: usize,
+        received: bool,
+    },
+}
+
+fn object_slot(method: &str, path: &[String]) -> bool {
+    match path {
+        [one] => {
+            one == "_meta"
+                || matches!(
+                    (method, one.as_str()),
+                    ("tools/call" | "prompts/get", "arguments")
+                        | ("completion/complete", "argument" | "ref" | "context")
+                        | ("elicitation/create", "requestedSchema")
+                        | (
+                            "sampling/createMessage",
+                            "modelPreferences" | "metadata" | "toolChoice"
+                        )
+                        | ("initialize", "clientInfo" | "capabilities")
+                        | ("subscriptions/listen", "notifications")
+                )
+        }
+        [one, two] => matches!(
+            (method, one.as_str(), two.as_str()),
+            ("completion/complete", "context", "arguments")
+                | ("elicitation/create", "requestedSchema", "properties")
+        ),
+        [schema, props, _] => method == "elicitation/create"
+            && schema == "requestedSchema" && props == "properties",
+        _ => false,
+    }
+}
+
+impl<'a> Contributions<'a> {
+    fn new(method: &str, fixed: &JsonValue, input: Option<&'a Place>) -> Option<Self> {
+        let template = match input? {
+            Place::Template(_, template) => Some(template),
+            Place::To(path)
+                if object_slot(method, path) || at(fixed.view(), path).is_some_and(is_object) =>
+            {
+                None
+            }
+            Place::To(_) => return Some(Self::One(None)),
+        };
+        Some(Self::Members {
+            template,
+            defined: Default::default(),
+            members: Vec::new(),
+            remaining: openbindings::JsonLimits::default()
+                .max_bytes
+                .saturating_sub(2),
+            received: false,
+        })
+    }
+
+    pub(crate) fn push(&mut self, next: JsonValue) -> Result<(), Unplaced> {
+        let Self::Members {
+            template,
+            defined,
+            members,
+            remaining,
+            received,
+        } = self
+        else {
+            let Self::One(slot) = self else {
+                unreachable!()
+            };
+            return if slot.replace(next).is_some() {
+                Err(Unplaced::Value)
+            } else {
+                Ok(())
+            };
+        };
+        *received = true;
+        let mut local = BTreeSet::new();
+        let mut digits = openbindings::JsonLimits::default().max_bytes;
+        for item in next.view().members().ok_or(Unplaced::Value)? {
+            let name = text(item.name).ok_or(Unplaced::Value)?;
+            if !local.insert(name.clone()) {
+                return Err(Unplaced::Value);
+            }
+            if let Some(template) = template {
+                let Some(setting) = template.setting(&name, item.value, &mut digits)? else {
+                    continue;
+                };
+                if let Some(index) = defined.get(&name) {
+                    let first =
+                        JsonValue::parse(&members[*index].1).map_err(|_| Unplaced::Beyond)?;
+                    let mut budget = openbindings::JsonLimits::default().max_bytes;
+                    if template.setting(&name, first.view(), &mut budget)? != Some(setting) {
+                        return Err(Unplaced::Value);
+                    }
+                    continue;
+                }
+            } else if defined.contains_key(&name) {
+                return Err(Unplaced::Value);
+            }
+            let raw = item.value.text();
+            let size = json::quote(&name).len() + 1 + raw.len() + usize::from(!members.is_empty());
+            *remaining = remaining.checked_sub(size).ok_or(Unplaced::Beyond)?;
+            defined.insert(name.clone(), members.len());
+            members.push((name, raw.into_owned()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<Option<JsonValue>, Unplaced> {
+        match self {
+            Self::One(value) => Ok(value),
+            Self::Members {
+                received: false, ..
+            } => Ok(None),
+            Self::Members { members, .. } => admit(
+                Some(json::entries(&members)),
+                openbindings::JsonLimits::default(),
+            )
+            .map(Some),
+        }
+    }
+}
+
+impl Request {
+    pub(crate) fn contributions(&self) -> Option<Contributions<'_>> {
+        Contributions::new(self.method.as_str(), &self.params, self.input.as_ref())
+    }
+}
+impl Told {
+    pub(crate) fn contributions(&self) -> Option<Contributions<'_>> {
+        Contributions::new(self.notice.name, &self.params, self.input.as_ref())
+    }
+}
+impl Bound {
+    /// Only an ordinary value destination rules out two assignments.
+    /// No-input bindings decline the stream independently.
+    pub fn single_input(&self) -> bool {
+        matches!(self.contributions(), Some(Contributions::One(_)))
+    }
+
+    pub(crate) fn contributions(&self) -> Option<Contributions<'_>> {
+        match self {
+            Self::Request(request) => request.contributions(),
+            Self::Notice(told) => told.contributions(),
+        }
+    }
+}
+
+/// A conflict in the destination is a bad input. Once it has a place,
+/// the composed parameters may themselves exceed the SDK's limits.
+fn admit(text: Option<String>, limits: openbindings::JsonLimits) -> Result<JsonValue, Unplaced> {
+    JsonValue::parse_with_limits(text.ok_or(Unplaced::Value)?, limits)
+        .map_err(|_| Unplaced::Beyond)
 }
 
 impl Told {
@@ -708,39 +464,14 @@ impl Request {
         required.any(|name| name != reached.as_str() && fixed.get(name).is_none())
     }
 
-    /// Whether the request asks a client for context of other servers, or of this one.
     pub fn asks_for_context(&self, params: JsonRef<'_>) -> bool {
-        let context = params.get("includeContext").and_then(|context| context.as_str());
-        self.method == Method::CreateMessage && context.is_some_and(|context| context != "none")
+        self.method.asks_for_context(params)
     }
-
-    /// Whether these finished parameters hold what only this revision requires.
     pub fn suits(&self, revision: Revision, params: JsonRef<'_>) -> bool {
-        // 2026-07-28 took the id of an elicitation at a URL away.
-        self.method != Method::Elicit
-            || revision == Revision::Modern2026
-            || params.get("mode").and_then(|mode| mode.as_str()).as_deref() != Some("url")
-            || is_text(params.get("elicitationId"))
+        self.method.suits(revision, params)
     }
-
-    /// What the described side must have declared for these finished parameters, as pointers into
-    /// its capabilities. Not `/sampling/context`, whose absence is no reason to refuse.
     pub fn needs(&self, params: JsonRef<'_>) -> Vec<&'static str> {
         match self.method {
-            Method::Listen => {
-                let asks = |name| params.get("notifications").and_then(|filter| filter.get(name));
-                let flags = LISTS
-                    .iter()
-                    .filter(|(flag, ..)| {
-                        asks(*flag).and_then(|value| value.as_bool()) == Some(true)
-                    })
-                    .map(|(.., capability)| *capability);
-                let addresses = asks(ADDRESSES)
-                    .and_then(|list| list.elements())
-                    .filter(|addresses| addresses.len() != 0)
-                    .map(|_| "/resources/subscribe");
-                flags.chain(addresses).collect()
-            }
             // Nothing else could send what `emit` alone waits for.
             Method::Initialize => self
                 .emit
@@ -750,15 +481,7 @@ impl Request {
                     (Party::Receiver, _) => None,
                 })
                 .collect(),
-            Method::Elicit => {
-                let mode = params.get("mode").and_then(|mode| mode.as_str());
-                vec![if mode.as_deref() == Some("url") { "/elicitation/url" } else { FORM }]
-            }
-            Method::CreateMessage => {
-                let tools = ["tools", "toolChoice"].iter().any(|n| params.get(n).is_some());
-                Some("/sampling").into_iter().chain(tools.then_some("/sampling/tools")).collect()
-            }
-            method => method.capability().into_iter().collect(),
+            method => method.needs(params),
         }
     }
 
@@ -780,9 +503,7 @@ impl Request {
         let params = placed(&self.params, self.input.as_ref(), value)?;
         let params = if self.always_arguments && params.get("arguments").is_none() {
             let nothing = JsonValue::parse("{}").expect("constant JSON");
-            join(params.view(), &["arguments".to_owned()], nothing.view())
-                .and_then(json::value)
-                .ok_or(Unplaced::Value)?
+            admit(join(params.view(), &["arguments".to_owned()], nothing.view()), openbindings::JsonLimits::default())?
         } else {
             params
         };
@@ -809,7 +530,12 @@ impl Request {
         };
         Some(Self {
             method: Method::CallTool,
-            params: json::value(json::object([("name", json::quote(&binding.tool))]))?,
+            // MCP-018 fixes an empty object here. MCP-029 therefore checks
+            // for repeated names at this exact join before transmission.
+            params: json::value(json::object([
+                ("name", json::quote(&binding.tool)),
+                ("arguments", "{}".to_owned()),
+            ]))?,
             always_arguments: true,
             input,
             output: Read::Choice(binding.output),
@@ -822,14 +548,6 @@ impl Request {
     }
 }
 
-/// Messages that carry out the exchange. Neither `emit` nor `notify` can name them.
-const OF_EXCHANGE: [&str; 2] = ["notifications/cancelled", "notifications/initialized"];
-
-pub(crate) const PROGRESS: &str = "notifications/progress";
-pub(crate) const TASK_STATE: &str = "notifications/tasks/status";
-pub(crate) const ACKNOWLEDGED: &str = "notifications/subscriptions/acknowledged";
-const ROOTS_CHANGED: &str = "notifications/roots/list_changed";
-const ELICITED: &str = "notifications/elicitation/complete";
 /// The notifications that this implementation delivers as outputs. The kind knows more.
 const DELIVERED: [&str; 10] = [
     PROGRESS,
@@ -1005,9 +723,10 @@ fn judge(data: JsonRef<'_>) -> Option<Option<Request>> {
         "task",
         "requires",
     ];
-    // A notification has a form of its own.
+    // Both protocol editions distinguish a request by its ID. Reserve their exact
+    // notification names here, independently of the notifications this host delivers.
     let name = text(data.get("request")?)
-        .filter(|name| !name.is_empty() && !name.starts_with("notifications/"))?;
+        .filter(|name| !name.is_empty() && !PROTOCOL_NOTIFICATIONS.contains(&name.as_str()))?;
     if !closed(data, &members) {
         return None;
     }
@@ -1123,4 +842,29 @@ pub(crate) fn named_tool(data: JsonRef<'_>) -> Option<String> {
     (data.get("request")?.as_str().as_deref() == Some("tools/call"))
         .then(|| data.at("/params/name").and_then(text))
         .flatten()
+}
+
+#[cfg(test)]
+mod parameter_limits {
+    use super::{admit, set, Unplaced};
+    use openbindings::{JsonLimits, JsonValue};
+
+    #[test]
+    fn full_parameters_exceed_limit_only_after_placing_address() {
+        let fixed = JsonValue::parse(r#"{"name":"echo","arguments":{"u":"{x}"}}"#).unwrap();
+        let address = r#""/find?x=1234567890""#;
+        let path = ["arguments".to_owned(), "u".to_owned()];
+        let placed = set(Some(fixed.view()), &path, &|_| Some(address.to_owned()));
+        let bytes = placed.as_ref().unwrap().len();
+        let with = |max_bytes| {
+            let mut limits = JsonLimits::default();
+            limits.max_bytes = max_bytes;
+            limits
+        };
+        assert!(JsonValue::parse_with_limits(address, with(bytes - 1)).is_ok());
+        assert!(admit(placed.clone(), with(bytes)).is_ok());
+        assert!(matches!(admit(placed, with(bytes - 1)), Err(Unplaced::Beyond)));
+        let blocked = set(Some(fixed.view()), &["name".to_owned(), "u".to_owned()], &|_| Some(address.to_owned()));
+        assert!(matches!(admit(blocked, with(bytes)), Err(Unplaced::Value)));
+    }
 }

@@ -26,8 +26,8 @@ use mcp_streamable_http::{
     rounds::{Asked, Keys, Refused, Round, Settings, Unsent},
     server::{CallId, Outcome},
 };
-use openbindings::JsonValue;
-use openbindings_mcp::link::{self, Serving, Work};
+use mcp_protocol::JsonValue;
+use mcp_protocol::link::{self, Serving, Work};
 use std::{
     future::ready,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
