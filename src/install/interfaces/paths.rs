@@ -18,9 +18,10 @@ const FIXED: [&str; 14] = [
 ];
 /// Words that people would take for ob's own, so no new path starts with one.
 /// A path that an interface already has stays and goes first.
-const KEPT: [&str; 10] = [
-    "login", "logout", "auth", "account", "update", "upgrade", "install", "trust", "config",
-    "version",
+// A retired built-in must not become the target of an old scripted call.
+const KEPT: [&str; 11] = [
+    "delegate", "login", "logout", "auth", "account", "update", "upgrade", "install", "trust",
+    "config", "version",
 ];
 
 /// Whether a first word is ob's, whatever a record says.

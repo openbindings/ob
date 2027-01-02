@@ -326,7 +326,7 @@ fn unchecked(provider: &Provider, why: &str) -> Error {
     let id = provider.origin();
     let delegate = id != "built-in";
     let through = if delegate {
-        format!(" through delegate {}", text::visible(id))
+        format!(" through provider {}", text::visible(id))
     } else {
         String::new()
     };
@@ -389,7 +389,7 @@ pub(super) fn challenge(
     let origin = if provider.origin() == "built-in" {
         provider.kind().to_owned()
     } else {
-        format!("delegate {}", text::visible(provider.origin()))
+        format!("provider {}", text::visible(provider.origin()))
     };
     let schema = challenge.schema();
     let label = format!(

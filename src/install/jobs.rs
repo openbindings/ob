@@ -4,11 +4,66 @@ use openbindings::{ConformantDocument, validate_document};
 
 /// Each job's accepted interface: the operations of the interface the job
 /// accepts and of Kind Descriptor that a delegate must provide, copied
-/// unchanged from the interfaces (ob delegate --help, "Jobs").
+/// unchanged from the interfaces (ob provider --help, "Jobs").
 const JOBS: [(&str, &str); 2] = [
     ("pull", include_str!("contracts/pull.json")),
     ("invoke", include_str!("contracts/invoke.json")),
 ];
+
+const DESCRIPTOR: &str = include_str!("contracts/kind-descriptor.json");
+
+/// The same contract bytes drive registration, checking answers and ob describe.
+pub(crate) fn contracts() -> impl Iterator<Item = &'static str> {
+    JOBS.into_iter().map(|(_, text)| text).chain([DESCRIPTOR])
+}
+
+/// Job-specific uses remain distinct even where both jobs consult Kind Descriptor.
+/// A declaration does not make an external provider eligible for a job.
+pub(crate) fn uses() -> [(&'static str, &'static str, &'static str); 8] {
+    use openbindings_kind_description::{CHECK_SOURCE, DESCRIBE_KIND, LIST_KINDS};
+    [
+        (
+            "sourcePuller",
+            operation("pull"),
+            "Pull a source through the selected provider.",
+        ),
+        (
+            "listForPull",
+            LIST_KINDS,
+            "Find the kinds a pull provider supports.",
+        ),
+        (
+            "describeForPull",
+            DESCRIBE_KIND,
+            "Inspect a pull provider's support for a kind.",
+        ),
+        (
+            "sourceCheck",
+            CHECK_SOURCE,
+            "Check source data when the selected descriptor offers this check.",
+        ),
+        (
+            "bindingInvoker",
+            operation("invoke"),
+            "Invoke a binding when a suitable two-way carrier is available.",
+        ),
+        (
+            "preflightForInvoke",
+            openbindings_invocation::PREFLIGHT_BINDING,
+            "Ask the invocation provider to check a proposed call.",
+        ),
+        (
+            "listForInvoke",
+            LIST_KINDS,
+            "Find the kinds an invocation provider supports.",
+        ),
+        (
+            "describeForInvoke",
+            DESCRIBE_KIND,
+            "Inspect an invocation provider's support for a kind.",
+        ),
+    ]
+}
 
 /// The operation ob calls a delegate's `job` through: the Source Puller's
 /// pullSource for pull, the Binding Invoker's invokeBinding for invoke.
@@ -100,7 +155,7 @@ pub(super) async fn callable(
         [reason] => cannot_register(job, reason),
         many => {
             let many = format!(
-                "ob could not call {} of the delegate's operations",
+                "ob could not call {} of the provider's operations",
                 many.len()
             );
             let mut refusal = cannot_register(job, many);
@@ -156,6 +211,45 @@ fn interface(key: &str) -> String {
     format!("{} {version}", words.join(" "))
 }
 
+/// A registration can pull without offering checkSource. Before sending
+/// source data (including through old registrations), check a declared
+/// operation in the same direction as the required operations. An
+/// indeterminate comparison alone is not a known contradiction.
+pub(super) fn conflicting_check(document: &ConformantDocument) -> bool {
+    let key = openbindings_kind_description::CHECK_SOURCE;
+    let Some(actual) = document.operation_identified_by(key) else {
+        return false;
+    };
+    let Some(contract) = validate_document(DESCRIPTOR.as_bytes())
+        .ok()
+        .and_then(|v| v.conformant())
+    else {
+        return true;
+    };
+    let required = Side::new(contract, interface(key), String::new(), "<interface>");
+    let provided = Side::new(
+        document.clone(),
+        "provider".into(),
+        String::new(),
+        "<provider-obi>",
+    );
+    !crate::compare::realized(&required, key, &provided, actual.key())
+        .differences
+        .is_empty()
+}
+
+/// Check the actual request separately from schema inclusion. An undecided
+/// comparison can still have a concrete counterexample. Use only the resources
+/// already held with the provider and do not report any part of the value.
+pub(super) fn excludes_check(
+    document: &ConformantDocument,
+    value: &openbindings::JsonValue,
+) -> bool {
+    document
+        .operation_identified_by(openbindings_kind_description::CHECK_SOURCE)
+        .is_some_and(|op| crate::values::Side::input(&op, 1).fails(value))
+}
+
 /// Admit `document` for `job` when each accepted operation's key identifies
 /// one of its operations and none is incompatible, checked as realized: the
 /// delegate serves ob's calls. `delegate` is the OBI's name, as compat's
@@ -169,13 +263,13 @@ pub(super) fn admit(
     let (_, contract) = JOBS
         .iter()
         .find(|(id, _)| *id == job)
-        .ok_or_else(|| trouble("unknown delegate job"))?;
+        .ok_or_else(|| trouble("unknown provider job"))?;
     let mut interfaces = Vec::new();
-    for text in [*contract, include_str!("contracts/kind-descriptor.json")] {
+    for text in [*contract, DESCRIPTOR] {
         let doc = validate_document(text.as_bytes())
             .ok()
             .and_then(|v| v.conformant())
-            .ok_or_else(|| trouble("the built-in delegate job interface is invalid"))?;
+            .ok_or_else(|| trouble("the built-in provider job interface is invalid"))?;
         let operations = doc
             .operations()
             .into_iter()
@@ -216,7 +310,7 @@ pub(super) fn admit(
         document.clone(),
         delegate.into(),
         argument.into(),
-        "<delegate-obi>",
+        "<provider-obi>",
     );
     // One side per interface, each named as its operations' words name it;
     // an embedded interface has no argument of its own.
@@ -237,7 +331,7 @@ pub(super) fn admit(
         } else if !found.undecided.is_empty() {
             let mut warning = Warning::new(format!(
                 "could not establish compatibility of {named} with {name} for {job}; \
-                 accepting the delegate's correspondence claim"
+                 accepting the provider's correspondence claim"
             ))
             .hints(vec![
                 "compare the listed schemas with the job before relying on the registration".into(),
@@ -282,14 +376,57 @@ pub(super) fn admit(
 mod tests {
     use super::*;
 
+    #[test]
+    fn provider_check_is_optional_and_follows_the_qualified_alias() {
+        use openbindings_kind_description::CHECK_SOURCE;
+        use serde_json::{Value, json};
+        let mut doc: Value = serde_json::from_str(DESCRIPTOR).unwrap();
+        let conflict = |d: &Value| {
+            let checked = validate_document(serde_json::to_vec(d).unwrap())
+                .unwrap()
+                .conformant()
+                .unwrap();
+            conflicting_check(&checked)
+        };
+        let mut op = doc["operations"]
+            .as_object_mut()
+            .unwrap()
+            .remove(CHECK_SOURCE)
+            .unwrap();
+        assert!(!conflict(&doc));
+        op["aliases"] = json!([CHECK_SOURCE]);
+        doc["operations"]["checkLocally"] = op;
+        assert!(!conflict(&doc));
+        let request = openbindings::JsonValue::parse(r#"{"kind":"example","data":{}}"#).unwrap();
+        let excludes = |d: &Value| {
+            let checked = validate_document(serde_json::to_vec(d).unwrap())
+                .unwrap()
+                .conformant()
+                .unwrap();
+            excludes_check(&checked, &request)
+        };
+        assert!(!excludes(&doc));
+        doc["operations"]["checkLocally"]["input"] = json!({"type":"string"});
+        assert!(conflict(&doc));
+        for schema in [
+            json!(false),
+            json!({"not":{}}),
+            json!({"properties":{"data":{"type":"string"}}}),
+        ] {
+            doc["operations"]["checkLocally"]["input"] = schema;
+            assert!(excludes(&doc));
+        }
+        doc["operations"]["checkLocally"]["input"] =
+            json!({"$ref":"https://example.invalid/unknown"});
+        assert!(!conflict(&doc));
+        assert!(!excludes(&doc));
+    }
+
     /// Every operation a job accepts is named by the interface it comes
     /// from, as the slices' descriptions name them.
     #[test]
     fn each_accepted_operation_names_its_interface() {
-        for (job, contract) in JOBS
-            .into_iter()
-            .chain([("describe", include_str!("contracts/kind-descriptor.json"))])
-        {
+        for (job, contract) in JOBS.into_iter().chain([("describe", DESCRIPTOR)]) {
             let document = validate_document(contract.as_bytes())
                 .unwrap()
                 .conformant()

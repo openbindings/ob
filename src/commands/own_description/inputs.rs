@@ -49,13 +49,13 @@ pub(super) fn operation(name: &str, data: &mut Value) -> Result<Value> {
         "listFolder" => object(&[], &["folder"]),
         "addShortcut" => object(&["word", "file"], &[]),
         "removeShortcut" => object(&["word"], &[]),
-        "addDelegate" => {
+        "addProvider" => {
             let mut shape = object(&["document", "jobs"], &[]);
             shape["properties"]["jobs"] = repeated(json!({"enum":["pull","invoke"]}));
             shape
         }
-        "listDelegates" => return Ok(json!({})),
-        "removeDelegate" => object(&["id"], &[]),
+        "listProviders" => return Ok(json!({})),
+        "removeProvider" => object(&["id"], &[]),
         "printCompletion" => {
             let mut shape = object(&["shell"], &[]);
             shape["properties"]["shell"] = json!({"enum":["bash","zsh","fish","powershell"]});
@@ -93,10 +93,10 @@ fn placement(name: &str) -> Option<Value> {
         "addSource" => json!({"args":{"obi":"file","key":"key"},"flags":{"from":"from"}}),
         "addShortcut" => json!({"args":{"word":"word","obi":"file"}}),
         "removeShortcut" => json!({"args":{"word":"word"}}),
-        "addDelegate" => {
-            json!({"args":{"delegate-obi":{"const":"-"}},"flags":{"job":repeated("jobs")},"stdin":"document"})
+        "addProvider" => {
+            json!({"args":{"provider-obi":{"const":"-"}},"flags":{"job":repeated("jobs")},"stdin":"document"})
         }
-        "removeDelegate" => json!({"args":{"id":"id"}}),
+        "removeProvider" => json!({"args":{"id":"id"}}),
         "pullSource" => json!({"args":{"obi":"file","key":repeated("key")}}),
         "removeContext" => json!({"args":{"obi":"file","source":"source"}}),
         "getDocument" => json!({"args":{"address":"address","file":"file"}}),
@@ -114,7 +114,7 @@ fn describe_only_the_inputs_these_bindings_offer() {
     let operations = &doc["operations"];
     for (name, _) in super::FILE_BINDINGS {
         let value = &operations[name];
-        if name == "listDelegates" {
+        if name == "listProviders" {
             assert!(value.get("input").is_none());
             continue;
         }

@@ -66,7 +66,7 @@ and says what it could not read and what to correct. An operation the kind reads
 but cannot call as declared does not count. Unassessed entries stay in place.
 
 The report goes to standard error, but with --check or JSON to standard output.
-It lists kinds, delegates, entries and reasons for partial reads, then totals.
+It lists kinds, providers, entries and reasons for partial reads, then totals.
 Text shows ten current entries per source. JSON lists them all. A pull can
 exit 0 with a "read in part" warning. In JSON, .sources[].report.exhaustive
 is false for a partial read. A proposal's row says what changed, then the kind's
@@ -128,7 +128,7 @@ A pull with --dry-run says what would change, then prints the diff.
 
 A kind may need context to read a source, such as a token: built-in support
 gets what is stored for the source's exact entry, or --context in its place,
-never merged; a delegate gets neither (ob context --help). At a terminal ob
+never merged. A registered provider gets neither. At a terminal ob
 asks, and otherwise it stops (exit 3) and gives the ob context set command.
 A pull that runs something the source's data names, such as a server, is
 confirmed first, with what ob kind <kind> says; --yes answers for a script.

@@ -75,6 +75,10 @@ use std::{
 /// Commands ob 0.1 or an earlier draft had, and guesses at one, each with a
 /// hint that names what does the job now.
 const REMOVED: &[(&str, &str)] = &[
+    (
+        "delegate",
+        "use ob provider add, list or remove for local registrations",
+    ),
     // The first row that matches answers, so a group's own rows precede it.
     (
         "operation exec",
@@ -300,41 +304,41 @@ const REMOVED: &[(&str, &str)] = &[
         "ob kind lists what this ob supports; ob kind <kind> describes a kind",
     ),
     (
-        "delegate jobs",
-        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+        "provider jobs",
+        "ob provider --help states each job's rule; ob kind <kind> shows which provider ob would use",
     ),
     (
-        "delegate resolve",
-        "ob delegate --help states each job's rule; ob kind <kind> shows which provider ob would use",
+        "provider resolve",
+        "ob provider --help states each job's rule; ob kind <kind> shows which provider ob would use",
     ),
     (
-        "delegate set",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider set",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate show",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider show",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate update",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider update",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate get",
-        "ob delegate list -F json shows a registration; remove it and add it again to change it",
+        "provider get",
+        "ob provider list -F json shows a registration; remove it and add it again to change it",
     ),
     (
-        "delegate rm",
-        "ob delegate remove <id> removes a registration",
+        "provider rm",
+        "ob provider remove <id> removes a registration",
     ),
     (
-        "delegate delete",
-        "ob delegate remove <id> removes a registration",
+        "provider delete",
+        "ob provider remove <id> removes a registration",
     ),
-    ("delegate ls", "ob delegate list shows the registrations"),
+    ("provider ls", "ob provider list shows the registrations"),
     (
-        "delegate roles",
-        "ob delegate --help states the jobs and their rule",
+        "provider roles",
+        "ob provider --help states the jobs and their rule",
     ),
     (
         "version",

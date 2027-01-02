@@ -179,7 +179,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 [[package]]
 name = "bounded-jsonata"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=38c7d4660a15a9f70519f0344095d81989b7f7b7#38c7d4660a15a9f70519f0344095d81989b7f7b7"
+source = "git+https://github.com/openbindings/openapi?rev=252ab997ce16df0d26538666063cd3cb458236b2#252ab997ce16df0d26538666063cd3cb458236b2"
 dependencies = [
  "base64 0.23.1",
  "exact-json-value",
@@ -1165,7 +1165,7 @@ dependencies = [
 [[package]]
 name = "multipart-wire"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=38c7d4660a15a9f70519f0344095d81989b7f7b7#38c7d4660a15a9f70519f0344095d81989b7f7b7"
+source = "git+https://github.com/openbindings/openapi?rev=252ab997ce16df0d26538666063cd3cb458236b2#252ab997ce16df0d26538666063cd3cb458236b2"
 dependencies = [
  "base64 0.23.1",
 ]
@@ -1480,7 +1480,7 @@ dependencies = [
 [[package]]
 name = "openbindings-jsonata"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=38c7d4660a15a9f70519f0344095d81989b7f7b7#38c7d4660a15a9f70519f0344095d81989b7f7b7"
+source = "git+https://github.com/openbindings/openapi?rev=252ab997ce16df0d26538666063cd3cb458236b2#252ab997ce16df0d26538666063cd3cb458236b2"
 dependencies = [
  "bounded-jsonata",
  "openbindings",
@@ -1530,7 +1530,7 @@ dependencies = [
 [[package]]
 name = "openbindings-openapi"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=38c7d4660a15a9f70519f0344095d81989b7f7b7#38c7d4660a15a9f70519f0344095d81989b7f7b7"
+source = "git+https://github.com/openbindings/openapi?rev=252ab997ce16df0d26538666063cd3cb458236b2#252ab997ce16df0d26538666063cd3cb458236b2"
 dependencies = [
  "base64 0.23.1",
  "dynamic-openapi-client",
@@ -2197,7 +2197,7 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 [[package]]
 name = "sse-blocks"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/openbindings/openapi?rev=38c7d4660a15a9f70519f0344095d81989b7f7b7#38c7d4660a15a9f70519f0344095d81989b7f7b7"
+source = "git+https://github.com/openbindings/openapi?rev=252ab997ce16df0d26538666063cd3cb458236b2#252ab997ce16df0d26538666063cd3cb458236b2"
 
 [[package]]
 name = "stable_deref_trait"

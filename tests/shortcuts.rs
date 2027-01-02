@@ -183,6 +183,8 @@ fn what_can_be_no_shortcut_is_refused_and_not_saved() {
         ("shortcut", "is a command of ob"),
         ("validate", "is a command of ob"),
         ("runtime", "ob keeps the word runtime"),
+        ("delegate", "ob keeps the word delegate"),
+        ("provider", "provider is a command of ob"),
         ("describe", "describe is a command of ob"),
         ("version", "ob keeps the word version"),
         ("commands", "ob help commands is a help topic"),
@@ -476,6 +478,15 @@ fn a_store_that_ob_cannot_read_is_named_and_kept() {
         2,
         &[
             "cannot check whether ob describe",
+            "Nothing ran",
+            "restore access",
+        ],
+    );
+    work.refuses(
+        &["provider", "list"],
+        2,
+        &[
+            "cannot check whether ob provider",
             "Nothing ran",
             "restore access",
         ],
@@ -903,7 +914,7 @@ fn a_word_is_its_file_in_every_command() {
         (&["context", "set", "orders", "api", "@value.json"], 0),
         (&["context", "list", "orders", "-F", "json"], 0),
         (&["context", "remove", "orders", "api"], 0),
-        (&["delegate", "add", "orders", "--job", "pull"], 3),
+        (&["provider", "add", "orders", "--job", "pull"], 3),
         (&["shortcut", "add", "third", "orders"], 0),
     ] {
         // Whatever the last run did to the files and the store is taken back.
@@ -994,7 +1005,7 @@ fn a_file_of_that_name_and_a_path_are_no_shortcut() {
         &["invoke", "nope", "a", "-F", "json"],
         &["source", "pull", "nope"],
         &["shortcut", "add", "x", "nope"],
-        &["delegate", "add", "nope", "--job", "pull"],
+        &["provider", "add", "nope", "--job", "pull"],
     ] {
         let run = work.ends(args, 2);
         assert!(
@@ -1334,4 +1345,31 @@ fn an_old_registration_cannot_claim_a_word_or_be_rewritten() {
     assert!(work.ends(&["reg"], 0).out.contains("\n  one"));
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn provider_does_not_take_over_an_existing_shortcut() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["list"]));
+    work.ends(&["shortcut", "add", "orders", "./a.json"], 0);
+    let saved = fs::read_to_string(work.saved())
+        .unwrap()
+        .replace("\"orders\"", "\"provider\"");
+    work.file("config/shortcuts/shortcuts.json", &saved);
+    for args in [
+        &["provider", "list"][..],
+        &["provider", "remove", "d_0001"],
+        &["provider", "add", "absent.obi", "--job", "pull"],
+    ] {
+        work.refuses(
+            args,
+            2,
+            &[
+                "shortcut provider",
+                "Neither ran",
+                "ob shortcut remove provider",
+            ],
+        );
+        assert_eq!(fs::read_to_string(work.saved()).unwrap(), saved);
+    }
 }

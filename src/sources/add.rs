@@ -375,7 +375,7 @@ fn no_check(
     let id = provider.origin();
     let what = if id != "built-in" {
         format!(
-            "delegate {}, whose descriptor ob consults for {shown}, does not check it, but adding a source needs the kind's check",
+            "provider {}, whose descriptor ob consults for {shown}, does not check it, but adding a source needs the kind's check",
             text::visible(id)
         )
     } else {
@@ -405,7 +405,7 @@ fn no_check(
 fn unrouted(delegate: &Provider, cause: &crate::kinds::Cause) -> Error {
     let id = delegate.origin();
     Error::refuse(format!(
-        "delegate {} cannot check {}: {}; nothing was written",
+        "provider {} cannot check {}: {}; nothing was written",
         text::visible(id),
         text::visible(delegate.kind()),
         cause.message()
@@ -1496,7 +1496,7 @@ fn summary(verb: &str, key: &str, source: JsonRef<'_>, provider: &Provider) -> S
     }
     let id = provider.origin();
     if id != "built-in" {
-        parts.push(format!("checked by delegate {}", text::visible(id)));
+        parts.push(format!("checked by provider {}", text::visible(id)));
     }
     format!(
         "{verb} source {} ({})",
@@ -1604,7 +1604,7 @@ fn checked(
                     )
                 } else {
                     format!(
-                        "configure context on delegate {}",
+                        "configure context on provider {}",
                         text::visible(provider.origin())
                     )
                 };

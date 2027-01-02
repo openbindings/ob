@@ -11,5 +11,5 @@ publish = false
 openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
 openbindings-invocation = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
 openbindings-kind-description = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
-openbindings-jsonata = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/openapi", rev = "38c7d4660a15a9f70519f0344095d81989b7f7b7" }
+openbindings-jsonata = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/openapi", rev = "252ab997ce16df0d26538666063cd3cb458236b2" }
 serde_json = "1.0.157"

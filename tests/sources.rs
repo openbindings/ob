@@ -847,9 +847,9 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = s.ob(&["source", "pull", "t.json"]).code(4);
     assert!(
         r.stderr.contains(
-            "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked\n"
+            "\ntext   example.text@1   skipped: nothing that could be asked supports example.text@1 for pull; provider d_0001 could not be asked\n"
         ) && r.stderr.ends_with(
-            "\nhint: ob delegate list shows the registrations. Restore the unavailable delegate before retrying the pull\n"
+            "\nhint: ob provider list shows the registrations. Restore the unavailable provider before retrying the pull\n"
         ),
         "{}",
         r.stderr
@@ -863,7 +863,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     // The skipped row's JSON message is the cause alone, as its text row.
     assert_eq!(
         report["sources"][0]["message"],
-        "nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked"
+        "nothing that could be asked supports example.text@1 for pull; provider d_0001 could not be asked"
     );
     // With -q, not even the warning that names the delegate (R11).
     let r = s.ob(&["source", "pull", "t.json", "--check", "-q"]).code(4);
@@ -873,7 +873,7 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     let r = s.ob(&["source", "pull", "t.json", "text"]).code(3);
     assert!(
         r.stderr.contains(
-            "error: nothing that could be asked supports example.text@1 for pull; delegate d_0001 could not be asked, so nothing was written\n"
+            "error: nothing that could be asked supports example.text@1 for pull; provider d_0001 could not be asked, so nothing was written\n"
         ),
         "{}",
         r.stderr
@@ -887,10 +887,10 @@ fn a_source_skipped_for_a_delegate_that_could_not_be_asked_says_so() {
     };
     let unestablished = |kind: &str| {
         format!(
-            "\nerror: nothing that could be asked supports {kind} for check; delegate d_0001 could not be asked, so nothing was written\n"
+            "\nerror: nothing that could be asked supports {kind} for check; provider d_0001 could not be asked, so nothing was written\n"
         )
     };
-    let registrations = "hint: ob delegate list shows the registrations\n";
+    let registrations = "hint: ob provider list shows the registrations\n";
     let r = add("example.text@1");
     assert!(
         r.stderr.ends_with(&format!(

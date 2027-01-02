@@ -537,9 +537,9 @@ fn ob_runs_these_commands_inside_itself_and_no_other() {
         "context list",
         "context set a.json s @c.json",
         "context remove a.json s",
-        "delegate list",
-        "delegate remove a",
-        "delegate add a.json --job pull",
+        "provider list",
+        "provider remove a",
+        "provider add a.json --job pull",
     ] {
         assert_eq!(inside(words), None, "{words}");
     }

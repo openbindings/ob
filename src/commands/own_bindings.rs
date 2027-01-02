@@ -65,14 +65,14 @@ pub(crate) const FILE_BINDINGS: [(&str, &str); 22] = [
     ("addShortcut", r#"{"command": "shortcut add"}"#),
     ("removeShortcut", r#"{"command": "shortcut remove"}"#),
     (
-        "addDelegate",
-        r#"{"command": "delegate add", "format": "json"}"#,
+        "addProvider",
+        r#"{"command": "provider add", "format": "json"}"#,
     ),
     (
-        "listDelegates",
-        r#"{"command": "delegate list", "format": "json"}"#,
+        "listProviders",
+        r#"{"command": "provider list", "format": "json"}"#,
     ),
-    ("removeDelegate", r#"{"command": "delegate remove"}"#),
+    ("removeProvider", r#"{"command": "provider remove"}"#),
     (
         "describeInterface",
         r#"{"command": "describe", "stdoutFraming": "json",

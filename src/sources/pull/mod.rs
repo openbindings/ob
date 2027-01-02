@@ -1472,7 +1472,7 @@ impl Command<'_> {
                         context::set_hint(path, key, false)
                     } else {
                         format!(
-                            "configure context on delegate {}",
+                            "configure context on provider {}",
                             text::visible(provider.origin())
                         )
                     };
@@ -1794,7 +1794,7 @@ fn unsupported(registry: &Registry, kind: &str, key: &str, no_data: bool) -> Ski
         }
         Some(cause) => Skip::refusal("delegate-unavailable", cause, ", so nothing was written")
             .hint(format!(
-                "{SHOWS_REGISTRATIONS}. Restore the unavailable delegate before retrying the pull"
+                "{SHOWS_REGISTRATIONS}. Restore the unavailable provider before retrying the pull"
             )),
     }
 }

@@ -62,8 +62,8 @@ data are unchanged, and never the old entry's context for a changed one.
 Otherwise --context gives it for this attempt, or ob asks at a terminal
 and offers to store the answer against the exact entry it writes;
 without a terminal it stops (exit 3) with a hint to give it with
---context @FILE. A check through a delegate gets neither: the delegate
-acquires its own context (ob help delegation). Before a check that runs
+--context @FILE. A registered provider gets neither and acquires its
+own context (ob help delegation). Before a check that runs
 something, such as starting a server to read it, ob says what the kind's
 check does and asks; --yes answers for a script.
 
@@ -86,9 +86,9 @@ server or place to sign in is another, or where ob cannot tell. ob says why.
 
 On refresh, even in a dry run, ob compares preflights using stored choices. It
 asks no questions and only checks kinds whose preflight sends nothing, such as
-built-in OpenAPI. Graphs are skipped, and delegates, which acquire their own
-context. In JSON, contextChanges lists the source, operation, binding and
-status. New context needs include an ob context set command. With OB_PROFILE
+built-in OpenAPI. Graphs and registered providers are skipped.
+In JSON, contextChanges lists the source, operation, binding and status.
+New context needs include an ob context set command. With OB_PROFILE
 set, this previews the change. Check the profile before omitting --dry-run. If
 the comparison fails, the status is unknown. currentContextRequired: true means
 preflight needs context, possibly a choice. It may have needed it before. A
@@ -106,7 +106,7 @@ current reviewed copies of the files. ob kind <kind> lists the kind's forms.
 
 The document gains one source and no operations or bindings; ob source pull
 adds those, and a hint gives that command. Add needs this ob to support the
-kind for check, built in or through a delegate, and ob kind lists what each
+kind for check, built in or through a provider, and ob kind lists what each
 kind supports. Any other kind is refused, and the hint says to write the entry
 in your editor, unchecked (ob validate --kinds checks the data of a kind ob can
 ask about, and gives another no verdict); a kind's name close to one this ob

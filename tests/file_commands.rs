@@ -1231,7 +1231,7 @@ fn a_word_shows_no_secret_of_its_address() {
         (&["validate", "far", "--kinds"], ""),
         (&["context", "set", "far", "nope", "@key.json"], ""),
         (&["source", "add", "c.json", "s", "--from", "far"], ""),
-        (&["delegate", "add", "far", "--job", "pull"], ""),
+        (&["provider", "add", "far", "--job", "pull"], ""),
         (&["get", "far", "-"], ""),
         (&["list"], ""),
     ] {

@@ -6,7 +6,7 @@ use super::{Value, json};
 pub(super) fn for_command(data: &mut Value) {
     if matches!(
         data["command"].as_str(),
-        Some("shortcut add" | "shortcut remove" | "delegate remove" | "context remove")
+        Some("shortcut add" | "shortcut remove" | "provider remove" | "context remove")
     ) {
         data["output"] = json!({"omitEmptyText":true});
     }
@@ -21,7 +21,7 @@ fn only_empty_text_on_a_successful_silent_command_gives_no_output() {
     for key in [
         "addShortcut",
         "removeShortcut",
-        "removeDelegate",
+        "removeProvider",
         "removeContext",
     ] {
         let parsed = JsonValue::parse(doc["bindings"][key]["data"].to_string()).unwrap();

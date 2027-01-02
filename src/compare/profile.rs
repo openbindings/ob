@@ -27,6 +27,17 @@ pub(crate) struct Side {
     references: OnceCell<HashMap<String, String>>,
 }
 impl Side {
+    pub(super) fn consumed_only(&self, key: &str) -> bool {
+        self.doc
+            .operation(key)
+            .is_some_and(|op| op.bindings().is_empty())
+            && self
+                .doc
+                .dependencies()
+                .into_iter()
+                .flatten()
+                .any(|d| d.operation_key() == key)
+    }
     /// `name` is what the words of a comparison call the document;
     /// `argument` and `placeholder`, how a copyable command names it.
     pub(crate) fn new(
@@ -290,6 +301,13 @@ impl Row {
     /// they may break (choice 77 item 10). A missing operation's line names
     /// every published name it was looked for by (choice 79).
     pub fn lines(&self, required: &Side, provided: &Side) -> Vec<String> {
+        if self.provided.is_none() && required.consumed_only(&self.required) {
+            let missing = self.issues.first().map(Issue::line).unwrap_or_default();
+            return vec![format!(
+                "{missing}. {} consumes this operation without offering a binding",
+                text::visible(&required.name)
+            )];
+        }
         let (required, provided) = (text::visible(&required.name), text::visible(&provided.name));
         let mut lines = Vec::new();
         if self.provided.is_none() {
@@ -589,7 +607,7 @@ fn rows(required: &Side, provided: &Side, answer: &sdk::InterfaceComparison) -> 
 /// keeps the check from deciding, each comparison the profile leaves
 /// undecided or treats as an error and each slot only one operation states
 /// a schema for. Delegate admission judges a delegate's operation this way
-/// against the one a job accepts (ob delegate add), so it words a refusal
+/// against the one a job accepts (ob provider add), so it words a refusal
 /// as compat words the difference.
 pub(crate) struct Realized {
     pub(crate) differences: Vec<String>,

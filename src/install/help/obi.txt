@@ -48,7 +48,7 @@ The jobs, and the command for each:
                          read an OBI by URL find it from the origin alone
   call an operation      ob invoke; ob context set for what a call needs
                          beyond its input
-  this installation      ob kind; ob delegate
+  this installation      ob kind; ob provider
 
 Writing by hand. For any other change, such as an operation of your own,
 you write the document in your editor, or a script writes it with jq,

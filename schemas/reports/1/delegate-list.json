@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ob delegate list report, format version 1",
+  "title": "ob provider list report, format version 1",
   "type": "object",
   "properties": {
     "formatVersion": {

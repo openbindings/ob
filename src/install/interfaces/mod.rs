@@ -2,6 +2,21 @@
 mod ask;
 pub(super) mod names;
 pub(super) mod operations;
+
+/// An operation used only as a dependency isn't a command of this file.
+/// Unbound operations without a declared use still deserve a diagnostic.
+fn commands_of(
+    document: &openbindings::ConformantDocument,
+    exposure: ob_expose::Exposure,
+) -> ob_expose::Exposure {
+    let uses: std::collections::HashSet<_> = document
+        .dependencies()
+        .into_iter()
+        .flatten()
+        .map(|d| d.operation_key().into_owned())
+        .collect();
+    exposure.retain_commands(|op| !uses.contains(op.key()) || !op.bindings().is_empty())
+}
 pub(crate) mod paths;
 pub(crate) mod run;
 use crate::{

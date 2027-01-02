@@ -33,19 +33,19 @@
 {"name": "context-set-no-source", "args": ["context", "set", "empty.obi", "missing", "@context.json"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "context-set-stdin-identity", "args": ["context", "set", "-", "missing", "@context.json"], "dirs": ["directory"], "symlinks": ["dangling.obi"], "files": {}}
 {"name": "context-store-not-directory", "args": ["context", "set", "doc.obi", "api", "@value.json"], "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]], "env": {"OB_CONFIG_DIR": "value.json"}, "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "context-choice-nonchoice/api.json", "value.json": "context-empty-choice/answer.json"}}
-{"name": "delegate-document-undetermined", "args": ["delegate", "add", "deep.obi", "--job", "pull"], "files": {"deep.obi": "compat-document-undetermined/deep.obi"}}
-{"name": "delegate-incompatible-operation", "args": ["delegate", "add", "delegate.obi", "--job", "pull"], "files": {"delegate.obi": "delegate-incompatible-operation/delegate.obi"}}
-{"name": "delegate-invalid-job", "args": ["delegate", "add", "missing.obi", "--job", "bad"], "files": {}}
-{"name": "delegate-job-repeat", "args": ["delegate", "add", "empty.obi", "--job", "pull", "--job", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "delegate-document-version-0.1", "args": ["delegate", "add", "old.obi", "--job", "pull"], "files": {"old.obi": "document-version-0.1/old.obi"}}
-{"name": "delegate-missing-document", "args": ["delegate", "add", "missing.obi", "--job", "pull"], "files": {}}
-{"name": "delegate-missing-name", "args": ["delegate", "remove", "missing"], "files": {}}
-{"name": "delegate-missing-operations", "args": ["delegate", "add", "empty.obi", "--job", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "delegate-preference-nonnumeric", "args": ["delegate", "add", "empty.obi", "--job", "pull", "--preference", "pull=bad"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "delegate-preference-not-requested", "args": ["delegate", "add", "empty.obi", "--job", "pull", "--preference", "invoke=2"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "delegate-preference-repeat", "args": ["delegate", "add", "empty.obi", "--job", "pull", "--preference", "pull=1", "--preference", "pull=2"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "delegate-preference-shape", "args": ["delegate", "add", "empty.obi", "--job", "pull", "--preference", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "delegate-unbound-operations", "args": ["delegate", "add", "delegate.obi", "--job", "pull"], "files": {"delegate.obi": "delegate-unbound-operations/delegate.obi"}}
+{"name": "delegate-document-undetermined", "args": ["provider", "add", "deep.obi", "--job", "pull"], "files": {"deep.obi": "compat-document-undetermined/deep.obi"}}
+{"name": "delegate-incompatible-operation", "args": ["provider", "add", "delegate.obi", "--job", "pull"], "files": {"delegate.obi": "delegate-incompatible-operation/delegate.obi"}}
+{"name": "delegate-invalid-job", "args": ["provider", "add", "missing.obi", "--job", "bad"], "files": {}}
+{"name": "delegate-job-repeat", "args": ["provider", "add", "empty.obi", "--job", "pull", "--job", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-document-version-0.1", "args": ["provider", "add", "old.obi", "--job", "pull"], "files": {"old.obi": "document-version-0.1/old.obi"}}
+{"name": "delegate-missing-document", "args": ["provider", "add", "missing.obi", "--job", "pull"], "files": {}}
+{"name": "delegate-missing-name", "args": ["provider", "remove", "missing"], "files": {}}
+{"name": "delegate-missing-operations", "args": ["provider", "add", "empty.obi", "--job", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-preference-nonnumeric", "args": ["provider", "add", "empty.obi", "--job", "pull", "--preference", "pull=bad"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-preference-not-requested", "args": ["provider", "add", "empty.obi", "--job", "pull", "--preference", "invoke=2"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-preference-repeat", "args": ["provider", "add", "empty.obi", "--job", "pull", "--preference", "pull=1", "--preference", "pull=2"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-preference-shape", "args": ["provider", "add", "empty.obi", "--job", "pull", "--preference", "pull"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-unbound-operations", "args": ["provider", "add", "delegate.obi", "--job", "pull"], "files": {"delegate.obi": "delegate-unbound-operations/delegate.obi"}}
 {"name": "description-401", "args": ["source", "add", "empty.obi", "api", "--from", "http://127.0.0.1:19940/401"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "description-403", "args": ["source", "add", "empty.obi", "api", "--from", "http://127.0.0.1:19940/403"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "description-404", "args": ["source", "add", "empty.obi", "api", "--from", "http://127.0.0.1:19940/404"], "files": {"empty.obi": "compare-unknown-operation/empty.obi"}}
@@ -397,26 +397,26 @@
 {"name": "value-file-directory", "args": ["context", "set", "doc.obi", "api", "@dir"], "files": {"doc.obi": "context-set-interrupt/doc.obi", "dir/keep": "invoke-context-ended/empty"}}
 {"name": "version-extra-argument", "args": ["--version", "show"], "files": {}}
 {"name": "ambiguous", "args": ["validate", "a.obi", "--operation", "alias", "--input", "3"], "files": {"a.obi": "ambiguous/a.obi"}}
-{"name": "bad-sequence-long", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/sequence": "bad-sequence-long/config/delegates/sequence"}}
+{"name": "bad-sequence-long", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/sequence": "bad-sequence-long/config/delegates/sequence"}}
 {"name": "bundle-rest", "args": ["bundle", "a.obi", "http://127.0.0.1:19944/schema/duplicate", "http://127.0.0.1:19944/schema/wrongid"], "files": {"a.obi": "bundle-rest/a.obi"}}
 {"name": "check-error-compare", "args": ["compat", "a.obi", "b.obi"], "files": {"a.obi": "check-error-compare/a.obi", "b.obi": "check-error-compare/b.obi"}}
 {"name": "check-evaluation", "args": ["source", "add", "a.obi", "t", "--kind", "mini.text@1", "--data", "@value.json"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "value.json": "check-evaluation/value.json", "config/delegates/d_0001.obi": "check-evaluation/config/delegates/d_0001.obi"}}
 {"name": "check-kind-mismatch", "args": ["source", "add", "a.obi", "k", "--kind", "mini.text@1"], "files": {"a.obi": "check-kind-mismatch/a.obi", "input.obi": "check-kind-mismatch/input.obi", "config/delegates/d_0001.obi": "check-kind-mismatch/config/delegates/d_0001.obi"}}
 {"name": "check-schema-invalid", "args": ["source", "add", "a.obi", "k", "--kind", "mini.text@1", "--data", "{}"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "check-schema-invalid/config/delegates/d_0001.obi"}}
-{"name": "config-path", "args": ["delegate", "list"], "bad_config": true, "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "registration-folder", "args": ["provider", "list"], "files": {"config/delegates": "compare-unknown-operation/empty.obi"}}
 {"name": "copied-data", "args": ["source", "add", "a.obi", "k", "--from", "input.obi#/sources/r"], "files": {"a.obi": "check-kind-mismatch/a.obi", "input.obi": "check-kind-mismatch/input.obi", "config/delegates/d_0001.obi": "copied-data/config/delegates/d_0001.obi"}}
 {"name": "copy-kind", "args": ["source", "add", "a.obi", "k", "--from", "in.obi#/sources/api", "--kind", "other"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "in.obi": "copy-kind/in.obi"}}
 {"name": "copy-location", "args": ["source", "add", "a.obi", "k", "--from", "in.obi#/sources/api", "--location", "http://127.0.0.1:19944"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "in.obi": "copy-kind/in.obi"}}
 {"name": "copy-obi", "args": ["source", "add", "a.obi", "k", "--from", "in.obi"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "in.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "copy-reader", "args": ["source", "add", "a.obi", "k", "--kind", "other", "--from", "in.obi"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "in.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "delegate-bad-input", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "delegate-bad-input/job.obi"}}
+{"name": "delegate-bad-input", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "delegate-bad-input/job.obi"}}
 {"name": "delegate-carrier-context", "args": ["kind", "mini.text@1"], "files": {"a.obi": "check-kind-mismatch/a.obi", "input.obi": "check-kind-mismatch/input.obi", "config/delegates/d_0001.obi": "delegate-carrier-context/config/delegates/d_0001.obi"}}
 {"name": "delegate-check-answer", "args": ["source", "add", "a.obi", "k", "--kind", "mini.text@1"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-check-answer/config/delegates/d_0001.obi"}}
 {"name": "delegate-check-failed", "args": ["source", "add", "a.obi", "k", "--kind", "mini.text@1"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-check-failed/config/delegates/d_0001.obi"}}
 {"name": "delegate-context", "args": ["source", "pull", "a.obi", "t", "--context", "@ctx"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "copied-data/config/delegates/d_0001.obi"}}
 {"name": "delegate-duplicate", "args": ["kind", "mini.text@1"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-duplicate/config/delegates/d_0001.obi"}}
 {"name": "delegate-empty", "args": ["kind", "mini.text@1"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "delegate-empty/config/delegates/d_0001.obi"}}
-{"name": "delegate-incompatible", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "delegate-incompatible/job.obi"}}
+{"name": "delegate-incompatible", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "delegate-incompatible/job.obi"}}
 {"name": "delegate-keeps-extension", "args": ["source", "add", "a.obi", "t", "--replace", "--kind", "mini.text@1"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-keeps-extension/config/delegates/d_0001.obi"}}
 {"name": "delegate-late", "args": ["kind", "mini.text@1"], "files": {"a.obi": "check-kind-mismatch/a.obi", "input.obi": "check-kind-mismatch/input.obi", "config/delegates/d_0001.obi": "delegate-late/config/delegates/d_0001.obi"}}
 {"name": "delegate-malformed", "args": ["kind", "mini.text@1"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-malformed/config/delegates/d_0001.obi"}}
@@ -431,7 +431,7 @@
 {"name": "delegate-pull-extra", "args": ["source", "pull", "a.obi", "t"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-pull-extra/config/delegates/d_0001.obi"}}
 {"name": "delegate-pull-failed", "args": ["source", "pull", "a.obi", "t"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-check-failed/config/delegates/d_0001.obi"}}
 {"name": "delegate-reject", "args": ["source", "add", "a.obi", "k", "--kind", "mini.text@1"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-reject/config/delegates/d_0001.obi"}}
-{"name": "delegate-scheme", "args": ["delegate", "add", "ftp://127.0.0.1/doc", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
+{"name": "delegate-scheme", "args": ["provider", "add", "ftp://127.0.0.1/doc", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "delegate-skipped", "args": ["source", "pull", "a.obi"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-missing-list/config/delegates/d_0001.obi"}}
 {"name": "delegate-unavailable", "args": ["source", "pull", "a.obi", "t"], "files": {"a.obi": "delegate-check-answer/a.obi", "ctx": "context-empty-choice/answer.json", "desc.json": "delegate-check-answer/desc.json", "config/delegates/d_0001.obi": "delegate-missing-list/config/delegates/d_0001.obi"}}
 {"name": "descriptor-schema", "args": ["validate", "a.obi", "--kinds"], "files": {"a.obi": "check-kind-mismatch/a.obi", "input.obi": "check-kind-mismatch/input.obi", "config/delegates/d_0001.obi": "check-schema-invalid/config/delegates/d_0001.obi"}}
@@ -460,7 +460,7 @@
 {"name": "merge-guard", "args": ["merge", "a.obi", "b.obi"], "files": {"a.obi": "merge-guard/a.obi", "b.obi": "merge-guard/b.obi"}}
 {"name": "merge-identity", "args": ["merge", "a.obi", "b.obi"], "files": {"a.obi": "merge-guard/a.obi", "b.obi": "merge-identity/b.obi"}}
 {"name": "merge-url", "args": ["merge", "http://127.0.0.1:19944", "a.obi"], "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "no-desc-route", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "no-desc-route/job.obi"}}
+{"name": "no-desc-route", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "no-desc-route/job.obi"}}
 {"name": "no-kind-edited", "args": ["source", "add", "a.obi", "t", "--from", "spec.json", "--replace"], "files": {"a.obi": "no-kind-edited/a.obi", "spec.json": "delegate-check-answer/desc.json"}}
 {"name": "pointer-duplicate", "args": ["validate", "a.obi", "--at", "/part"], "files": {"a.obi": "pointer-duplicate/a.obi"}}
 {"name": "prefix-name", "args": ["source", "pull", "a.obi", "api"], "files": {"a.obi": "prefix-name/a.obi"}}
@@ -480,9 +480,9 @@
 {"name": "schema-map", "args": ["show", "a.obi", "schemas/S"], "files": {"a.obi": "schema-map/a.obi"}}
 {"name": "schema-surrogate", "args": ["bundle", "a.obi"], "files": {"a.obi": "schema-surrogate/a.obi"}}
 {"name": "schema-undecided", "args": ["validate", "a.obi", "--kinds"], "files": {"a.obi": "schema-undecided/a.obi", "config/delegates/d_0001.obi": "check-evaluation/config/delegates/d_0001.obi"}}
-{"name": "sequence-conflict", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/sequence": "sequence-conflict/config/delegates/sequence", "config/delegates/d_0001.obi": "sequence-conflict/config/delegates/d_0001.obi"}}
-{"name": "sequence-invalid", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/sequence": "sequence-invalid/config/delegates/sequence"}}
-{"name": "sequence-missing", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/d_0001.obi": "sequence-conflict/config/delegates/d_0001.obi"}}
+{"name": "sequence-conflict", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/sequence": "sequence-conflict/config/delegates/sequence", "config/delegates/d_0001.obi": "sequence-conflict/config/delegates/d_0001.obi"}}
+{"name": "sequence-invalid", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/sequence": "sequence-invalid/config/delegates/sequence"}}
+{"name": "sequence-missing", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "bad-sequence-long/job.obi", "config/delegates/d_0001.obi": "sequence-conflict/config/delegates/d_0001.obi"}}
 {"name": "settings-object", "args": ["source", "pull", "a.obi", "api"], "files": {"a.obi": "settings-object/a.obi"}}
 {"name": "show-bad-binding", "args": ["validate", "a.obi", "--kinds"], "files": {"a.obi": "keep-unusable/a.obi"}}
 {"name": "show-ref-limit", "args": ["show", "a.obi", "schemas/S"], "wide": true, "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
@@ -492,11 +492,11 @@
 {"name": "source-stdin", "args": ["source", "add", "a.obi", "k", "--from", "-"], "stdin_dir": true, "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "source-unbound", "args": ["source", "add", "a.obi", "api", "--replace", "--from", "newer.json"], "files": {"a.obi": "source-unbound/a.obi", "newer.json": "source-unbound/newer.json"}}
 {"name": "source-url", "args": ["source", "pull", "http://127.0.0.1:19944"], "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
-{"name": "state-setting", "args": ["delegate", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "state-setting/config/delegates/d_0001.obi"}}
-{"name": "store-corrupt", "args": ["delegate", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "store-corrupt/config/delegates/d_0001.obi"}}
-{"name": "store-newer", "args": ["delegate", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "store-newer/config/delegates/d_0001.obi"}}
-{"name": "store-exposed", "args": ["delegate", "list"], "mode": {"config/delegates/d_0001.obi": 438}, "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "store-corrupt/config/delegates/d_0001.obi"}}
-{"name": "store-filename", "args": ["delegate", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/rubbish.obi": "store-corrupt/config/delegates/d_0001.obi"}}
+{"name": "state-setting", "args": ["provider", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "state-setting/config/delegates/d_0001.obi"}}
+{"name": "store-corrupt", "args": ["provider", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "store-corrupt/config/delegates/d_0001.obi"}}
+{"name": "store-newer", "args": ["provider", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "store-newer/config/delegates/d_0001.obi"}}
+{"name": "store-exposed", "args": ["provider", "list"], "mode": {"config/delegates/d_0001.obi": 438}, "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "store-corrupt/config/delegates/d_0001.obi"}}
+{"name": "store-filename", "args": ["provider", "list"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/rubbish.obi": "store-corrupt/config/delegates/d_0001.obi"}}
 {"name": "uncallable-binding", "args": ["validate", "a.obi", "--kinds"], "files": {"a.obi": "uncallable-binding/a.obi"}}
 {"name": "unrouted", "args": ["source", "add", "a.obi", "k", "--kind", "mini.text@1"], "files": {"a.obi": "check-kind-mismatch/a.obi", "input.obi": "check-kind-mismatch/input.obi", "config/delegates/d_0001.obi": "unrouted/config/delegates/d_0001.obi"}}
 {"name": "validate-carrier", "args": ["validate", "a.obi", "--at", "/part"], "files": {"a.obi": "validate-carrier/a.obi"}}
@@ -504,11 +504,11 @@
 {"name": "wide-ref", "args": ["bundle", "a.obi"], "wide": true, "files": {"a.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "wrong-compare", "args": ["compat", "a.obi", "b.obi"], "files": {"a.obi": "wrong-compare/a.obi", "b.obi": "wrong-compare/b.obi"}}
 {"name": "wrong-dependency", "args": ["compat", "a.obi", "b.obi", "--dependency", "sdk"], "files": {"a.obi": "wrong-dependency/a.obi", "b.obi": "wrong-dependency/b.obi"}}
-{"name": "sequence-exhausted", "args": ["delegate", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "sequence-exhausted/job.obi", "config/delegates/sequence": "sequence-exhausted/config/delegates/sequence"}}
+{"name": "sequence-exhausted", "args": ["provider", "add", "job.obi", "--job", "pull"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "job.obi": "sequence-exhausted/job.obi", "config/delegates/sequence": "sequence-exhausted/config/delegates/sequence"}}
 {"name": "pull-contradiction", "args": ["source", "pull", "a.obi", "t"], "files": {"a.obi": "check-kind-mismatch/a.obi", "input.obi": "check-kind-mismatch/input.obi", "config/delegates/d_0001.obi": "pull-contradiction/config/delegates/d_0001.obi"}}
 {"name": "authorize-source", "args": ["source", "add", "a.obi", "t", "--kind", "mini.text@1"], "files": {"a.obi": "compare-unknown-operation/empty.obi", "config/delegates/d_0001.obi": "authorize-source/config/delegates/d_0001.obi"}}
 {"name": "context-inline-value", "args": ["context", "set", "doc.obi", "api", "{}"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "context-choice-nonchoice/api.json", "answer.json": "context-empty-choice/answer.json"}}
-{"name": "delegate-empty-config", "args": ["delegate", "list"], "env": {"OB_CONFIG_DIR": ""}, "files": {}}
+{"name": "delegate-empty-config", "args": ["provider", "list"], "env": {"OB_CONFIG_DIR": ""}, "files": {}}
 {"name": "source-changes-during-storage", "args": ["invoke", "doc.obi", "read"], "setup": [["source", "add", "doc.obi", "api", "--from", "api.json", "--pull"]], "terminal": [["not echoed):", "example-token\n"], ["[Y/n] ", {"reply": "y\n", "write": {"doc.obi": {"openbindings": "0.2.0", "operations": {}}}}]], "after": [["context", "list", "doc.obi", "api", "-F", "json"]], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "api.json": "invoke-decline-store/api.json"}}
 {"name": "range-only-part", "args": ["source", "add", "doc.obi", "api", "--from", "form.json", "--pull"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "form.json": "range-only-part/form.json"}}
 {"name": "surrogate-description", "args": ["source", "add", "doc.obi", "api", "--from", "spec.yaml"], "files": {"doc.obi": "compare-unknown-operation/empty.obi", "spec.yaml": "surrogate-description/spec.yaml"}}
@@ -685,7 +685,7 @@
 {"name": "round13-fmt-finding", "args": ["fmt", "doc.obi"], "files": {"doc.obi": "round13/no-version.json"}}
 {"name": "round13-bundle-finding", "args": ["bundle", "doc.obi"], "files": {"doc.obi": "round13/no-version.json"}}
 {"name": "round13-add-finding", "args": ["source", "add", "doc.obi", "new", "--kind", "local.openapi-3.1.r4", "--data", "{\"document\": {\"openapi\": \"3.1.0\", \"info\": {\"title\": \"New\", \"version\": \"1\"}, \"paths\": {}}}"], "files": {"doc.obi": "round13/no-version.json"}}
-{"name": "round13-delegate-finding", "args": ["delegate", "add", "doc.obi", "--job", "invoke"], "files": {"doc.obi": "round13/dangling.obi"}}
+{"name": "round13-delegate-finding", "args": ["provider", "add", "doc.obi", "--job", "invoke"], "files": {"doc.obi": "round13/dangling.obi"}}
 {"name": "round13-compat-finding", "args": ["compat", "doc.obi", "good.obi"], "files": {"doc.obi": "round13/dangling.obi", "good.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "round13-merge-finding", "args": ["merge", "good.obi", "doc.obi"], "files": {"doc.obi": "round13/dangling.obi", "good.obi": "compare-unknown-operation/empty.obi"}}
 {"name": "round13-validate-finding", "args": ["validate", "doc.obi", "--operation", "read", "--input", "{}"], "files": {"doc.obi": "round13/dangling.obi"}}

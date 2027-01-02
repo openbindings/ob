@@ -18,6 +18,12 @@ The entries below include earlier drafts. For current kind names, run
 `ob kind`. See [the migration guide](docs/migrating-from-0.1.md) before
 reusing a binding. JSONata is now a standalone kind.
 
+Use `ob provider add`, `list` and `remove` for local registrations. Scripts
+using the earlier draft spelling need to change. Existing registration IDs,
+saved copies and preferences still work. Version 1 reports keep their field
+names. The OBI from `ob describe` also shows the operations ob consumes.
+These uses alone do not add commands or authorize a provider.
+
 ### Added
 
 - A sign-in that is stored for a file stays in use when the file changes. If a

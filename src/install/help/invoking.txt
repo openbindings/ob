@@ -72,7 +72,7 @@ call. --yes cannot answer ('ob help sign-ins'). Direct calls from a URL
 start no program. Local and private calls require the serving host and port.
 A kind's help lists any approvals that --yes cannot give.
 
---timeout covers the whole call, including document reads and delegates. The
+--timeout covers the whole call, including document reads and providers. The
 clock pauses for a person answering a challenge, confirming execution or typing
 --context - at a terminal. A deadline reading the document means ob could not
 read it (exit 2). ob reports a wait for the context store lock, and for a system

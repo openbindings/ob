@@ -748,16 +748,16 @@ fn check_local_providers(
         {
             let key = text::visible(b.key());
             let message = format!(
-                "binding {key} is of a kind that is not built in, and ob cannot give a delegate a document with native references, so the call was not sent"
+                "binding {key} is of a kind that is not built in, and ob cannot give a provider a document with native references, so the call was not sent"
             );
             let hint = "choose a built-in binding with --binding, or see ob help native";
             return Err(Error::from(crate::native::unsupported(message)).hint(hint));
         }
     }
     if !crate::install::resolve::built_in_invocation_is_known() {
-        let message = "a delegate can come before the built-in support, and ob cannot give a delegate a document with native references, so the call was not sent";
+        let message = "a provider can come before the built-in support, and ob cannot give a provider a document with native references, so the call was not sent";
         // No binding helps: this holds for every kind.
-        let hint = "look at ob delegate list for a preference above 0 for invoke or a registration that ob cannot read, or see ob help native";
+        let hint = "look at ob provider list for a preference above 0 for invoke or a registration that ob cannot read, or see ob help native";
         return Err(Error::from(crate::native::unsupported(message.into())).hint(hint));
     }
     Ok(())
@@ -3436,7 +3436,7 @@ fn binding_rows(registry: &Registry, bindings: &[Binding]) -> Vec<String> {
                 .map(Provider::origin)
                 .filter(|id| *id != "built-in")
             {
-                notes.push(format!("through delegate {}", text::visible(id)));
+                notes.push(format!("through provider {}", text::visible(id)));
             }
             [
                 text::visible(b.key()).into_owned(),
@@ -4737,9 +4737,9 @@ impl Call<'_> {
         if self.provider.origin() != "built-in" {
             let kind = text::visible(self.provider.kind()).into_owned();
             let what = format!(
-                "{binding} is of kind {kind}, which a delegate carries out, and ob cannot see what that starts or calls"
+                "{binding} is of kind {kind}, which a provider carries out, and ob cannot see what that starts or calls"
             );
-            return Err(barred(&what, "The delegate was not called"));
+            return Err(barred(&what, "The provider was not called"));
         }
         let context = context.map(|it| it.value().value());
         let Some(led) = self.provider.leads_to(&self.binding, context) else {
@@ -4985,7 +4985,7 @@ impl Call<'_> {
         let message = text::visible(message.as_deref().unwrap_or("the binding requires context"));
         match self.provider.origin() {
             id if id != "built-in" => format!(
-                "delegate {} needs context for {source} to invoke {b}: {message}",
+                "provider {} needs context for {source} to invoke {b}: {message}",
                 text::visible(id)
             ),
             _ if refused => format!("{b} needs different context for {source}: {message}"),
@@ -4996,7 +4996,7 @@ impl Call<'_> {
     /// ob never sends a delegate context.
     fn delegate_hint(&self, id: &str) -> String {
         format!(
-            "configure context for delegate {} and source {}",
+            "configure context for provider {} and source {}",
             text::visible(id),
             text::visible(&self.binding.source_key())
         )
@@ -5480,7 +5480,7 @@ impl Call<'_> {
                 writeln!(crate::output::stderr(), "  {line}")?;
             }
         }
-        // A delegate gets the answer itself, and once (ob delegate --help).
+        // A delegate gets the answer itself, and once (ob provider --help).
         if self.provider.origin() != "built-in" {
             writeln!(
                 crate::output::stderr(),

@@ -1,58 +1,66 @@
-Registering delegates and choosing providers
+Registering and choosing providers
 
-Registering a delegate checks its document against the job's interface,
-keeps a copy of the document and assigns a registration ID. A delegate
+A provider can be built in or registered. Run ob provider list for
+local registrations and ob kind <kind> for selection. A dependency
+names a use. It does not register a provider or authorize a call.
+An Interface Receiver accepts offers separately from registration.
+
+Registering a provider checks its document against the job's interface,
+keeps a copy of the document and assigns a registration ID. A provider
 for either job must list and describe its kinds. ob source add prompts
-from the kind description's source-data schema and calls the delegate's
-checkSource when it provides that operation.
+from the kind description's source-data schema and calls the provider's
+checkSource when it provides that operation. A known conflict with the
+checkSource contract stops the check. Even if comparing the schemas
+cannot settle this, ob withholds a request known to fail the provider's
+input schema. Listing kinds or an earlier check can already have run.
 
-ob reaches a delegate by calling the operations its OBI declares, through
+ob reaches a provider by calling the operations its OBI declares, through
 bindings of a kind ob invokes built in. Of those, the OpenAPI kinds count
 here, and local.json-literal.r1 for a fixed answer, such as the list of
 kinds. Usage, MCP and graphs can run programs, so ob reaches no
-delegate through them, not even an MCP server at an address. The
+provider through them, not even an MCP server at an address. The
 built-in OpenAPI kinds form one HTTP request from the supplied values.
 An HTTP API can serve the pull job, Kind Descriptor and preflightBinding.
 The built-in adapters do not carry the two-way frame stream that
 invokeBinding requires. Multiple request records do not supply that stream.
-ob delegate add refuses a registration
+ob provider add refuses a registration
 ob could not call for a job: one where the job's operation (pullSource,
-invokeBinding) or listKinds, which ob asks to choose a delegate, has no
+invokeBinding) or listKinds, which ob asks to choose a provider, has no
 binding ob would call it through, as a call chooses one: none of a kind
 ob invokes built in, two that nothing chooses between, or, for
 invokeBinding, none that carries a stream of frames. No kind built into
-this ob carries one, so it registers no invoke delegate yet. It warns when
-describeKind has no such binding. A command asks only the delegates it
+this ob carries one, so it registers no invoke provider yet. It warns when
+describeKind has no such binding. A command asks only the providers it
 needs: ob invoke asks the ones registered for invoke, ob source pull the
 ones registered for pull, and commands that need a kind's descriptor
 (ob kind, ob source add, ob validate --kinds) ask both. Each listKinds
-or describeKind question has 5 seconds: a delegate that has not answered
+or describeKind question has 5 seconds: a provider that has not answered
 by then is skipped as could not be asked, with a warning naming the
 cause, and ob goes on without it. A check or a pull is not a question:
-it has its kind's limits. If ob cannot read a delegate's answer as the
+it has its kind's limits. If ob cannot read a provider's answer as the
 expected message, it checks the answer against its own copy of that
 operation's output schema to explain the failure. When the check finds
 no mismatch, ob reports the reading error.
 
-Keep an original copy before changing a delegate.
+Keep an original copy before changing a provider.
 Rebuild retired bindings with supported kinds. Check the full document,
-including any new helper operations and what they can receive. A delegate
+including any new helper operations and what they can receive. A provider
 runs from a registered copy. Review the replacement before changing it.
 
-ob keeps registrations, with its copy of each delegate's OBI, under its
+ob keeps registrations, with its copy of each provider's OBI, under its
 per-user config directory. ob refuses a registration, or the directory
 that holds them, that another user owns or that its mode or an access
 list opens to others, as it refuses stored context (ob context --help).
 OB_CONFIG_DIR points ob at another directory for all its per-user state,
 registrations and stored
-context alike, so a CI job can register delegates in a throwaway store.
+context alike, so a CI job can register providers in a throwaway store.
 
 Jobs. Each job accepts operations copied unchanged, with the schemas
 they reference, from the published interfaces (ob help interfaces): for
 pull, the Source Puller 0.1's pullSource; for invoke, the Binding
 Invoker 0.1's invokeBinding and preflightBinding; and for both, the
 Kind Descriptor 0.1's listKinds and describeKind, for the kinds the
-delegate supports. Their keys:
+provider supports. Their keys:
 
   pull      openbindings.source-puller.pullSource
   invoke    openbindings.binding-invoker.invokeBinding
@@ -60,11 +68,11 @@ delegate supports. Their keys:
   both      openbindings.kind-descriptor.listKinds
             openbindings.kind-descriptor.describeKind
 
-A delegate may also carry the Kind Descriptor's checkSource, which
-ob source add calls. A delegate is admitted for a job when each of the
+A provider may also carry the Kind Descriptor's checkSource, which
+ob source add calls. A provider is admitted for a job when each of the
 job's keys is a key or alias in its OBI and no comparison establishes
 that their contracts are incompatible; a refusal names each difference.
-To start a delegate's OBI, copy the operations in, with every schema
+To start a provider's OBI, copy the operations in, with every schema
 they reach, then write a binding for each in your editor:
 
   ob init tool.obi.json
@@ -77,7 +85,7 @@ they reach, then write a binding for each in your editor:
 
 For invoke, merge binding-invoker/0.1.json in place of source-puller's.
 A local copy of a file works as <from> in its place. The operations'
-examples hold whole requests and answers, which a delegate's own answers
+examples hold whole requests and answers, which a provider's own answers
 can follow:
 
   ob show tool.obi.json openbindings.source-puller.pullSource
@@ -90,16 +98,16 @@ only side admission checks.
 
 Each job chooses a provider by the same rule:
 
-  eligible      Built-in support for the kind, and each delegate
+  eligible      Built-in support for the kind, and each provider
                 registered for the job whose Kind Descriptor says it
                 supports the kind for the job's operation. Kinds enter
                 only here: a registration names jobs, never kinds.
   rank          By preference for the job, higher first. Built-in
                 support is a fixed candidate at preference 0, and a
-                delegate with no preference counts as 0. At equal
+                provider with no preference counts as 0. At equal
                 preference, built-in support comes first, then the
                 earlier registration.
-  unreachable   A delegate that cannot be asked is skipped, with a
+  unreachable   A provider that cannot be asked is skipped, with a
                 warning naming the provider used in its place; ob kind
                 <kind>, whose rows name that provider, says instead when
                 its preference would have ranked it first.
@@ -107,22 +115,21 @@ Each job chooses a provider by the same rule:
                 call has begun, it never tries another, and a preference
                 never pins a provider, however large.
 
-So a delegate registered without a preference changes nothing ob already
+So a provider registered without a preference changes nothing ob already
 does; a positive preference puts it ahead of built-in support, and a
-negative one makes it a last resort. A delegate whose preferences are
+negative one makes it a last resort. A provider whose preferences are
 all 0 or below cannot rank above built-in support, so a command that
 consults only kinds built-in support covers does not ask it. A
-preference counts for every kind the delegate supports for the job: ob
+preference counts for every kind the provider supports for the job: ob
 has no per-kind choice of provider; choosing by kind, or by other logic
 of your own, is for an application built on the SDK. ob kind <kind>
 shows the choice for one kind.
 
-Stored context and --context never go to a delegate: they are for ob's
-own calls only, because the interfaces forbid choosing a secret's
-recipient by delegate preference or registration. A delegate acquires
-its own context, so context stored for a source whose kind only a
-delegate supports is never used. One reached through the built-in kinds,
+Stored context and --context never go to a registered provider.
+Registration and preference cannot choose a secret's recipient.
+A registered provider acquires its own context. Stored context for a
+kind only it supports is unused. One reached through the built-in kinds,
 over HTTP, cannot ask for context: those kinds carry none of the
-delegate's own errors, and an API that needs context makes it a delegate
-ob could not ask. In CI, configure the delegate's own context. A delegate
+provider's own errors, and an API that needs context makes it a provider
+ob could not ask. In CI, configure the provider's own context. A provider
 that pulls receives the whole document, every source's data included.

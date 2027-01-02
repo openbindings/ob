@@ -384,18 +384,18 @@ fn this_installation(desk: &Desk) {
 
     let document = job_contract::callable_pull();
     let added = desk.call(
-        "addDelegate",
+        "addProvider",
         json!({"document": document, "jobs": ["pull"]}),
     );
     let id = added["delegate"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("{added}"));
     let there = || {
-        let list = desk.call("listDelegates", Value::Null);
+        let list = desk.call("listProviders", Value::Null);
         list.to_string().contains(id)
     };
     assert!(there());
-    desk.call("removeDelegate", json!({"id": id}));
+    desk.call("removeProvider", json!({"id": id}));
     assert!(!there());
 }
 
@@ -543,9 +543,9 @@ fn written_commands_take_their_described_inputs() {
             ("listFolder", Value::Null),
             ("addShortcut", json!({"word":"atlas","file":"ob.obi"})),
             ("removeShortcut", json!({"word":"atlas"})),
-            ("addDelegate", json!({"document":"{}","jobs":["pull"]})),
-            ("listDelegates", Value::Null),
-            ("removeDelegate", json!({"id":"missing"})),
+            ("addProvider", json!({"document":"{}","jobs":["pull"]})),
+            ("listProviders", Value::Null),
+            ("removeProvider", json!({"id":"missing"})),
             ("describeInterface", Value::Null),
             ("printCompletion", json!({"shell":"zsh"})),
         ];
@@ -630,12 +630,12 @@ fn written_commands_refuse_unknown_fields_before_acting() {
             "word",
         ),
         (
-            "addDelegate",
+            "addProvider",
             json!({"document":"{}","jobs":["pull"]}),
             "dryRun",
             "document, jobs",
         ),
-        ("removeDelegate", json!({"id":"test"}), "dryRun", "id"),
+        ("removeProvider", json!({"id":"test"}), "dryRun", "id"),
     ] {
         let mut extra = input.clone();
         extra[unknown] = json!("caller value");
@@ -707,18 +707,18 @@ fn written_commands_distinguish_preflight_from_an_unrecognized_option() {
         silent("removeShortcut", &remove);
         assert_eq!(shortcuts(), json!([]));
 
-        let delegates = || desk.call("listDelegates", Value::Null);
+        let delegates = || desk.call("listProviders", Value::Null);
         let before = delegates();
         for jobs in [json!("pull"), json!(["pull"])] {
             let register = json!({"document":job_contract::callable_pull(),"jobs":jobs});
-            check("addDelegate", &register);
+            check("addProvider", &register);
             assert_eq!(delegates(), before);
-            let reply = desk.call("addDelegate", register);
+            let reply = desk.call("addProvider", register);
             let id = reply["delegate"]["id"].as_str().unwrap();
             let remove = json!({"id":id});
-            check("removeDelegate", &remove);
+            check("removeProvider", &remove);
             assert!(delegates().to_string().contains(id));
-            silent("removeDelegate", &remove);
+            silent("removeProvider", &remove);
             assert_eq!(delegates(), before);
         }
 

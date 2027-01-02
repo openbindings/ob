@@ -153,7 +153,7 @@ a letter. Older versions of ob may ignore OB_PROFILE and use your
 default context. A setting for one command ends with that command.
 Keep the same OB_PROFILE and OB_CONFIG_DIR for follow-up commands.
 
-Profiles share files, shortcuts, delegate registrations and client IDs.
+Profiles share files, shortcuts, provider registrations and client IDs.
 Anyone running ob as you can select any of your profiles. Source edits
 can make records stale in any profile. ob changes only the selected profile.
 
@@ -213,13 +213,13 @@ default Windows encrypts each file. The store and files must be yours
 alone (directory mode 0700, file mode 0600 and no access list, or a
 Windows access list for you alone). ob checks no directory above the
 store. OB_CONFIG_DIR selects another directory for all per-user state,
-including delegate registrations and client IDs. There ob stores context
+including provider registrations and client IDs. There ob stores context
 as plain files. See ob help documents.
 
-Stored context and --context never go to delegates. A delegate acquires
-its own context. A delegate reached over HTTP through the built-in kinds
-cannot ask for it. In CI configure the delegate separately. See ob help
-delegation.
+Built-in providers can use stored context or --context. A registered
+provider gets neither. It acquires its own context and cannot ask for
+it through a built-in HTTP binding. In CI configure the registered
+provider separately. See ob help delegation.
 
 Commands:
   set       Store the context for a source
@@ -516,8 +516,8 @@ pulling or calling independently.
 The built-in previews call HTTP APIs described in OpenAPI {editions},
 command-line tools described in Usage 7.7, and MCP servers. One more
 makes an operation out of others of the same document, for ob invoke alone.
-Another answers with the data of its binding.
-Other kinds come through delegates.
+JSON Literal answers with its binding data. JSONata evaluates an expression.
+Registered providers can support other kinds.
 
 See 'ob help kind-support' for providers, kind descriptions and reports.
 
@@ -549,15 +549,15 @@ Exit status:
   1    nothing supports the kind given
   2    bad arguments
   4    no verdict: nothing that could be asked supports the kind, and a
-       registered delegate could not be asked
+       registered provider could not be asked
   See 'ob help exit-codes'."####;
 
 pub(super) fn cmd_delegate() -> Command {
     group(
-        "delegate",
+        "provider",
         "Let other tools do jobs for ob",
         PAGE_DELEGATE,
-        "ob delegate <command> [options]",
+        "ob provider <command> [options]",
     )
     .subcommand(cmd_delegate_add())
     .subcommand(cmd_delegate_list())
@@ -565,14 +565,14 @@ pub(super) fn cmd_delegate() -> Command {
 }
 const PAGE_DELEGATE: &str = r####"Let other tools do jobs for ob
 
-Usage: ob delegate <command> [options]
+Usage: ob provider <command> [options]
 
-A delegate is another tool, described by its own OpenBindings document.
-Register it to let ob use it for a job, such as pulling sources of a kind
-this installation does not support on its own.
+A provider can be built in or registered. Register another tool by
+giving ob its OpenBindings document. Registration keeps a local copy.
+It does not send an offer to an Interface Receiver.
 
-A delegate can add support for pulling a source or calling a binding.
-This build can register pull delegates. Invoke delegates need a
+A provider can add support for pulling a source or calling a binding.
+This build can register pull providers. Invoke providers need a
 streaming binding, which the built-in kinds do not provide.
 
 Higher preference for the job comes first. At equal preference, built-in
@@ -583,23 +583,23 @@ Set OB_CONFIG_DIR to use a separate directory in CI. See
 'ob help delegation' for the job requirements, selection rules and setup.
 
 Commands:
-  add        Register a delegate
+  add        Register a provider
   list       List registrations
   remove     Remove a registration
 
 Options:
   -h, --help    Print help (see a summary with '-h')
 
-Run 'ob delegate <command> --help' for details."####;
+Run 'ob provider <command> --help' for details."####;
 
 pub(super) fn cmd_delegate_add() -> Command {
     leaf(
         "add",
-        "Register a delegate",
+        "Register a provider",
         PAGE_DELEGATE_ADD,
-        "ob delegate add [options] --job <job>... <delegate-obi>",
+        "ob provider add [options] --job <job>... <provider-obi>",
     )
-    .arg(positional("delegate-obi", true, false))
+    .arg(positional("provider-obi", true, false))
     .arg(
         choice("job", &["pull", "invoke"])
             .required(true)
@@ -608,48 +608,48 @@ pub(super) fn cmd_delegate_add() -> Command {
     .arg(repeated("preference").value_name("JOB=NUMBER"))
     .arg(format(&["text", "json"]))
 }
-const PAGE_DELEGATE_ADD: &str = r####"Register a delegate
+const PAGE_DELEGATE_ADD: &str = r####"Register a provider
 
-Usage: ob delegate add [options] --job <job>... <delegate-obi>
+Usage: ob provider add [options] --job <job>... <provider-obi>
 
-Register another tool as a delegate for one or more jobs. ob reads the
+Register another tool as a provider for one or more jobs. ob reads the
 tool's OBI, which must be conformant (ob help documents), keeps a copy
 exactly as given, and checks, for each job requested, that the OBI's
 operations correspond to one of the job's accepted interfaces
-(ob help delegation). Admission proceeds on the delegate's correspondence
+(ob help delegation). Admission proceeds on the provider's correspondence
 claim: it is refused only when an accepted interface's operation key
 identifies no operation of the OBI, or a comparison establishes that two
-contracts are incompatible, or when ob could not call the delegate for the
+contracts are incompatible, or when ob could not call the provider for the
 job: the job's operation, or listKinds, has no binding ob would call it
 through, as ob help delegation says (for invoke, no kind built into this
 ob carries invokeBinding's stream of frames, so an invoke registration is
 refused). A comparison that cannot decide does not refuse; ob reports it
 in a warning. A refusal names each missing key and each difference, in
 ob compat's words. Every job requested is admitted, or nothing is
-registered. Registering calls nothing.
+registered. A URL fetches the document. Registration never calls a job.
 
 On success ob prints the ID it assigned to the registration. ob keeps
 the registration, with its copy, under its per-user config directory, or
-under OB_CONFIG_DIR when that is set (ob delegate --help). Adding the
+under OB_CONFIG_DIR when that is set (ob provider --help). Adding the
 same OBI again creates a second registration; to change one, remove it
 and add it again. It warns, as ob validate does, when the data of a
 source or binding fails the check of a kind built into this ob.
 
---preference takes JOB=NUMBER and sets this delegate's preference for a
+--preference takes JOB=NUMBER and sets this provider's preference for a
 requested job: any finite number, negative and fractional included, kept
-exactly as given (an explicit zero too). It ranks the delegate under the
+exactly as given (an explicit zero too). It ranks the provider under the
 job's rule (see 'ob help delegation'): at 0, the effective preference
 without one, it comes after built-in support; a positive one puts it ahead
 of built-in support, and a negative one makes it a last resort. It counts
-for every kind the delegate supports for the job and never pins the
-delegate, however large. It belongs to ob's registration and is unrelated
+for every kind the provider supports for the job and never pins the
+provider, however large. It belongs to ob's registration and is unrelated
 to a binding's preference in a document.
 
 -F json prints a report whose delegate member is the registration: id,
 interface (the retained OBI), jobs, and jobPreferences.
 
 Arguments:
-  <delegate-obi>    The delegate's OBI: a path, - for standard input, or a
+  <provider-obi>    The provider's OBI: a path, - for standard input, or a
                     URL (ob help documents)
 
 Options:
@@ -662,13 +662,13 @@ Options:
 
 Examples:
   # A protobuf puller preferred to built-in support
-  ob delegate add proto-puller.obi.json --job pull --preference pull=10
+  ob provider add proto-puller.obi.json --job pull --preference pull=10
 
   # A tool a service publishes, served over HTTP
-  ob delegate add https://tools.example.com --job pull
+  ob provider add https://tools.example.com --job pull
 
   # A last resort, used only where nothing else supports the kind
-  ob delegate add slow-puller.obi.json --job pull --preference pull=-0.5
+  ob provider add slow-puller.obi.json --job pull --preference pull=-0.5
 
 Exit status:
   0    registered
@@ -691,28 +691,28 @@ pub(super) fn cmd_delegate_remove() -> Command {
         "remove",
         "Remove a registration",
         PAGE_DELEGATE_REMOVE,
-        "ob delegate remove <id>",
+        "ob provider remove <id>",
     )
     .arg(positional("id", true, false))
 }
 const PAGE_DELEGATE_REMOVE: &str = r####"Remove a registration
 
-Usage: ob delegate remove <id>
+Usage: ob provider remove <id>
 
-Remove a registered delegate. ob stops using it for every job and
-deletes its copy of the delegate's OBI and its preferences. An ID that
+Remove a registered provider. ob stops using it for every job and
+deletes its copy of the provider's OBI and its preferences. An ID that
 no registration has is already absent. ob says so and exits 0. A
 script that removes what it registered can run twice.
 
 Arguments:
-  <id>    The registration's ID, as ob delegate list shows it
+  <id>    The registration's ID, as ob provider list shows it
 
 Options:
   -h, --help    Print help (see a summary with '-h')
 
 Examples:
   # Remove one registration
-  ob delegate remove d_7f3a
+  ob provider remove d_7f3a
 
 Exit status:
   0    removed, or already absent
@@ -724,15 +724,18 @@ pub(super) fn cmd_delegate_list() -> Command {
         "list",
         "List registrations",
         PAGE_DELEGATE_LIST,
-        "ob delegate list [options]",
+        "ob provider list [options]",
     )
     .arg(format(&["text", "json"]))
 }
 const PAGE_DELEGATE_LIST: &str = r####"List registrations
 
-Usage: ob delegate list [options]
+Usage: ob provider list [options]
 
-List registered delegates: each registration's ID, the name and version
+List local registrations only. Use ob kind <kind> to see which provider
+ob would use, including built-in support.
+
+For each registration, show its ID, the name and version
 label of its OBI, its jobs, and its explicit preferences. -F json prints
 each registration in full, with its retained OBI.
 
@@ -742,10 +745,10 @@ Options:
 
 Examples:
   # Every registration
-  ob delegate list
+  ob provider list
 
   # Each registration's preferences, for a script
-  ob delegate list -F json | jq '.delegates[] | {id, jobPreferences}'
+  ob provider list -F json | jq '.delegates[] | {id, jobPreferences}'
 
 Exit status:
   0    listed, including when nothing is registered

@@ -79,7 +79,7 @@ fn origin(id: &str) -> String {
     if id == "built-in" {
         "built in".into()
     } else {
-        format!("delegate {}", visible(id))
+        format!("provider {}", visible(id))
     }
 }
 /// The provider as a table cell, with the preview mark ob kind <kind> shows.
@@ -278,7 +278,7 @@ async fn describe(
         let hints = if causes.iter().any(|cause| cause.next_step().is_some()) {
             Vec::new()
         } else {
-            vec!["ob delegate list shows the registrations".to_owned()]
+            vec!["ob provider list shows the registrations".to_owned()]
         };
         crate::output::message(
             err,
@@ -287,9 +287,9 @@ async fn describe(
                 "could not establish support for {}: {} {} could not be asked, {}",
                 visible(kind),
                 if unasked.len() == 1 {
-                    "delegate"
+                    "provider"
                 } else {
-                    "delegates"
+                    "providers"
                 },
                 text::series(&unasked, "and"),
                 causes
@@ -368,7 +368,7 @@ fn render_description(
         write!(out, "{}", json::closing(warnings))?;
     } else {
         show_description(out, d, id, preview)?;
-        // Last, the job rule applied to the kind (ob delegate --help).
+        // Last, the job rule applied to the kind (ob provider --help).
         writeln!(out)?;
         out.write_all(resolve::jobs_table(about.jobs).as_bytes())?;
     }

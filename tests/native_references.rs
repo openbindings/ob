@@ -483,7 +483,7 @@ fn local_preflight_keeps_the_proof_and_refuses_unsupported_transfer() {
     args.extend(["--context", "@must-not-read"]);
     let a = error(case.run(3, &args));
     assert_eq!(a["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
-    let why = "binding b is of a kind that is not built in, and ob cannot give a delegate a document with native references, so the call was not sent";
+    let why = "binding b is of a kind that is not built in, and ob cannot give a provider a document with native references, so the call was not sent";
     assert_eq!(a["message"], why);
     let hint = "choose a built-in binding with --binding, or see ob help native";
     assert_eq!(a["hints"], json!([hint]));

@@ -43,7 +43,7 @@ Using a service:
 
 This installation:
   kind          See which kinds this ob supports, or describe one
-  delegate      Let other tools do jobs for ob
+  provider      Let other tools do jobs for ob
 
 Shell:
   completion    Print a shell completion script

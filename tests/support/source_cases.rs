@@ -428,7 +428,7 @@ fn a_kind_supported_only_for_invoke_is_refused_with_the_editor_route() {
         .code(3);
     assert_eq!(
         r.stderr,
-        "error: delegate d_invoke, whose descriptor ob consults for invoke@1, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+        "error: provider d_invoke, whose descriptor ob consults for invoke@1, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
     );
     assert_eq!(s.text("doc"), EMPTY);
 }
@@ -744,7 +744,7 @@ fn add_checked_data_confirmation_and_precision() {
 #[test]
 fn what_executes_is_attributed_and_a_refusal_says_what_it_left_undone() {
     let s = Session::new();
-    for (kind, provider) in [("exec@1", "built in"), ("exec@2", "delegate d_exec")] {
+    for (kind, provider) in [("exec@1", "built in"), ("exec@2", "provider d_exec")] {
         s.put("doc", EMPTY);
         let says = |job: &str| {
             format!(
@@ -974,7 +974,7 @@ fn context_given_for_a_delegate_is_warned_of_once() {
     s.put("ctx", r#"{"token":"test-secret"}"#);
     let warning = |id: &str| {
         format!(
-            "warning: --context is not sent to delegate {id}, which acquires its own context\nhint: configure context on delegate {id}\n"
+            "warning: --context is not sent to provider {id}, which acquires its own context\nhint: configure context on provider {id}\n"
         )
     };
     let add = |key: &str, context: &[&str], more: &[&str]| {
@@ -1126,7 +1126,7 @@ fn a_pull_names_its_provider() {
     let r = s.cmd(&["pull", "doc", "--check"]).code(0);
     assert!(
         r.stdout.starts_with(
-            "d   delegate@1   read in full, through delegate d_test\nt   test@1   read in full\n"
+            "d   delegate@1   read in full, through provider d_test\nt   test@1   read in full\n"
         ),
         "{}",
         r.stdout
@@ -1312,7 +1312,7 @@ fn pull_and_check_print_each_delegate_notice_on_a_current_binding() {
         } else {
             output.stdout
         };
-        assert!(text.contains("s   delegate@1   read in full, through delegate d_test"));
+        assert!(text.contains("s   delegate@1   read in full, through provider d_test"));
         let lines: Vec<_> = text
             .lines()
             .map(str::trim)
@@ -2016,7 +2016,7 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
         let doc = json!({"openbindings":"0.2.0","operations":{},"sources":{"d":{"kind":"delegate@1","data":{"result":result}}}});
         s.put("doc", &doc.to_string());
     };
-    let head = "delegate@1 could not read source d through delegate d_test: its openbindings.source-puller.pullSource answer";
+    let head = "delegate@1 could not read source d through provider d_test: its openbindings.source-puller.pullSource answer";
     let hint = "hint: ask the owner of d_test to correct its openbindings.source-puller.pullSource answer\n";
     // The report names a binding the additions do not hold.
     put(
@@ -2059,7 +2059,7 @@ fn a_delegate_answer_that_contradicts_the_document_names_where() {
     let original = s.text("doc");
     let broken = s.cmd(&["pull", "doc", "d"]).code(3);
     let head = "error: the pull of source d introduces";
-    let hint = "hint: ob delegate list shows registration d_test\n";
+    let hint = "hint: ob provider list shows registration d_test\n";
     let met = "a rule the document met, so nothing was written";
     assert_eq!(
         broken.stderr,
@@ -5187,7 +5187,7 @@ fn an_add_warns_of_data_its_kinds_schema_rejects_and_names_who_checked_it() {
     let given = r#"{"path":"p","returns":{"path":42}}"#;
     for (kind, provider, by) in [
         ("typed@1", "built-in", ""),
-        ("typed@2", "d_typed", ", checked by delegate d_typed"),
+        ("typed@2", "d_typed", ", checked by provider d_typed"),
     ] {
         let summary = format!("source two ({kind}, 14 bytes{by})\n");
         let hint = "hint: ob source pull doc two pulls in what it offers\n";
@@ -5242,7 +5242,7 @@ fn an_add_warns_of_data_its_kinds_schema_rejects_and_names_who_checked_it() {
     for kind in ["typed@1", "typed@2"] {
         s.put("doc", EMPTY);
         let by = if kind == "typed@2" {
-            ", checked by delegate d_typed"
+            ", checked by provider d_typed"
         } else {
             ""
         };
@@ -6374,7 +6374,7 @@ fn a_passing_check_offers_no_re_add_that_source_add_refuses() {
     assert_eq!(
         (r.stdout.as_str(), r.stderr.as_str()),
         (
-            "s   pull@1   read in full, through delegate d_pull\nfound nothing stale, unmatched or in conflict\n",
+            "s   pull@1   read in full, through provider d_pull\nfound nothing stale, unmatched or in conflict\n",
             ""
         )
     );
@@ -6392,7 +6392,7 @@ fn a_passing_check_offers_no_re_add_that_source_add_refuses() {
         .code(3);
     assert!(
         r.stderr.starts_with(
-            "error: delegate d_pull, whose descriptor ob consults for pull@1, does not check it, but adding a source needs the kind's check; nothing was written\n"
+            "error: provider d_pull, whose descriptor ob consults for pull@1, does not check it, but adding a source needs the kind's check; nothing was written\n"
         ),
         "{}",
         r.stderr
@@ -6717,7 +6717,7 @@ fn a_delegates_words_for_a_partial_read_follow_obs_after_a_colon() {
     s.put("doc", &doc("delegate@1").to_string());
     assert_eq!(
         s.cmd(&["pull", "doc", "d"]).code(0).stderr,
-        "d   delegate@1   read in part, through delegate d_test: only first page\nno change\n"
+        "d   delegate@1   read in part, through provider d_test: only first page\nno change\n"
     );
     s.put("doc", &doc("test@1").to_string());
     assert_eq!(
@@ -6748,7 +6748,7 @@ fn an_add_names_what_a_kinds_check_or_schema_gets_wrong() {
     };
     assert_eq!(
         add("delegate@1", 2),
-        "error: delegate@1 could not check the source through delegate d_test: its openbindings.kind-descriptor.checkSource answer names another kind\nhint: ask the owner of d_test to correct its openbindings.kind-descriptor.checkSource answer\n"
+        "error: delegate@1 could not check the source through provider d_test: its openbindings.kind-descriptor.checkSource answer names another kind\nhint: ask the owner of d_test to correct its openbindings.kind-descriptor.checkSource answer\n"
     );
     assert_eq!(
         add("test@1", 2),
@@ -6756,11 +6756,11 @@ fn an_add_names_what_a_kinds_check_or_schema_gets_wrong() {
     );
     assert_eq!(
         add("odd@1", 3),
-        "error: cannot check the data against odd@1's source-data schema through delegate d_odd: the schema is not one ob can use: schema preparation failed: invalid external schema; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
+        "error: cannot check the data against odd@1's source-data schema through provider d_odd: the schema is not one ob can use: schema preparation failed: invalid external schema; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
     );
     assert_eq!(
         add("odd@2", 3),
-        "error: cannot check the data against odd@2's source-data schema through delegate d_odd: the schema gives no verdict; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
+        "error: cannot check the data against odd@2's source-data schema through provider d_odd: the schema gives no verdict; nothing was written\nhint: ask the owner of d_odd to correct its source-data schema\n"
     );
     assert_eq!(
         add("typed@3", 3),
@@ -6779,7 +6779,7 @@ fn an_add_says_what_the_kinds_description_supports() {
         s.cmd(&["add", "doc", "s", "--kind", "odd@3", "--data", "{}"])
             .code(3)
             .stderr,
-        "error: delegate d_odd, whose descriptor ob consults for odd@3, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
+        "error: provider d_odd, whose descriptor ob consults for odd@3, does not check it, but adding a source needs the kind's check; nothing was written\nhint: write it in your editor, unchecked; ob validate --kinds checks its data\n"
     );
 }
 

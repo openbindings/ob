@@ -118,12 +118,16 @@ pub(super) fn command(
     } else {
         let lists = format!("ob {path} --help lists the commands");
         // A binding can pass the whole input on, where {} is not no input.
-        let exposure = Exposure::new(&document, limits, callable).bare_is_no_input();
+        let exposure = super::commands_of(&document, Exposure::new(&document, limits, callable))
+            .bare_is_no_input();
         match words.first().map(String::as_str) {
             word if (word.is_none() && help)
                 || (matches!(word, Some("--help" | "-h")) && !named) =>
             {
-                let exposure = Exposure::new(&document, limits, |o| support.operation(o));
+                let exposure = super::commands_of(
+                    &document,
+                    Exposure::new(&document, limits, |o| support.operation(o)),
+                );
                 return Ok(Asked::Page(listing(place, invoke, &exposure)));
             }
             None => return Err(refused(format!("ob {path} needs a command"), lists)),

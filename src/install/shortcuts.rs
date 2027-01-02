@@ -227,6 +227,17 @@ fn taken(word: &str, target: &str, wanted: &str) -> Problem {
 /// commands present when shortcuts were introduced remain usable. A later
 /// command may have been a shortcut, so do not assume it is safe to run.
 pub(crate) fn conflict(word: &str) -> Option<Usage> {
+    // Both lookups require the same state directory. If it cannot even be
+    // located, report the existing registration error before reading stdin.
+    // A broken shortcut store still blocks this new command below.
+    if word == "provider"
+        && let Err(cause) = super::state_dir()
+    {
+        return Some(Usage {
+            message: super::trouble(cause).line(),
+            hint: Some("set OB_CONFIG_DIR to a private directory".into()),
+        });
+    }
     let target = match all() {
         Ok(mut entries) => entries.remove(word)?,
         Err(_) if paths::fixed(word) || matches!(word, "get" | "list" | "shortcut") => return None,

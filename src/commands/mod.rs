@@ -153,7 +153,7 @@ fn value_hints(command: Command) -> Command {
                 return arg;
             }
             let hint = match arg.get_id().as_str() {
-                "obi" | "delegate-obi" | "before" | "after" | "shared-contract" | "from"
+                "obi" | "provider-obi" | "before" | "after" | "shared-contract" | "from"
                 | "out" | "file" => ValueHint::FilePath,
                 "folder" => ValueHint::DirPath,
                 _ => ValueHint::Other,

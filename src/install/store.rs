@@ -53,7 +53,7 @@ impl Registration {
         name(&self.document)
     }
 }
-/// A retained OBI's name and version, as ob delegate list shows it.
+/// A retained OBI's name and version, as ob provider list shows it.
 pub(super) fn label(document: &ConformantDocument) -> String {
     let name = name(document);
     document.version().map_or_else(
@@ -99,8 +99,8 @@ fn state_dir_with(
 
 static DELEGATES: Records = Records {
     folder: "delegates",
-    named: "delegate registrations",
-    made_when: "registers a delegate",
+    named: "provider registrations",
+    made_when: "registers a provider",
     code: "ERR_DELEGATE",
 };
 pub(super) struct Store {
@@ -153,7 +153,7 @@ impl Store {
                 let why = failure.reason(&path);
                 let hint = match failure {
                     Unreadable::Newer => crate::storage::NEWER_HINT.to_owned(),
-                    _ => format!("ob delegate remove {id} removes it"),
+                    _ => format!("ob provider remove {id} removes it"),
                 };
                 warnings.push(
                     crate::output::Warning::new(format!("skipped registration {id}: {why}"))

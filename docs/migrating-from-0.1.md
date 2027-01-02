@@ -21,7 +21,7 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 | MCP servers | Works as a preview, for a server at an address and for one that is a program. 0.2 does not sign in to one yet. On Windows it does not start `npx` and other scripts of the shell. |
 | AsyncAPI, gRPC, Connect, GraphQL or Workers RPC | Cannot be called. No built-in support. |
 | `ob serve`, `ob mcp`, `ob codegen`, `ob conform`, `ob demo` | No such command. |
-| Delegates in `.openbindings/config.json`, `exec:` ones included | Not read. 0.2 has a different kind of delegate, described in `ob help delegation`. |
+| Delegates in `.openbindings/config.json`, `exec:` ones included | 0.2 does not read this file. Review the new provider contract in `ob help delegation` before using `ob provider add`. |
 | Headers, cookies, environment values or metadata stored with `ob context set` | No equivalent for arbitrary ones. 0.2 stores what the source's kind asks for, such as credentials and a server choice. |
 | Interface documents written as YAML | Interface documents must be JSON. API descriptions can still be YAML. |
 

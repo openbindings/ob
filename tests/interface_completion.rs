@@ -340,7 +340,7 @@ fn tab_knows_a_shortcut_and_what_it_stands_for() {
         &["source", "add", "--from", "x"],
         &["invoke", "--timeout", "5s"],
         &["context", "set"],
-        &["delegate", "add"],
+        &["provider", "add"],
     ] {
         assert_eq!(
             work.asked(&[before, &["t"]].concat()),
@@ -888,11 +888,11 @@ fn scripts_offer_files_beside_shortcuts() {
         ("context set", true),
         ("context list", true),
         ("context remove", true),
-        ("delegate add", true),
+        ("provider add", true),
         ("shortcut add", true),
         ("shortcut remove", false),
         ("source", false),
-        ("delegate remove", false),
+        ("provider remove", false),
         ("kind", false),
         // The file to write.
         ("get", true),

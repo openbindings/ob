@@ -218,7 +218,7 @@ pub(super) fn render(
             // A delegate's pull says so on the source's line; the built-in
             // kind's line is the draft's (J11, J16).
             let through = match row.provider.map(Provider::origin) {
-                Some(id) if id != "built-in" => format!(", through delegate {}", text::visible(id)),
+                Some(id) if id != "built-in" => format!(", through provider {}", text::visible(id)),
                 _ => String::new(),
             };
             writeln!(

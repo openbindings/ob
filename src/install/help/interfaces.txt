@@ -2,7 +2,7 @@ Interfaces: what ob follows, and the names it gives them
 
 ob follows the OpenBindings specification and the interfaces published
 with it. The command pages use ob's short words; this topic says where
-each one comes from, for anyone who writes a delegate, reads a JSON
+each one comes from, for anyone who writes a provider, reads a JSON
 report closely, or checks ob against the specification.
 
 This ob reads the OpenBindings 0.2 line and applies draft 0.2.0,
@@ -32,8 +32,8 @@ Source Puller 0.1, the Kind Descriptor 0.1 and the context document
   context    What a call needs beyond its input: the context document
              published with the interfaces, which defines a challenge,
              acquiring an answer and providing it (ob context)
-  jobs       Local registrations managed by ob (ob delegate). A
-             delegate for pull implements the Source Puller, and one for
+  jobs       Local registrations managed by ob (ob provider). A
+             provider for pull implements the Source Puller, and one for
              invoke the Binding Invoker, each with the Kind Descriptor
              for its kinds
   compat     The Schema Comparison Profile OB-2020-12, which decides
@@ -47,7 +47,7 @@ ERR_DOCUMENT_UNREADABLE for a document ob could not read;
 ERR_CONTEXT_LOCKED for a deadline waiting to read stored context;
 ERR_DOCUMENT_CHANGED for a file that changed after ob read it;
 ERR_NO_OBI_PUBLISHED for an origin that publishes no OBI;
-ERR_DELEGATE for delegate registrations ob could not use;
+ERR_DELEGATE for provider registrations ob could not use;
 ERR_SHORTCUT for shortcuts ob could not use or save (ob shortcut).
 JSON command errors use ERR_USAGE for uncoded trouble (exit 2). Invoke
 also uses ERR_INPUT_UNREADABLE for input ob could not read and

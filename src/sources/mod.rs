@@ -41,7 +41,7 @@ type Result<T> = std::result::Result<T, Error>;
 /// The hint that names the kinds this ob supports (STYLE S6).
 const SHOWS_KINDS: &str = "ob kind shows the kinds this ob supports, and for what";
 /// The hint for support ob could not establish (STYLE S4).
-const SHOWS_REGISTRATIONS: &str = "ob delegate list shows the registrations";
+const SHOWS_REGISTRATIONS: &str = "ob provider list shows the registrations";
 
 /// The commands available to a kind explaining a source finding.
 pub(crate) struct SourceCommands<'a> {
@@ -931,7 +931,7 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
     if let Some(cause) = crate::install::bridge::call_failed(op, error) {
         let id = provider.origin();
         let mut failed = Error::usage(format!(
-            "{message} through delegate {}: {cause}",
+            "{message} through provider {}: {cause}",
             text::visible(id),
         ));
         failed.details = crate::install::bridge::answer_details(error);
@@ -961,6 +961,15 @@ fn failed(message: String, error: &io::Error, provider: &Provider, op: &'static 
 fn unasked(error: &io::Error, provider: &Provider) -> Option<Error> {
     use crate::install::bridge;
     let id = provider.origin();
+    if let Some(why) = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<bridge::ExcludedCheck>())
+    {
+        return Some(Error::refuse(why.to_string()).hint(bridge::owner_step(
+            id,
+            "check the provider's input schema before sending source data",
+        )));
+    }
     let cause = bridge::never_asked(id, error)?;
     Some(
         Error::refuse(cause.message())
@@ -989,7 +998,7 @@ fn unusable(
         );
     }
     Error::usage(format!(
-        "{message} through delegate {}: its {op} answer {why}",
+        "{message} through provider {}: its {op} answer {why}",
         text::visible(id)
     ))
     .hint(crate::install::bridge::owner_step(
@@ -1061,9 +1070,9 @@ fn unestablished(registry: &Registry, kind: &str, what: &str) -> Option<String> 
         .map(|id| text::visible(id).into_owned())
         .collect();
     let noun = if ids.len() == 1 {
-        "delegate"
+        "provider"
     } else {
-        "delegates"
+        "providers"
     };
     (!ids.is_empty()).then(|| {
         format!(

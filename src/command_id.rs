@@ -45,9 +45,9 @@ const COMMANDS: [(&str, CommandId); 22] = [
     ("ob list", CommandId::List),
     ("ob shortcut add", CommandId::ShortcutAdd),
     ("ob shortcut remove", CommandId::ShortcutRemove),
-    ("ob delegate add", CommandId::DelegateAdd),
-    ("ob delegate remove", CommandId::DelegateRemove),
-    ("ob delegate list", CommandId::DelegateList),
+    ("ob provider add", CommandId::DelegateAdd),
+    ("ob provider remove", CommandId::DelegateRemove),
+    ("ob provider list", CommandId::DelegateList),
 ];
 
 impl CommandId {

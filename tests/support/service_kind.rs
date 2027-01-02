@@ -580,7 +580,7 @@ impl BindingInvoker for Fixture {
                 return Err(InvocationError::challenge(challenge()));
             }
             if self.0 == "fixture.delegate" && mode != "late-challenge" {
-                assert!(r.context.is_none(), "delegate received host context");
+                assert!(r.context.is_none(), "provider received host context");
             }
             match mode.as_str() {
                 "region"

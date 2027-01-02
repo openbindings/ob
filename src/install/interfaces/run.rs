@@ -317,7 +317,9 @@ fn within(
     match operation {
         Some(key) => ob_expose::Command::new(&document, key, &limits, any)
             .map_or_else(Vec::new, |command| command.complete(&words)),
-        None => Exposure::new(&document, limits, any).complete(&words),
+        None => {
+            super::commands_of(&document, Exposure::new(&document, limits, any)).complete(&words)
+        }
     }
 }
 
@@ -387,9 +389,12 @@ pub(in crate::install) fn described_file(
     document: &ConformantDocument,
 ) -> Result<(ConformantDocument, Vec<String>), String> {
     let support = Supported::new(path.to_owned());
-    let commands = Exposure::new(document, document_limits::preparation(), |operation| {
-        support.operation(operation)
-    })
+    let commands = super::commands_of(
+        document,
+        Exposure::new(document, document_limits::preparation(), |operation| {
+            support.operation(operation)
+        }),
+    )
     .bare_is_no_input();
     let words = [path.to_owned()];
     let mount = ob_expose::Mount {

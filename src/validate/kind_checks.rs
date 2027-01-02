@@ -62,7 +62,7 @@ impl Schemas {
                 format!(
                     "no provider describes {shown}"
                 ),
-            ).hint("run ob kind to list available kinds or register a delegate for it with ob delegate add")
+            ).hint("run ob kind to list available kinds or register a provider for it with ob provider add")
         };
         let Some(provider) = registry.get(kind) else {
             let ids: Vec<_> = registry
@@ -77,11 +77,11 @@ impl Schemas {
                     "delegate-unavailable",
                     format!(
                         "nothing that could be asked describes {shown}; {} {} could not be asked",
-                        if n == 1 { "delegate" } else { "delegates" },
+                        if n == 1 { "provider" } else { "providers" },
                         text::series(&ids, "and")
                     ),
                 )
-                .hint("restore the delegate and retry ob validate --kinds"),
+                .hint("restore the provider and retry ob validate --kinds"),
             };
             return Self::unavailable(None, why);
         };
@@ -103,7 +103,7 @@ impl Schemas {
                 let why = NoVerdict::new(
                     "delegate-unavailable",
                     format!(
-                        "delegate {} could not describe it: {}",
+                        "provider {} could not describe it: {}",
                         text::visible(origin),
                         bridge::unanswered(DESCRIBE_KIND, &error)
                     ),
@@ -118,7 +118,7 @@ impl Schemas {
                 .map_err(|why| {
                     let giver = match origin {
                         "built-in" => "ob".into(),
-                        id => format!("delegate {}", text::visible(id)),
+                        id => format!("provider {}", text::visible(id)),
                     };
                     NoVerdict::new(
                         "schema-undetermined",
@@ -529,7 +529,7 @@ impl Checks {
                 .as_deref()
                 .filter(|id| *id != "built-in" && described);
             let data = match judge {
-                Some(id) => format!("{part} data, checked by delegate {}", text::visible(id)),
+                Some(id) => format!("{part} data, checked by provider {}", text::visible(id)),
                 None => format!("{part} data"),
             };
             if let Some(id) = judge {
@@ -675,7 +675,7 @@ impl Checks {
                 .map(|k| text::visible(k).into_owned())
                 .collect();
             line.push_str(&format!(
-                "; delegate {} gave the schemas of {}",
+                "; provider {} gave the schemas of {}",
                 text::visible(id),
                 text::series(&kinds, "and")
             ));

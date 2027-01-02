@@ -1138,7 +1138,7 @@ fn several_invocable_bindings_are_listed_and_an_ordered_list_uses_the_first() {
     run(&[]).exact(
         3,
         "",
-        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through delegate d_91c2\nhint: ob invoke two echo --binding b --input '<value>'\nhint: ob invoke two echo --binding b.remote --input '<value>'\n",
+        "error: echo has 2 bindings this ob can invoke; choose one with --binding (ERR_BINDING_SELECTION_REQUIRED)\n  b          s        fixture.echo\n  b.remote   remote   fixture.delegate   preference 3, through provider d_91c2\nhint: ob invoke two echo --binding b --input '<value>'\nhint: ob invoke two echo --binding b.remote --input '<value>'\n",
     );
     let framed = run(&["--frames"]);
     let frame: serde_json::Value = serde_json::from_str(&framed.out).unwrap();
@@ -1462,7 +1462,7 @@ fn an_answer_serves_its_call_where_ob_cannot_look_into_the_store() {
 fn a_delegate_call_without_a_frame_is_unknown_unless_its_carrier_rules_effects_out() {
     let d = Dir::new();
     d.echo("echo", "test.remote@1", "");
-    let binding = "binding openbindings.binding-invoker.invokeBinding of delegate d_0001 (Echo 1)";
+    let binding = "binding openbindings.binding-invoker.invokeBinding of provider d_0001 (Echo 1)";
     for (end, code, error) in [
         (
             "exited",
@@ -1482,8 +1482,8 @@ fn a_delegate_call_without_a_frame_is_unknown_unless_its_carrier_rules_effects_o
         (
             "context",
             3,
-            "delegate d_0001 could not be asked: the API it is reached through needs context, \
-             which ob never sends a delegate: The test bridge needs an answer. (CONTEXT_REQUIRED)"
+            "provider d_0001 could not be asked: the API it is reached through needs context, \
+             which ob never sends a registered provider: The test bridge needs an answer. (CONTEXT_REQUIRED)"
                 .to_owned(),
         ),
     ] {
@@ -1817,7 +1817,7 @@ fn context_matches_only_its_document_source_kind_and_exact_data() {
         .exact(
             0,
             "[]\n",
-            "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
+            "using binding b\nwarning: --context is not sent to provider d_91c2, which acquires its own context\nhint: configure context on provider d_91c2\n",
         );
     d.run(&args, "").exact(0, "[]\n", "using binding b\n");
     #[cfg(unix)]
@@ -1938,7 +1938,7 @@ fn preflight_outcomes_execution_disclosure_and_frames() {
     d.echo("late-challenge", "fixture.delegate", "");
     let refused = run(&["--frames"]);
     assert_eq!(refused.code, 3);
-    assert!(refused.err.contains("delegate d_91c2"));
+    assert!(refused.err.contains("provider d_91c2"));
     assert!(refused.err.contains("source s"));
     assert_eq!(
         refused.out,
@@ -3246,7 +3246,7 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     // The delegate's words are its own, and the answer goes to it once.
     assert!(
         run.err.contains(
-            "\nb needs more context; delegate d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to delegate d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  delegate d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n"
+            "\nb needs more context; provider d_91c2 says: The Tasks API needs an access token or an API key.\n  what you enter for source s goes to provider d_91c2, for this attempt only\n  1) Access token   2) API key\n> 2\n  provider d_91c2 says of apiKey: Create one under Settings, API keys, at https://app.example.com/settings.\n  API key (apiKey; not echoed):\n"
         ),
         "{}",
         run.err
@@ -3262,7 +3262,7 @@ fn challenge_answers_for_delegates_are_used_on_one_attempt_only() {
     let later = d.run(&["invoke", "echo", "echo", "--frames"], "");
     assert_eq!(later.code, 3);
     assert!(later.out.contains("CONTEXT_REQUIRED"));
-    assert!(later.err.contains("delegate d_91c2"));
+    assert!(later.err.contains("provider d_91c2"));
     let stored = d.stored("echo", "s").unwrap();
     assert!(stored.contains("stored-fixture"));
     assert!(!stored.contains("delegate-fixture"));
@@ -4971,7 +4971,7 @@ fn context_given_for_a_delegate_binding_is_named_as_unused() {
     .exact(
         0,
         "1\n",
-        "using binding b\nwarning: --context is not sent to delegate d_91c2, which acquires its own context\nhint: configure context on delegate d_91c2\n",
+        "using binding b\nwarning: --context is not sent to provider d_91c2, which acquires its own context\nhint: configure context on provider d_91c2\n",
     );
 }
 /// Ruling 4 (choice 73): a stored record is removed whatever the document

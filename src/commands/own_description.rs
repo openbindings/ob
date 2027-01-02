@@ -25,7 +25,36 @@ pub(crate) fn document() -> Result<Vec<u8>> {
             return Err(Error::usage("duplicate built-in operation"));
         }
         doc["operations"][name] = inputs::operation(name, &mut data)?;
+        // Preserve existing operation references without accepting an old CLI spelling.
+        if let Some(alias) = match name {
+            "addProvider" => Some("addDelegate"),
+            "listProviders" => Some("listDelegates"),
+            "removeProvider" => Some("removeDelegate"),
+            _ => None,
+        } {
+            doc["operations"][name]["aliases"] = json!([alias]);
+        }
         doc["bindings"][name] = json!({"operation":name, "source":"ob", "data":data});
+    }
+    for text in crate::install::contracts() {
+        let interface: Value = serde_json::from_str(text)
+            .map_err(|_| Error::usage("cannot read the built-in provider contract"))?;
+        for section in ["operations", "schemas"] {
+            let entries = interface[section]
+                .as_object()
+                .ok_or_else(|| Error::usage("incomplete built-in provider contract"))?;
+            for (key, value) in entries {
+                if let Some(existing) = doc[section].get(key)
+                    && (section == "operations" || existing != value)
+                {
+                    return Err(Error::usage("conflicting built-in provider definitions"));
+                }
+                doc[section][key] = value.clone();
+            }
+        }
+    }
+    for (name, operation, description) in crate::install::uses() {
+        doc["dependencies"][name] = json!({"operation":operation, "description":description});
     }
     doc.sort_all_objects();
     // File descriptions also print one multi-line JSON document. A caller
@@ -60,9 +89,23 @@ fn an_ordinary_command_interface_can_be_written_offline() {
     assert_eq!(value["sources"]["ob"]["data"]["document"], FILE);
     let operations = value["operations"].as_object().unwrap();
     let bindings = value["bindings"].as_object().unwrap();
-    assert_eq!(operations.len(), 22);
+    assert_eq!(bindings.len(), 22);
+    assert_eq!(operations.len(), 28);
+    let uses = value["dependencies"].as_object().unwrap();
+    assert_eq!(uses.len(), crate::install::uses().len());
+    for text in crate::install::contracts() {
+        let source: Value = serde_json::from_str(text).unwrap();
+        for (name, operation) in source["operations"].as_object().unwrap() {
+            assert_eq!(&operations[name], operation);
+            assert!(uses.values().any(|u| u["operation"] == *name));
+            assert!(!bindings.contains_key(name));
+        }
+        for (name, shape) in source["schemas"].as_object().unwrap() {
+            assert_eq!(&value["schemas"][name], shape);
+        }
+    }
     assert_eq!(bindings["describeInterface"]["data"]["command"], "describe");
-    assert_eq!(operations.len(), bindings.len());
+
     for (key, binding) in bindings {
         assert!(operations.contains_key(key));
         assert_eq!(binding["operation"].as_str(), Some(key.as_str()));

@@ -30,7 +30,7 @@ type Invoker = DefaultOperationInvoker<Host>;
 #[derive(Clone)]
 pub(crate) struct Delegate {
     id: Rc<str>,
-    /// The retained OBI's name and version label, as ob delegate list shows it.
+    /// The retained OBI's name and version label, as ob provider list shows it.
     label: Rc<str>,
     /// The last call this delegate's own binding failed to carry, until
     /// the caller asks where it failed.
@@ -47,8 +47,8 @@ pub(crate) struct Delegate {
 }
 
 /// What the delegate pages say of registering and of how ob reaches a
-/// delegate (ob delegate add --help, ob delegate --help).
-const UNREACHABLE: &str = "registering calls nothing; ob reaches a delegate only through \
+/// delegate (ob provider add --help, ob provider --help).
+const UNREACHABLE: &str = "registering invokes no job; ob reaches a provider only through \
 bindings of a kind it invokes built in, which ob kind lists";
 
 /// Why ob could not ask a delegate, said in a warning after "could not be
@@ -56,6 +56,7 @@ bindings of a kind it invokes built in, which ob kind lists";
 pub(crate) enum Unasked {
     /// No operation of the OBI is this one, by its key or an alias.
     NoOperation(&'static str),
+    IncompatibleCheck,
     /// No binding of the operation uses a kind this ob invokes built in.
     NoBinding(&'static str),
     /// More than one does, and the OBI does not choose between them.
@@ -98,7 +99,7 @@ impl Unsupplied {
 impl std::fmt::Display for Unsupplied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "the API it is reached through needs context, which ob never sends a delegate",
+            "the API it is reached through needs context, which ob never sends a registered provider",
         )?;
         let challenge = self.0.context_required();
         match challenge.as_ref().map(|c| c.message().as_str()) {
@@ -171,7 +172,7 @@ pub(crate) fn description_bound(
 }
 pub(crate) fn description_bound_step(resource: &str, id: &str) -> String {
     match resource {
-        "request-bytes" => "reduce the source data ob sends to the delegate".into(),
+        "request-bytes" => "reduce the source data ob sends to the provider".into(),
         "listed-kinds" => owner_step(id, "reduce its list of kinds"),
         _ => owner_step(id, "reduce the answer"),
     }
@@ -188,18 +189,11 @@ impl std::fmt::Display for Unfit {
 }
 impl std::error::Error for Unfit {}
 
-/// The published interfaces for operations ob calls on a delegate.
-const HELD: [&str; 3] = [
-    include_str!("contracts/pull.json"),
-    include_str!("contracts/invoke.json"),
-    include_str!("contracts/kind-descriptor.json"),
-];
-
 /// The problems of `answer` against the output schema ob holds for `op`,
 /// none when it does not establish that the answer fails it.
 fn misfit(op: &str, answer: &JsonValue) -> Vec<crate::values::Problem> {
     use crate::values::{Outcome, Side};
-    let held = HELD.iter().find_map(|text| {
+    let held = super::contracts().find_map(|text| {
         let document = openbindings::validate_document(text.as_bytes())
             .ok()?
             .conformant()?;
@@ -326,6 +320,9 @@ impl Unasked {
     pub(crate) fn why(&self, subject: &str) -> String {
         use crate::text::visible;
         match self {
+            Self::IncompatibleCheck => {
+                "its checkSource declaration conflicts with the Kind Descriptor contract".to_owned()
+            }
             Self::NoOperation(op) => format!("no operation of its OBI is {op}"),
             Self::NoBinding(_) => {
                 format!("no binding of {subject} uses a kind this ob invokes built in")
@@ -336,7 +333,7 @@ impl Unasked {
             ),
             Self::Executes(_, kind) => format!(
                 "{subject} is bound through {}, whose calls execute, and ob runs nothing \
-                 to ask a delegate",
+                 to ask a provider",
                 visible(kind)
             ),
             Self::Late => format!("it did not answer within {} seconds", DEADLINE.as_secs()),
@@ -356,7 +353,7 @@ impl Unasked {
     pub(super) fn remedy(&self, operation: &str) -> String {
         match self {
             Self::Ambiguous(_) => format!(
-                "keep one binding of {} in the delegate's OBI",
+                "keep one binding of {} in the provider's OBI",
                 crate::text::visible(operation)
             ),
             _ => UNREACHABLE.to_owned(),
@@ -387,8 +384,11 @@ impl Unasked {
             Self::Unsupplied(_) => {
                 cause.with_next_step("provide a binding ob can call without context")
             }
+            Self::IncompatibleCheck => cause.with_next_step(
+                "correct the provider's checkSource contract before sending source data",
+            ),
             Self::Late => cause
-                .with_next_step("check the delegate's availability before you retry the command"),
+                .with_next_step("check the provider's availability before you retry the command"),
             _ => cause,
         }
     }
@@ -421,7 +421,7 @@ pub(crate) fn owner_step(id: &str, step: &str) -> String {
 
 fn unasked(id: &str, why: &str) -> String {
     format!(
-        "delegate {} could not be asked: {why}",
+        "provider {} could not be asked: {why}",
         crate::text::visible(id)
     )
 }
@@ -472,7 +472,7 @@ pub(crate) fn undescribed(
         .map_or_else(|| registration_hint(id), |step| owner_step(id, step));
     (
         format!(
-            "could not describe {} through delegate {}: {failure}",
+            "could not describe {} through provider {}: {failure}",
             visible(kind),
             visible(id)
         ),
@@ -494,7 +494,7 @@ pub(crate) fn undescribed_details(error: &KindError<std::io::Error>) -> Vec<Stri
 /// its registration, which names the OBI ob calls it through.
 pub(crate) fn registration_hint(id: &str) -> String {
     format!(
-        "ob delegate list shows registration {}",
+        "ob provider list shows registration {}",
         crate::text::visible(id)
     )
 }
@@ -503,11 +503,11 @@ pub(crate) fn registration_hint(id: &str) -> String {
 /// context is for ob's own calls, and a delegate's is its own (choice 16).
 pub(crate) fn context_unsent(id: &str) -> crate::output::Warning {
     crate::output::Warning::new(format!(
-        "--context is not sent to delegate {}, which acquires its own context",
+        "--context is not sent to provider {}, which acquires its own context",
         crate::text::visible(id)
     ))
     .hints(vec![format!(
-        "configure context on delegate {}",
+        "configure context on provider {}",
         crate::text::visible(id)
     )])
 }
@@ -595,7 +595,7 @@ impl BindingInvoker for Host {
                 .ok_or_else(InvocationError::binding_not_found)?;
             if Self::executes(provider, &kind, control.clone()).await {
                 let reason = format!(
-                    "the built-in kind {kind} did not disclose a non-executing carrier. Give the delegate a binding through a built-in kind that does not execute"
+                    "the built-in kind {kind} did not disclose a non-executing carrier. Give the provider a binding through a built-in kind that does not execute"
                 );
                 return Err(
                     InvocationError::new("ERR_REFUSED", JsonValue::string(&reason).ok())
@@ -639,6 +639,9 @@ impl Delegate {
     /// in, provided the built-in kind carrying it executes nothing; or why
     /// there is none.
     pub(crate) async fn route(&self, op: &'static str) -> Result<openbindings::Binding, Unasked> {
+        if op == CHECK_SOURCE && super::jobs::conflicting_check(&self.interface) {
+            return Err(Unasked::IncompatibleCheck);
+        }
         let binding = match self
             .invoker
             .select(&self.interface, &self.request(op).address)
@@ -725,7 +728,7 @@ impl Delegate {
     /// with the delegate's ID and label for a call it failed to carry.
     fn carrier(&self, op: &'static str) -> Carrier {
         use crate::text::visible;
-        let delegate = format!("delegate {} ({})", visible(&self.id), self.label);
+        let delegate = format!("provider {} ({})", visible(&self.id), self.label);
         match self
             .invoker
             .select(&self.interface, &self.request(op).address)
@@ -1006,24 +1009,48 @@ impl KindDescriptor for Delegate {
         })
     }
 }
+#[derive(Debug)]
+pub(crate) struct ExcludedCheck;
+impl std::fmt::Display for ExcludedCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the provider's checkSource declaration excludes this request. ob did not send it",
+        )
+    }
+}
+impl std::error::Error for ExcludedCheck {}
+
 impl SourceChecker for Delegate {
-    type Error = Fault;
-    type Check<'a> = Task<'a, Result<CheckResult, CheckFailure<Fault>>>;
+    type Error = std::io::Error;
+    type Check<'a> = Task<'a, Result<CheckResult, CheckFailure<std::io::Error>>>;
     fn handle_check_source(
         &self,
         request: CheckSourceRequest,
         control: CancellationToken,
     ) -> Self::Check<'_> {
         Box::pin(async move {
-            let operational = |e: InvocationError| CheckFailure::Operational(e.into());
+            let operational = |e: InvocationError| CheckFailure::Operational(e.into_io());
+            if super::jobs::conflicting_check(&self.interface) {
+                // The normal route reports the conflict before requesting any data.
+                return Err(CheckFailure::Operational(std::io::Error::other(
+                    ExcludedCheck,
+                )));
+            }
             let clean = check_payload(&request).map_err(operational)?;
             let payload = self.payload(CHECK_SOURCE, clean).map_err(operational)?;
+            // Include any response to a context challenge. A valid first
+            // request does not imply the same for the answered check.
+            if super::jobs::excludes_check(&self.interface, &payload) {
+                return Err(CheckFailure::Operational(std::io::Error::other(
+                    ExcludedCheck,
+                )));
+            }
             let result = self
                 .one(CHECK_SOURCE, Some(payload), control)
                 .await
-                .map_err(CheckFailure::Operational)?;
+                .map_err(|e| CheckFailure::Operational(e.into_io()))?;
             CheckResult::from_json(result.clone())
-                .map_err(|e| CheckFailure::Operational(unread(CHECK_SOURCE, &result, e)))
+                .map_err(|e| CheckFailure::Operational(unread(CHECK_SOURCE, &result, e).into_io()))
         })
     }
 }
@@ -1170,14 +1197,16 @@ impl Delegate {
         challenge: &ContextChallenge,
         control: CancellationToken,
         ask: impl FnOnce(&str, &str, &ContextChallenge) -> Option<openbindings_context::Context>,
-    ) -> Result<Option<CheckResult>, openbindings_kind_description::KindError<CheckFailure<Fault>>>
-    {
+    ) -> Result<
+        Option<CheckResult>,
+        openbindings_kind_description::KindError<CheckFailure<std::io::Error>>,
+    > {
         use openbindings_kind_description::{KindError, SourceCheckerExt};
         if control.is_cancelled() {
             return Err(KindError::Cancelled);
         }
         let clean = check_payload(&request)
-            .map_err(|error| KindError::Provider(CheckFailure::Operational(error.into())))?;
+            .map_err(|error| KindError::Provider(CheckFailure::Operational(error.into_io())))?;
         let Some(attempt) =
             self.prompted(CHECK_SOURCE, clean, ask(&self.id, source_key, challenge))
         else {
@@ -1261,7 +1290,7 @@ fn the_source_check_handoff_uses_its_actual_request_and_response_bounds() {
         assert_eq!(
             description_bound_step(resource, "d_test"),
             if resource == "request-bytes" {
-                "reduce the source data ob sends to the delegate"
+                "reduce the source data ob sends to the provider"
             } else {
                 "ask the owner of d_test to reduce the answer"
             },
@@ -1334,7 +1363,7 @@ async fn the_broker_names_an_executing_carrier_and_the_binding_to_change() {
     assert!(reason.contains("did not disclose a non-executing carrier"));
     assert!(
         reason
-            .contains("Give the delegate a binding through a built-in kind that does not execute")
+            .contains("Give the provider a binding through a built-in kind that does not execute")
     );
     assert_eq!(calls.get(), 0);
 }

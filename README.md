@@ -136,6 +136,12 @@ The word also works wherever a command reads an interface, as in `ob validate
 tasks`, if no file here has that name. `ob` saves the word and the full path, and
 nothing of the document. A shortcut never hides a command of `ob`.
 
+Two shortcuts can name the same file. For example, if `document` and `doc`
+both name that file, an operation keyed `format` with alias `fmt` is available
+as `ob document format`, `ob document fmt`, `ob doc format` and `ob doc fmt`.
+Changing `doc` leaves `document` alone. Use `--exact` to name the operation
+by its key. This still follows the current shortcut and binding selection.
+
 ## Save commands for a program
 
 With the shortcut above, choose a new output file and run these commands
@@ -179,7 +185,7 @@ member. A URI template has its own rule. Repeated definitions must agree
 after conversion and before expansion. These mappings wait for clean input
 completion. A later failure can leave earlier progress visible.
 
-Register other tools with `ob delegate add`. Importing a 3.2 description
+Register other tools with `ob provider add`. Importing a 3.2 description
 selects `local.openapi-3.2.r5` automatically. It returns one value per record
 for NDJSON and other sequence responses. A 3.0 or 3.1 binding can request
 the same behavior. See [sequence responses and migration from the retired
@@ -201,7 +207,7 @@ An older binding that computes a value needs a migration. Keep the old file and 
 
 A binding names its body's media type in `media` where the type decides what the request does and the description leaves it open. Examples are a PATCH that declares a sole `*/*` or JSON Patch beside JSON Merge Patch, a POST that declares JSON Patch beside text, and in OpenAPI 3.2 a QUERY that declares two types. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
 
-Standalone JSONata uses the number model of JSONata 2.2.2 from the start of evaluation. Even a plain projection can change a large integer. Place identifiers directly when they must stay exact. See the [standalone behavior](https://github.com/openbindings/openapi/blob/38c7d4660a15a9f70519f0344095d81989b7f7b7/crates/openbindings-jsonata/README.md#standalone-behavior), [evaluator limits](https://github.com/openbindings/openapi/blob/38c7d4660a15a9f70519f0344095d81989b7f7b7/crates/bounded-jsonata/README.md) and [component notices](https://github.com/openbindings/openapi/blob/38c7d4660a15a9f70519f0344095d81989b7f7b7/crates/bounded-jsonata/THIRD-PARTY-NOTICES.txt) for the implementation bundled here.
+Standalone JSONata uses the number model of JSONata 2.2.2 from the start of evaluation. Even a plain projection can change a large integer. Place identifiers directly when they must stay exact. See the [standalone behavior](https://github.com/openbindings/openapi/blob/252ab997ce16df0d26538666063cd3cb458236b2/crates/openbindings-jsonata/README.md#standalone-behavior), [evaluator limits](https://github.com/openbindings/openapi/blob/252ab997ce16df0d26538666063cd3cb458236b2/crates/bounded-jsonata/README.md) and [component notices](https://github.com/openbindings/openapi/blob/252ab997ce16df0d26538666063cd3cb458236b2/crates/bounded-jsonata/THIRD-PARTY-NOTICES.txt) for the implementation bundled here.
 
 `$base64encode` takes a byte string on every host. For example, `$base64encode("¬")` returns `"rA=="`. The euro sign in `$base64encode("€")` is outside the byte range, so the call fails. If you need UTF-8, encode the text into bytes explicitly before this step.
 
@@ -238,8 +244,27 @@ See `ob help native` for registration and command limits.
 | Documents | `init`, `get`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
 | Using a service | `invoke`, `describe`, `context` (`set`, `list`, `remove`), `list`, `shortcut` (`add`, `remove`) |
-| This installation | `kind`, `delegate` (`add`, `list`, `remove`) |
+| This installation | `kind`, `provider` (`add`, `list`, `remove`) |
 | Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help commands`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
+
+Run `ob provider list` for local registrations and `ob kind <kind>` for
+selection, including built-in support. With `ob provider add --job pull`,
+ob saves a copy of the provider's document. Fetching a URL can contact
+the publisher. Looking up support can contact registered tools before a
+pull. A source check can send source data and a pull can send the whole
+OBI. See `ob help delegation` for ranking and access.
+
+Switch scripts from `ob delegate` to `ob provider`. Saved registrations,
+preferences and version 1 report fields keep their existing meaning.
+If you have a shortcut named `provider`, use the original file path or
+the full URL from your own trusted record. The displayed address can
+omit the query. Verify the new shortcut under a different word before
+removing the old one.
+
+`ob describe` includes the operations ob consumes as well as the commands
+it offers. A dependency names a use and grants no permission. The command
+view of a file omits an operation consumed without a binding. An operation
+with a binding remains visible even if it is also consumed.
 
 Use `ob <command> -h` for a summary and `ob help <command>` or
 `ob <command> --help` for the full page: the intended workflow, options,

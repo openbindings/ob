@@ -1468,7 +1468,7 @@ warning: the target of each of 3 bindings in tasks.obi.json was not checked: sou
   binding completeTask.http (at /bindings/completeTask.http/data/path)
 hint: --from embeds a copy. Check where calls will go after redirects. A preview with --dry-run makes no edit. Applying fetches the URL again:
     ob source add tasks.obi.json httpApi --from https://api.example.com/openapi.json --replace
-hint: run ob kind to list available kinds or register a delegate for it with ob delegate add
+hint: run ob kind to list available kinds or register a delegate for it with ob provider add
 "
     );
 }
@@ -1576,7 +1576,7 @@ fn the_report_carries_every_warning_the_check_printed() {
             "skipped registration d_0001: {} is not a valid registration record",
             delegates.join("d_0001.obi").display()
         ),
-        "delegate d_0002 could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in".to_owned(),
+        "provider d_0002 could not be asked: no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in".to_owned(),
         "notes: binding remove.embedded's target takes an object as its input (the native HTTP request: path, query, header, cookie and body), but operation remove's input is a string, so no input satisfies both".to_owned(),
         "the target of each of 2 bindings in notes was not checked: source remote holds a description this ob cannot read (openbindings.openapi.document-retrieval-unimplemented)".to_owned(),
         example("notes"),
@@ -4132,7 +4132,7 @@ carrier.json at /cases/0/interface: conformant; 2 kind checks without a verdict;
   binding createTask.http (at /cases/0/interface/bindings/createTask.http/data/path)
   binding listTasks.http (at /cases/0/interface/bindings/listTasks.http/data/path)
   binding completeTask.http (at /cases/0/interface/bindings/completeTask.http/data/path)
-hint: run ob kind to list available kinds or register a delegate for it with ob delegate add
+hint: run ob kind to list available kinds or register a delegate for it with ob provider add
 hint: correct the input value at the reported location to meet the schema of createTask
 "
         )

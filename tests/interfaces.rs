@@ -763,7 +763,7 @@ fn is_of_one_version(text: &str, key: &Value, more: &[&str]) {
         [text.as_bytes(), second.as_bytes()],
         || {
             let mut seen = [0; 2];
-            for _ in 0..200 {
+            for iteration in 0..200 {
                 let call = [
                     "invoke",
                     "acme",
@@ -774,6 +774,23 @@ fn is_of_one_version(text: &str, key: &Value, more: &[&str]) {
                     "json",
                 ];
                 let run = work.ob(&call).args(more).output().unwrap();
+                if !run.status.success() {
+                    // Distinguish a missing test file from two different reads.
+                    // This adjacent read is diagnostic only. Never retry the call.
+                    let adjacent = fs::read(work.path("tasks.obi")).map(|bytes| {
+                        if bytes == text.as_bytes() {
+                            "original"
+                        } else if bytes == second.as_bytes() {
+                            "replacement"
+                        } else {
+                            "unexpected bytes"
+                        }
+                    });
+                    eprintln!(
+                        "iteration {iteration}, flags {more:?}, server variables {}, adjacent file {adjacent:?}",
+                        key.get("server").is_some(),
+                    );
+                }
                 // Preflight answers the context question and separately warns
                 // when an actual call would require the person's agreement.
                 let run = Run::of(&call, run, 0);
@@ -861,7 +878,10 @@ fn the_obi_of_the_commands_is_enough_to_call_them() {
     // The command would refuse it, so it is not started.
     let none = call(&[], 3);
     assert!(
-        none.err.contains("refused the call: input failed"),
+        none.err
+            .contains("refused the call: this command needs an input (ERR_REFUSED)")
+            && none.err.contains("the program was not run")
+            && none.out.is_empty(),
         "{none:?}"
     );
     assert_eq!(arrived(&seen).len(), 0);

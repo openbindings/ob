@@ -6,6 +6,7 @@ mod folder;
 mod frames;
 pub(crate) mod interfaces;
 mod jobs;
+pub(crate) use jobs::{contracts, uses};
 mod list;
 mod manage;
 
@@ -292,7 +293,7 @@ fn aggregate_snapshot_refuses_before_retaining_more_documents() {
 }
 
 fn runtime_failure(e: io::Error) -> Problem {
-    trouble(format!("cannot start the delegate runtime: {e}"))
+    trouble(format!("cannot start the provider runtime: {e}"))
         .hint("correct the system error and retry".into())
 }
 #[cfg(test)]
@@ -301,7 +302,7 @@ fn runtime_startup_names_the_host_error_and_repair() {
     let error = runtime_failure(io::Error::other("thread unavailable"));
     assert_eq!(
         error.message,
-        "cannot start the delegate runtime: thread unavailable"
+        "cannot start the provider runtime: thread unavailable"
     );
     assert_eq!(error.hints, ["correct the system error and retry"]);
 }

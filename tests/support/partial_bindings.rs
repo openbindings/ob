@@ -64,13 +64,13 @@ const PARTIAL: [(&str, &str); 11] = [
         r#"{"command": "shortcut remove", "input": {"args": {"word": "word"}}}"#,
     ),
     (
-        "addDelegate",
-        r#"{"command": "delegate add", "format": "json",
-        "input": {"args": {"delegate-obi": {"const": "-"}}, "flags": {"job": "jobs"}, "stdin": "document"}}"#,
+        "addProvider",
+        r#"{"command": "provider add", "format": "json",
+        "input": {"args": {"provider-obi": {"const": "-"}}, "flags": {"job": "jobs"}, "stdin": "document"}}"#,
     ),
     (
-        "removeDelegate",
-        r#"{"command": "delegate remove", "input": {"args": {"id": "id"}}}"#,
+        "removeProvider",
+        r#"{"command": "provider remove", "input": {"args": {"id": "id"}}}"#,
     ),
 ];
 

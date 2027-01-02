@@ -1059,7 +1059,7 @@ fn a_dependency_the_other_document_declares_hints_the_order() {
     let missing = "no operation of alder carries refund or pay.refund";
     assert!(
         stdout(&out).contains(&format!(
-            "\n  {missing}, so this breaks callers of shop file served by alder\n"
+            "\n  {missing}. shop file consumes this operation without offering a binding\n"
         )),
         "{}",
         stdout(&out)

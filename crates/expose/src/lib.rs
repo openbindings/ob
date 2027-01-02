@@ -412,7 +412,20 @@ impl Exposure {
         self.bare = true;
         self
     }
-    /// Every operation, in the order of their keys. This reads no schema.
+    /// Keep the commands chosen by the host, retaining their original names,
+    /// aliases and document for schema resolution. Omitted commands are also
+    /// absent from reading, completion and generated descriptions.
+    #[must_use]
+    pub fn retain_commands(mut self, keep: impl Fn(&Operation) -> bool) -> Self {
+        self.entries.retain(|entry| {
+            self.document
+                .operation(&entry.key)
+                .as_ref()
+                .is_some_and(&keep)
+        });
+        self
+    }
+    /// Every retained operation, in the order of their keys. This reads no schema.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

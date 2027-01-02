@@ -123,8 +123,8 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["kind", "-F", "json"],
         &["kind", "local.openapi-3.1.r4"],
         &["kind", "no.such@1"],
-        &["delegate", "list"],
-        &["delegate", "list", "-F", "json"],
+        &["provider", "list"],
+        &["provider", "list", "-F", "json"],
         // Every page, topic and script.
         &["--help"],
         &["-h"],
@@ -350,10 +350,10 @@ fn a_bundle_that_wrote_its_file_says_so() {
 fn a_registration_made_is_said_when_its_id_cannot_be_written() {
     let dir = Dir::new();
     dir.put("delegate.obi.json", &job_contract::callable_pull());
-    let add = ["delegate", "add", "--job", "pull", "delegate.obi.json"];
-    dir.fails(&add, "", "; delegate d_0001 was registered");
+    let add = ["provider", "add", "--job", "pull", "delegate.obi.json"];
+    dir.fails(&add, "", "; provider d_0001 was registered");
     let json = [&add[..], &["-F", "json"]].concat();
-    dir.fails(&json, "", "; delegate d_0002 was registered");
+    dir.fails(&json, "", "; provider d_0002 was registered");
 }
 
 /// A server that answers every request with `body`, and the number of
@@ -591,7 +591,7 @@ fn an_error_output_no_one_reads_leaves_the_status_and_the_result() {
         (&["kind", "openapi"], 1),
         (&["bundle", "missing.json"], 2),
         (&["source", "pull", "missing.json"], 2),
-        (&["delegate", "add", "one.obi.json"], 2),
+        (&["provider", "add", "one.obi.json"], 2),
         // Answers, each with an error, a hint or a warning beside it. The
         // documents after it are checked too.
         (&["validate", "no.obi.json"], 1),
@@ -687,7 +687,7 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(&["merge", "one.obi.json", "no.obi.json"], finding);
     starts(&["source", "pull", "one.obi.json", "--wat"], hinted);
     starts(&["source", "pull", "no.obi.json"], finding);
-    starts(&["delegate", "add", "one.obi.json"], hinted);
+    starts(&["provider", "add", "one.obi.json"], hinted);
     starts(
         &["kind", "openapi"],
         &[
@@ -730,5 +730,5 @@ fn a_message_on_standard_error_is_written_at_once() {
         &["context", "remove", "s.obi.json", "api"],
         &[&["already absent: "]],
     );
-    starts(&["delegate", "remove", "d_0001"], &[&["already absent: "]]);
+    starts(&["provider", "remove", "d_0001"], &[&["already absent: "]]);
 }

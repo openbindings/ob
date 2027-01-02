@@ -9,7 +9,7 @@ ob kind reports installed support. A document can name any kind.
 Built-in previews call OpenAPI {editions}, Usage 7.7 and MCP. Others run
 graphs, answer with a fixed value or evaluate JSONata. These private names
 can change as input, errors or credentials change. A changed kind gets a
-new name. Other providers can be delegates (ob delegate --help).
+new name. To register another provider see ob provider --help.
 
 local.operation-graph.r1 runs operations of the same document. Each node
 names an operation, e.g. {"operation":"notify"}. The receiving node's
@@ -89,20 +89,21 @@ Then write a binding of your operation hours in your editor, under bindings:
   "hours.fixed": {"operation": "hours", "source": "fixed", "data": "9:00"}
 
 Listing. Each kind is shown with the operations it is supported for and
-whether that support is built in or comes from a delegate, given by its
+whether support is built in or comes from a registered provider with a
 registration ID; a kind supported by more than one provider is listed
-once for each. For a delegate, the list is what the delegate advertises.
-When a delegate cannot be asked, ob lists the rest and warns, naming it.
+once for each. A registered provider reports its own support.
+When a provider cannot be asked, ob lists the rest and warns, naming it.
 -F json prints kinds (kind, supports as the interfaces' operation keys,
-provider: built-in or a delegate's registration ID, and preview: true
-for a preview kind) and unasked, the delegates that could not be asked
+provider: built-in or a provider's registration ID, and preview: true
+for a preview kind) and unasked, the providers that could not be asked
 (delegate, reason, message, and code where the failure has one).
+The delegate field keeps the registration ID in version 1 reports.
 
 Describing. ob consults one provider's descriptor for the kind: the one
 it would pull the kind with, or, where nothing pulls it, invoke it with.
 It shows a description of what the kind reads and how its bindings reach
 their targets, every line indented two spaces, the first too, so no line
-a delegate gives passes for one of ob's; the operations the provider
+a provider gives passes for one of ob's; the operations the provider
 supports it for, and for each what it does, in one sentence, ending
 (executes nothing on this machine) or (executes what its data names):
 its check (ob source add asks before a check that executes), its pull
@@ -118,9 +119,9 @@ ob validate --kinds checks both. A built-in preview kind is marked
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in 'ob help delegation': the only one that supports the
-kind (where a delegate could not be asked, the only one that answered
+kind (where a provider could not be asked, the only one that answered
 for it), the higher preference, built-in support first at equal
-preference, or the earlier registration. A delegate that could not be
+preference, or the earlier registration. A provider that could not be
 asked, or whose description of the kind fails or lacks the job, is
 passed over with a warning, and the next in rank is used; it is named,
 with whether its preference might have ranked it first.
@@ -129,20 +130,20 @@ with whether its preference might have ranked it first.
 description, supports, check, pull and invoke, each with description and
 executes and present exactly when supports names its operation,
 sourceData, bindingData) with provider added (built-in, or the
-delegate's registration ID), preview: true for a preview kind, and jobs:
+provider's registration ID), preview: true for a preview kind, and jobs:
 for pull and invoke, job, provider (absent when nothing supports the
 kind for it), reason (only-supporter, higher-preference, built-in-at-tie
 or earlier-registration) and candidates in rank order, each with
 provider, preference (0 for built-in) and supported, or answered false
-with a reason, message and code for a delegate that could not be asked.
+with a reason, message and code for a provider that could not be asked.
 
 A kind nothing supports is a definite no, not an error: ob prints the
 kind with nothing in its supports (Supports none, or supports empty in
 JSON) and exits 1, with a hint naming a supported kind whose name is
 close, and no provider lines, since there is nothing to choose. When
-nothing that could be asked supports it but a registered delegate could
+nothing that could be asked supports it but a registered provider could
 not be asked, ob cannot answer: it prints no report, warns about the
-delegate, and exits 4 with an error.
+provider, and exits 4 with an error.
 
 A kind may add diagnostics to an invocation error. See 'ob help openapi'
 for the built-in kinds' diagnostics.
