@@ -63,101 +63,49 @@ pub(super) fn operation(name: &str, data: &mut Value) -> Result<Value> {
         }
         _ => return Err(Error::usage("missing built-in command input declaration")),
     };
-    if let Some(expression) = projection(name, &shape)? {
-        data["input"] = Value::String(expression);
+    if let Some(map) = placement(name) {
+        data["input"] = map;
     }
-    Ok(json!({"input":shape}))
+    let mut operation = json!({"input":shape});
+    let guide = match name {
+        "copyOperations" => Some("Omit operations for all, or give one or more names."),
+        "embedSchemas" => Some("Omit schemas for all, or give one or more URIs."),
+        "pullSource" => Some("Omit key for all sources, or give one or more names."),
+        "removeContext" => Some("This removes the full context for the source."),
+        "callOperation" => Some("This runs the operation. Omit input to send no value."),
+        _ => None,
+    };
+    if let Some(guide) = guide {
+        operation["description"] = json!(guide);
+    }
+    Ok(operation)
 }
 
-// In these calls, dropping a selector or option can perform an unwanted write
-// or run a different operation. Declare the accepted names once when writing
-// the file. A consumer evaluates the resulting binding on its own.
-fn projection(name: &str, shape: &Value) -> Result<Option<String>> {
-    let (guide, selector, target) = match name {
-        "copyOperations" => (
-            "Omit operations for all, or give one or more names.",
-            Some("operations"),
-            "{'args': {'obi': file, 'from': from}, 'flags': {'operation': operations}}",
-        ),
-        "embedSchemas" => (
-            "Omit schemas for all, or give one or more URIs.",
-            Some("schemas"),
-            "{'args': {'obi': file, 'uri': schemas}}",
-        ),
-        "addSource" => (
-            "This adds the source to the file.",
-            None,
-            "{'args': {'obi': file, 'key': key}, 'flags': {'from': from}}",
-        ),
-        "addShortcut" => (
-            "This saves a shortcut for the file.",
-            None,
-            "{'args': {'word': word, 'obi': file}}",
-        ),
-        "removeShortcut" => (
-            "This removes the shortcut.",
-            None,
-            "{'args': {'word': word}}",
-        ),
-        "addDelegate" => (
-            "Give one or more jobs for the delegate.",
-            Some("jobs"),
-            "{'args': {'delegate-obi': '-'}, 'flags': {'job': jobs}, 'stdin': document}",
-        ),
-        "removeDelegate" => ("This removes the delegate.", None, "{'args': {'id': id}}"),
-        "pullSource" => (
-            "Omit key for all sources, or give one or more names.",
-            Some("key"),
-            "{'args': {'obi': file, 'key': key}}",
-        ),
-        "removeContext" => (
-            "This removes the full context for the source.",
-            None,
-            "{'args': {'obi': file, 'source': source}}",
-        ),
-        "getDocument" => (
-            "Omit file for the default destination.",
-            None,
-            "{'args': {'address': address, 'file': file}}",
-        ),
-        // Keep nested JSON on stdin, including a single null or array.
-        // No input member means no --input flag.
-        "callOperation" => (
-            "This runs the operation. Omit input to send no value.",
-            None,
-            concat!(
-                "{'args': {'obi': file, 'operation': operation}, ",
-                "'flags': {'input': $exists(input) ? '-', 'no-input': true}, ",
-                "'stdin': input}"
-            ),
-        ),
-        _ => return Ok(None),
+// Unexpected selectors must never widen a write. A missing selector may
+// intentionally mean all, while an explicit empty repetition never does.
+fn placement(name: &str) -> Option<Value> {
+    let repeated = |member: &str| json!({"member":member,"nonempty":true});
+    let mut map = match name {
+        "copyOperations" => {
+            json!({"args":{"obi":"file","from":"from"},"flags":{"operation":repeated("operations")}})
+        }
+        "embedSchemas" => json!({"args":{"obi":"file","uri":repeated("schemas")}}),
+        "addSource" => json!({"args":{"obi":"file","key":"key"},"flags":{"from":"from"}}),
+        "addShortcut" => json!({"args":{"word":"word","obi":"file"}}),
+        "removeShortcut" => json!({"args":{"word":"word"}}),
+        "addDelegate" => {
+            json!({"args":{"delegate-obi":{"const":"-"}},"flags":{"job":repeated("jobs")},"stdin":"document"})
+        }
+        "removeDelegate" => json!({"args":{"id":"id"}}),
+        "pullSource" => json!({"args":{"obi":"file","key":repeated("key")}}),
+        "removeContext" => json!({"args":{"obi":"file","source":"source"}}),
+        "getDocument" => json!({"args":{"address":"address","file":"file"}}),
+        "callOperation" => json!({"args":{"obi":"file","operation":"operation"},
+            "flags":{"input":{"withStdin":"-"},"no-input":{"const":true}},"stdin":"input"}),
+        _ => return None,
     };
-    let mut fields: Vec<_> = shape["properties"]
-        .as_object()
-        .ok_or_else(|| Error::usage("missing fields in a built-in input declaration"))?
-        .keys()
-        .map(String::as_str)
-        .collect();
-    fields.sort_unstable();
-    let check = selector.map_or_else(String::new, |key| {
-        format!(" and ($not($exists({key})) or $count({key}) > 0)")
-    });
-    let names = fields.join(", ");
-    // The union of the two key sets has exactly this size only when
-    // every supplied field is allowed. Inspect keys, including those
-    // holding null. A filter over keys can make the evaluator decline
-    // an exact integer even where we only copy a nested input to stdin.
-    let mut allowed = json!({});
-    for field in &fields {
-        allowed[*field] = Value::Null;
-    }
-    let size = fields.len();
-    Ok(Some(format!(
-        "/* Use only {names}. {guide} */ \
-         ($type($) = 'object' and $count($keys($merge([$, {allowed}]))) = {size}{check}) \
-         ? {target} : $error('unexpected input member or empty selection')"
-    )))
+    map["closed"] = json!(true);
+    Some(map)
 }
 
 #[test]

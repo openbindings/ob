@@ -21,9 +21,8 @@ use mcp_streamable_http::{
     rounds::Round,
     server::{CallId, Declared, Incoming, Server, Undeliverable},
 };
-use openbindings::{JsonObject, JsonValue};
-use openbindings_invocation::Context;
-use openbindings_mcp::{
+use mcp_protocol::{JsonObject, JsonValue};
+use mcp_protocol::{
     ask::Offers,
     common::Common,
     data::Server as Source,
@@ -423,7 +422,7 @@ impl Connector for Client {
     fn wait<'a>(&'a self, _: &'a Source, _: Option<u64>) -> Work<'a, ()> {
         Box::pin(pending())
     }
-    fn client(&self, _: Option<&Context>) -> Option<Opened> {
+    fn client(&self, _: Option<&JsonObject>) -> Option<Opened> {
         self.open()
     }
     fn client_limit<'a>(&'a self, method: &str) -> Work<'a, ()> {

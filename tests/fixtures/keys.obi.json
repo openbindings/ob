@@ -25,7 +25,7 @@
   },
   "sources": {
     "api": {
-      "kind": "local.openapi-3.1.r3",
+      "kind": "local.openapi-3.1.r4",
       "data": {
         "document": {
           "openapi": "3.1.0",

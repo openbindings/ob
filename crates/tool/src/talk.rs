@@ -111,7 +111,7 @@ impl<A: AsyncFn(&Start<'_>) -> Result<(), String>> Process<A> {
         let mut limits = settled.limits(limits, self.outlived);
         limits.stop = part(limits.stop, settled.depth);
         let added = [added.withheld, added.shown].concat();
-        let started = ob_runner::talk(&settled.program(&run, &mark), &added, &limits);
+        let started = ob_runner::talk(&settled.program(&run, &mark, &added), &added, &limits);
         let started = started.map_err(|why| settled.failed(&run, &why))?;
         Ok(Talk {
             input: started.input,

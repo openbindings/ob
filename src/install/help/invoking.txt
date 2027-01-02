@@ -12,9 +12,11 @@ ob offers --input values in order until input closes or values run out.
   no --input      nothing; ob closes the input at once
 
 ob reads inline JSON, regular files and the first value available from a
-stream before opening the call. Malformed JSON at this point stops the call
-(exit 2). A later unreadable value cancels the call. Earlier values may already
-have taken effect. Where the binding's data is the answer, ob opens no input.
+stream before opening the call. It waits for that value also where an --input
+before it has one, so that value cannot depend on what the call answers.
+Malformed JSON at this point stops the call (exit 2). A later unreadable value
+cancels the call. Earlier values may already have taken effect. Where the
+binding's data is the answer, ob opens no input.
 
 ob invoke does not evaluate operation input or output schemas. It does
 not fetch or require external schemas for those checks. A binding can
@@ -68,7 +70,6 @@ See the kind's help for how sign-in uses remembered client IDs.
 For a URL, ob asks before using a stored credential for a new or changed
 call. --yes cannot answer ('ob help sign-ins'). Direct calls from a URL
 start no program. Local and private calls require the serving host and port.
-For a registered copy, --yes can allow a program ('ob help programs').
 A kind's help lists any approvals that --yes cannot give.
 
 --timeout covers the whole call, including document reads and delegates. The
@@ -81,6 +82,9 @@ to end, also after the deadline or Ctrl-C. A call that ends before ob sent it
 exits 2 and says so, if ob knows it. After that a deadline gives ERR_CANCELLED
 and exits 1. For a graph of operations it always gives that code. A deadline
 awaiting a preflight answer exits 4.
+
+A reader that takes the output slowly does not pause the clock. At the deadline
+or a signal it can be left with part of a line.
 
 Ctrl-C (exit 130) ends a call with ERR_CANCELLED. On Unix, SIGHUP (exit 129),
 SIGQUIT (exit 131) and SIGTERM (exit 143) do the same, unless ignored at start.
@@ -126,25 +130,21 @@ its kind. These details stay on standard error with --frames. A success with a
 kind's note report also ends standard error with JSON. See 'ob help output'.
 
 --preflight leaves the operation uncalled. It prints one line of JSON with
-binding and source, the keys the answer is about, and challenge, what the
-binding knows it will ask for (message and schema) exactly as it returned it, or
-null when it knows of nothing. Preflight gets the context the call would get, so
-once the stored context or --context holds what the binding needs, it answers
-null. At a terminal it also acquires what is missing and offers to store it;
-otherwise, when something is missing, it prints the error: line ob invoke would
-print, and how to supply it (exit 3). For a graph, programs lists what its steps
-would start, [] where they start nothing, and is left out while something is
-missing. Preflight is advice. Exit 0 means it found no known unmet requirement.
-The service can still ask for something when the operation actually runs.
+binding, source and challenge (the binding's message and schema, or null).
+It uses stored context or --context just as a call would. At a terminal ob
+asks for missing context and offers to store it. Otherwise it prints the
+error and a hint on standard error and exits 3 if anything is missing.
+For a graph, programs lists what its steps would start, [] for none.
+It is absent while something is missing. In words, a flag and member
+together mean the member controls that flag, which may contribute no
+words, one word or several. Exit 0 means ob knows of no unmet
+requirement. The service can still ask for more when the operation runs.
 
-Read the challenge's JSON schema to see what to supply. To see just its
-message and the two keys:
+To see the binding, source and message for a binding listTasks.httpApi:
 
   ob invoke tasks.obi.json listTasks --preflight --no-input |
     jq '{binding, source, message: .challenge.message}'
 
-If binding listTasks.httpApi needs context, this shows its key, source
-httpApi and the challenge's message. ob exits 3 and prints the error and
-a hint on standard error. Use --context @FILE for one call. If the suggested
-ob context set command includes --dry-run, it previews the change. Check
-the profile and omit --dry-run to save.
+Read the challenge's schema for what to supply. Use --context @FILE for
+one call. If ob suggests ob context set with --dry-run, it previews the
+change. Check the profile and omit --dry-run to save.

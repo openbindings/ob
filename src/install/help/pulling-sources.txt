@@ -1,33 +1,33 @@
 Pull reports, proposals and checks
 
-Built-in OpenAPI pulls read the embedded description and fetch nothing. For a
-URL alone, re-add with --from. Pulls from MCP servers have limits of their own
-(ob help kind-support), and Ctrl-C ends one. Pull and --check may list
-callbacks and webhooks in supplementaryNotices. Without one, discovery is
-unknown. This creates no dependencies. See ob kind <kind>.
+OpenAPI pulls read the embedded description. For a URL, re-add with
+--from. See ob help kind-support for MCP limits. Ctrl-C stops a pull.
+Pull and --check can report callbacks and webhooks in supplementaryNotices.
+Silence does not prove absence. Notices alone add no dependencies.
+For a service that sends callbacks, preview one source:
+  ob source pull tasks.obi.json api --describe-service --dry-run -F json
+In serviceCallbacks, follow references and check zero-based member positions
+for parent, method, callback name, expression and receiver method. To pick
+one pair this time, add --callback-use <selection>. Review ordinary edits
+too. Preview again after edits. Omit --dry-run to write. No --check, no
+subscription or callback delivery. Later pulls can consider all uses again.
+Names do not prove ownership. Review unverifiedDependencies and your edits.
+An unresolved use or occupied name can give exit 4 after a full read yet
+save other pairs. Check applied, patch and the saved file before retrying.
 
-If a named source cannot be pulled, the run stops. Otherwise ob can skip a
-source, say why and continue, exiting 4 unless another exit takes precedence.
-Use --prefix with one source to store its prefix for later pulls and checks.
+A named source that cannot be pulled stops the run. Otherwise ob can skip
+a source and explain why (exit 4 unless another exit takes precedence).
+--prefix with one source stores its prefix for later pulls and checks.
 
-What pull writes, and what it leaves to you:
-
-  - Additions: new operations, schemas and bindings, under keys new to the
-    document, so nothing is overwritten. An offered operation whose key or an
-    alias identifies an operation the document has, by its key or an alias, is
-    bound to that operation when their input and output schemas are equal
-    (reused); otherwise it is left out as a conflict: its row names the entry
-    and schemas it meets. Apply the proposal and run a second pull for
-    additions, make the schemas equal in your editor, or rename your own
-    operation. Plain --apply applies proposals and additions in one run. --add
-    applies only the addition it names, by binding key, with or without
-    bindings/ (createTask.httpApi), with the operation and schemas it needs,
-    and lists the rest as what a pull would add; it takes one <key>. With
-    --apply=<entry> or --prune without plain --apply, additions wait unless
-    --add names them or an applied proposal needs them. Once --apply settles a
-    conflict, a second run can name its binding with --add. A schema the source
-    offers only for a proposal comes with it, and an addition that no added
-    binding or proposal needs is not written, with a warning.
+  - Additions use new keys. A matching operation key or alias reuses the
+    operation if both schemas match. Otherwise it is left out as a conflict.
+    Its row names the entry and schemas. Rename your operation, align schemas
+    or apply the proposal and pull again. Plain --apply includes additions.
+    --add names a binding (createTask.httpApi or bindings/createTask.httpApi)
+    for one source and adds what it needs. Other additions wait with
+    --apply=<entry> or --prune unless needed by an applied proposal. Use
+    --add again after resolving a conflict. Unneeded additions are skipped
+    with a warning.
   - Proposals: a binding the source still offers but would now write
     differently (stale), a schema it offers that the document holds
     differently, or, for a kind that may refresh its own source data, the

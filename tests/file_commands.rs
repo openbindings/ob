@@ -313,25 +313,40 @@ fn a_command_of_a_file_uses_the_sign_in_of_that_file() {
     work.file("key.json", key.to_string());
     work.ends(&["context", "set", "tasks.obi.json", "api", "@key.json"], 0);
     let whole = work.path("tasks.obi.json").to_str().unwrap().to_owned();
-    for file in ["tasks.obi.json", "api/../tasks.obi.json", &whole] {
+    let sends = |file: &str| {
         let by_invoke = work.ends(&["invoke", "--no-input", file, "secret"], 0);
         let requests = service.arrived();
+        assert_eq!(requests.len(), 1);
         assert!(requests[0].contains("k-1"), "{requests:?}");
         let by_file = work.run(&["--no-input", file, "secret"]);
         assert_eq!((by_file, service.arrived()), (by_invoke, requests));
+    };
+    for file in ["tasks.obi.json", "api/../tasks.obi.json", &whole] {
+        sends(file);
     }
     // The same bytes at another path are another document.
     let by_invoke = work.ends(&["invoke", "--no-input", "copy.obi.json", "secret"], 3);
     let by_file = work.run(&["--no-input", "copy.obi.json", "secret"]);
     assert_eq!(by_file, by_invoke);
-    // What is stored was given for another version of the source.
-    let moved = text.replace("\"version\":\"1\"", "\"version\":\"2\"");
-    assert_ne!(moved, text);
-    work.file("tasks.obi.json", moved);
+    assert!(service.arrived().is_empty());
+    // Editing only the version changes nothing about the call.
+    let mut edited = tasks(&service.origin);
+    edited["sources"]["api"]["data"]["document"]["info"]["version"] = json!("2");
+    work.file("tasks.obi.json", edited.to_string());
+    sends("tasks.obi.json");
+    // Moving the service to another origin leaves the key behind.
+    let other = Service::new();
+    edited["sources"]["api"]["data"]["document"]["servers"][0]["url"] = json!(other.origin);
+    work.file("tasks.obi.json", edited.to_string());
     let by_invoke = work.ends(&["invoke", "--no-input", "tasks.obi.json", "secret"], 3);
     let by_file = work.run(&["--no-input", "tasks.obi.json", "secret"]);
     assert_eq!(by_file, by_invoke);
-    assert!(service.arrived().is_empty());
+    assert!(
+        by_file.err.contains("calls go to other servers now"),
+        "{by_file:?}"
+    );
+    assert!(!by_file.err.contains("k-1"));
+    assert!(service.arrived().is_empty() && other.arrived().is_empty());
 }
 
 /// The questions at a terminal are those of `ob invoke`, and so is what an answer
@@ -423,6 +438,40 @@ fn the_help_of_a_file_calls_nothing() {
         assert_eq!(work.ends(args, 0).out, page, "{args:?}");
     }
     assert!(service.arrived().is_empty());
+}
+
+/// Nothing that an author wrote can pass for a line of ob's or reach the terminal raw.
+#[test]
+fn the_help_of_a_file_shows_an_authors_text_as_text() {
+    let work = Work::new();
+    let mut document = tasks(NOWHERE);
+    document["name"] = json!("Tasks\u{1b}[31m\nUsage: ob");
+    document["operations"]["bad\u{1b}[2J\nname"] =
+        json!({"description": "\u{1b}]0;title\u{7}Harmless"});
+    document["operations"]["show"]["description"] = json!("\u{1b}]0;title\u{7}Harmless");
+    work.file("tasks.json", document.to_string());
+    work.ends(&["shortcut", "add", "mine", "tasks.json"], 0);
+    for first in ["tasks.json", "mine"] {
+        let list = work.ends(&[first], 0).out;
+        let page = work.ends(&[first, "show", "--help"], 0).out;
+        for text in [&list, &page] {
+            assert!(text.contains("Harmless"), "{text}");
+            assert!(!text.contains(['\u{1b}', '\u{7}']), "{text}");
+        }
+        assert!(!list.contains("\nname"), "{list}");
+        assert_eq!(list.matches("\nUsage: ob").count(), 1, "{list}");
+        assert!(
+            list.contains("this ob does not support the kind \"example.other\"\n"),
+            "{list}"
+        );
+        assert!(
+            list.contains("--timeout") && !list.contains("--native"),
+            "{list}"
+        );
+        // An operation ob cannot call has help too.
+        let page = work.ends(&[first, "elsewhere", "-h"], 0).out;
+        assert!(page.contains("ob cannot call it: "), "{page}");
+    }
 }
 
 /// The words are refused as those of an exposed command are, with the file as a
@@ -566,12 +615,12 @@ fn a_file_that_is_no_usable_document_calls_nothing() {
     }
 }
 
-/// Standard input and the name of a registered interface are no first word.
+/// Neither standard input nor an old registration name selects a document.
 #[test]
 fn what_is_no_file_and_no_address_is_not_read() {
     let work = Work::new();
     work.file("tasks.obi.json", tasks(NOWHERE).to_string());
-    for word in ["-", "interface:none.obi"] {
+    for word in ["-", "interface:none"] {
         let run = work.ends(&[word, "show"], 2);
         assert!(!run.err.contains("is a pipe"), "{run:?}");
     }
@@ -849,7 +898,7 @@ fn a_call_ends_with_the_document_that_it_began_with() {
     document["operations"]["both"] = json!({});
     document["bindings"]["both.graph"] = json!({
         "operation": "both", "source": "graphs",
-        "data": {"nodes": {"first": "show", "last": "listTasks"},
+        "data": {"nodes": {"first": {"operation": "show"}, "last": {"operation": "listTasks"}},
             "edges": [["$input", "first"], ["first", "last"], ["last", "$output"]]}
     });
     let text = document.to_string();
@@ -1089,17 +1138,14 @@ fn a_word_is_its_address_in_every_command() {
             0,
         ),
         (&["fmt", "far"], 2),
-        (&["runtime", "register", "reg", "far"], 0),
     ] {
         let key = json!({"credentials": {(&service.origin): {"key": "k-1"}}});
         work.file("key.json", key.to_string());
-        let remove = || drop(work.run(&["runtime", "remove", "reg"]));
         let by = |first: &str| -> (Run, Vec<String>) {
             let words: Vec<_> = (args.iter())
                 .map(|word| if *word == "far" { first } else { word })
                 .collect();
             let run = work.ends(&words, code);
-            remove();
             (run, service.arrived())
         };
         let by_address = by(&address);
@@ -1128,7 +1174,7 @@ fn a_word_shows_no_secret_of_its_address() {
     whole["operations"]["unbound"] = json!({});
     whole["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
     whole["bindings"]["flow.graph"] = json!({"operation": "flow", "source": "graphs", "data": {
-        "nodes": {"one": "secret"}, "edges": [["$input", "one"], ["one", "$output"]]
+        "nodes": {"one": {"operation": "secret"}}, "edges": [["$input", "one"], ["one", "$output"]]
     }});
     let (mut broken, mut outside, mut later) = (whole.clone(), whole.clone(), whole.clone());
     broken["bindings"]["nope"] = json!({"operation": "nope", "source": "api"});
@@ -1185,8 +1231,6 @@ fn a_word_shows_no_secret_of_its_address() {
         (&["validate", "far", "--kinds"], ""),
         (&["context", "set", "far", "nope", "@key.json"], ""),
         (&["source", "add", "c.json", "s", "--from", "far"], ""),
-        (&["runtime", "register", "reg", "far"], ""),
-        (&["runtime", "update", "reg", "far"], ""),
         (&["delegate", "add", "far", "--job", "pull"], ""),
         (&["get", "far", "-"], ""),
         (&["list"], ""),
@@ -1233,7 +1277,6 @@ fn a_word_shows_no_secret_of_its_address() {
             &["validate", "far", "-F", "json"],
             &["compat", "c.json", "far"],
             &["merge", "c.json", "far", "--dry-run"],
-            &["runtime", "register", "next", "far"],
             &["context", "set", "far", "api", "@key.json"],
         ] {
             all += &look(args);

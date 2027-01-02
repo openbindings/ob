@@ -12,7 +12,7 @@ use mcp_streamable_http::{
     host::{Deliveries, HttpClient, Reach, Timer},
     message::{Id, Kind, Message},
 };
-use openbindings_mcp::{
+use mcp_protocol::{
     agree::{is_accepted, opens_session, wants_authorization},
     data::Server,
     link::{self, Asks, Awaited, Declined, Demand, NotUsed, Outgoing, Parting, Received, Stage, asks_again},

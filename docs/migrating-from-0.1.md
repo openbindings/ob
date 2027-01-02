@@ -117,7 +117,7 @@ credential store, and does not find what you stored during the trial.
 
 ```console
 $ ob --version
-ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision 424df1a)
+ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision ca72aff)
 ```
 
 The rest of this page uses the practice service from [Getting
@@ -189,10 +189,10 @@ Start from the API description, not from the 0.1 document. Use a new file name.
 $ ob init tasks.obi.json --name Tasks
 wrote tasks.obi.json
 $ ob source add tasks.obi.json api --from tasks.openapi.json
-added source api (local.openapi-3.1.r3, 4 KB)
+added source api (local.openapi-3.1.r4, 4 KB)
 hint: ob source pull tasks.obi.json api pulls in what it offers
 $ ob source pull tasks.obi.json api
-api   local.openapi-3.1.r3   read in full
+api   local.openapi-3.1.r4   read in full
   added       operations/listTasks, bindings/listTasks.api
   added       operations/createTask, bindings/createTask.api
   added       operations/getTask, bindings/getTask.api
@@ -201,7 +201,7 @@ api   local.openapi-3.1.r3   read in full
 1 new binding of source api needs context according to preflight: whoAmI.api. Supply it with ob context set tasks.obi.json api -
 added 4 operations, 1 schema and 4 bindings
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 424df1a)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision ca72aff)
 ```
 
 If the description has been lost and the 0.1 document embeds it, it is under
@@ -211,12 +211,13 @@ read it from.
 Anything you wrote by hand in the 0.1 document has to be carried over by hand,
 in your editor. That includes your own operations, changed schemas,
 descriptions and transforms. The specification's [migration
-page](https://github.com/openbindings/spec/blob/424df1ab89a2092d27be92c62ec532baa7e278ae/MIGRATING-0.1-TO-0.2.md#from-01)
+page](https://github.com/openbindings/spec/blob/ca72aff78afb614333b7109383aa0b5036ae535c/MIGRATING-0.1-TO-0.2.md#from-01)
 maps each 0.1 field to its 0.2 form.
 
-If you write a transform as a JSONata expression, `ob source pull --check` exits
-4 every time, because `ob` cannot judge the expression. Check that binding
-yourself when the API changes.
+For each old calculation, decide whether native placement or selection suffices.
+Otherwise bind a separate operation and connect it in a graph. Review access
+to every intermediate value. Keep the old document until you have compared
+the outputs, errors and actions of each path.
 
 ## 5. Compare the operations
 
@@ -231,7 +232,7 @@ Operations
   whoAmI       realized through whoAmI.api       Show who is signed in
 
 Sources
-  api   local.openapi-3.1.r3   4 bindings
+  api   local.openapi-3.1.r4   4 bindings
 
 Bindings
   listTasks.api    listTasks    api
@@ -273,7 +274,7 @@ The same call with 0.2:
 ```console
 $ ob invoke tasks.obi.json createTask --input '{"payload":{"title":"Water the beds"}}'
 using binding createTask.api
-sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+about to send POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
 {"id":"t_3","title":"Water the beds"}
 ```
 
@@ -286,13 +287,13 @@ $ jq '.operations.createTask.input |= .properties.payload |
 >   .bindings["createTask.api"].data.input = {"body": "*"}' tasks.obi.json > edited.json &&
 >   mv edited.json tasks.obi.json
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 424df1a)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision ca72aff)
 $ ob invoke tasks.obi.json createTask --input '{"title":"Oil the hinge"}'
 using binding createTask.api
-sending POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
+about to send POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.
 {"id":"t_4","title":"Oil the hinge"}
 $ ob source pull tasks.obi.json --check
-api   local.openapi-3.1.r3   read in full
+api   local.openapi-3.1.r4   read in full
   current     bindings/createTask.api
   current     bindings/getTask.api
   current     bindings/listTasks.api
@@ -356,7 +357,7 @@ address or to another server. It says so.
 | `ob operation add`, `rename` or `remove`, `ob source remove` | Edit the file, then `ob validate x.json` |
 | `ob validate x.json --strict` | `ob validate x.json`, which has no `--strict` or `--skip-roles` |
 | `ob compat target.json candidate.json` | `ob compat candidate.json target.json`. **The order is reversed.** |
-| `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all` or `--yes`. Add `--dry-run` to look first. A new binding for an operation that you already have is refused until you name it with `--attach <binding>`, or leave it out with `--ours`. One that differs from yours under the same key needs `--theirs` and `--attach`. |
+| `ob merge target.json source.json` | The same command, but **it writes at once**. 0.1 asked about each change and, outside a terminal, wrote nothing without `--all` or `--yes`. Add `--dry-run` to look first. A new binding for an operation that you already have is refused until you name it with `--attach <binding>`, or leave it out with `--ours`. One that differs from yours under the same key needs `--theirs`, and `--attach` as well where its calls could go to another server or program. |
 | `ob diff a.json b.json` | `git diff`, or `ob compat` for what matters to callers |
 | `ob fetch <url>` | `ob get <url> x.json` |
 | `ob context set <url> --bearer-token -` | `ob context set x.json api @context.json` |

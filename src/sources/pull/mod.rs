@@ -17,6 +17,7 @@ use std::{
     rc::Rc,
 };
 mod additions;
+mod callbacks;
 mod data;
 mod describe;
 mod legacy;
@@ -320,8 +321,8 @@ pub(super) fn run(
     let mut result = Finish::new(vec![], String::new());
     let Pulling {
         mut rows,
-        plan,
-        status,
+        mut plan,
+        mut status,
         remaining,
     } = pulling(
         Pull {
@@ -348,7 +349,41 @@ pub(super) fn run(
     // -F json changes standard output only, so the warnings and hints stay
     // on standard error (STYLE S1).
     let mut rendered = Output::default();
-    let (fields, mut notes, summary) = report::render(&rows, &plan.doc, m, &mut rendered, None)?;
+    let mut callback_count = 0;
+    if flag(m, "describe-service") {
+        let [row] = rows.as_slice() else {
+            return Err(Error::usage("identify one service source"));
+        };
+        let (complete, added) = callbacks::apply(
+            row,
+            doc,
+            &mut plan,
+            &mut result,
+            &mut rendered,
+            m,
+            remaining,
+        )?;
+        callback_count = added;
+        if !complete {
+            status = status.and(Status::NoVerdict);
+        }
+    }
+    let (fields, mut notes, mut summary) =
+        report::render(&rows, &plan.doc, m, &mut rendered, None)?;
+    if callback_count > 0 {
+        let verb = if preview(m) { "would add" } else { "added" };
+        let what = if callback_count == 1 {
+            "callback operation and dependency"
+        } else {
+            "callback operations and dependencies"
+        };
+        let note = format!("{verb} {callback_count} {what}");
+        summary = match summary.strip_prefix("no change; ") {
+            Some(rest) => format!("{note}; {rest}"),
+            None if summary == "no change" || summary.is_empty() => note,
+            _ => format!("{summary}; {note}"),
+        };
+    }
     if flag(m, "check") {
         for warning in std::mem::take(&mut notes.warnings) {
             warnings.add(warning);
@@ -1916,7 +1951,7 @@ fn prune_keeps_other_remedies_after_the_omission_cap() {
     )
     .unwrap();
     let registry = crate::installed_kinds::builtins();
-    let kind = "local.openapi-3.1.r3";
+    let kind = "local.openapi-3.1.r4";
     let row = Row {
         key: "api".into(),
         kind: kind.into(),

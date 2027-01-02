@@ -163,7 +163,8 @@ async fn check_changed(lines: bool) {
         reached,
         Some(BTreeSet::from([Destination::Program {
             name: "a".into(),
-            file: Some(path("a.com"))
+            file: Some(path("a.com")),
+            with: vec![],
         }]))
     );
     assert!(

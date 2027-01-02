@@ -10,7 +10,7 @@
 //! options after a repeatable positional and completes a value given as @FILE as
 //! bash does.
 //!
-//! Shortcuts, and the commands of files and of registered interfaces, are in no
+//! Shortcuts and the commands of files are in no
 //! script, since they come and go. For a line that is not plainly one of ob's own
 //! commands, a script asks ob while Tab is pressed ([answer]). The name of a file
 //! that goes first is the shell's to complete, where no command begins so.
@@ -28,11 +28,11 @@ use std::{
 /// The URL schemes ob reads (R1): what a URL argument completes to.
 const SCHEMES: [&str; 2] = ["http://", "https://"];
 
-/// How a script asks for the words of files and registered interfaces:
+/// How a script asks for the words of files and shortcuts:
 /// `ob ob-complete --last=<word> [<word before it>...]`. The last word is
 /// attached since a shell can drop an empty one. This is for the scripts of
 /// the same ob alone, and may change with them: it is no command, and no page
-/// names it. No registered interface's path can start with it, as with any `ob-` word.
+/// names it. Shortcut words cannot start with `ob-`.
 pub(crate) const ASK: &str = "ob-complete";
 
 /// Answers with a line for each word: the word, a tab, and one line about it,
@@ -57,8 +57,8 @@ pub(crate) fn answer(root: &Command, asked: &[OsString], out: &mut impl Write) -
     Ok(own.into())
 }
 
-/// ob's own commands that no registered interface can have, for which a script need
-/// not ask. `ob help` takes the command of a registered interface too.
+/// ob's own commands that no shortcut can hide, for which a script need
+/// not ask. `ob help` takes the command of a file too.
 fn own(command: &Command) -> String {
     let names = command.get_subcommands().map(Command::get_name);
     let own: Vec<_> = names
@@ -401,7 +401,7 @@ _ob_at_files() {
     fi
 }
 # Completes a word of ob: _ob for ob's own commands, and ob itself for those
-# of a file or a registered interface. ob gives a line for each word, the word
+# of a file or a shortcut. ob gives a line for each word, the word
 # before a tab, and its status is 0 where only these can stand there. A file can
 # go first too, and is offered where no command begins so.
 _ob_or_interface() {
@@ -677,8 +677,7 @@ _ob_at_files_always() {
 "#;
 
 /// The zsh function that completes a word of ob: `_ob_own`, as clap wrote it,
-/// for ob's own commands, and ob itself for those of a file or a registered
-/// interface.
+/// for ob's own commands, and ob itself for those of a file or shortcut.
 const ZSH_INTERFACES: &str = r#"
 _ob() {
     local -i more=0 ret=0
@@ -689,7 +688,7 @@ _ob() {
     (( CURRENT > 2 || compstate[nmatches] )) && return ret
     _files
 }
-# The words of files and registered interfaces: a line for each, with a tab between
+# The words of files and shortcuts: a line for each, with a tab between
 # the word and what it is. The status is 0 where only these can stand there.
 _ob_interfaces() {
     (( CURRENT > 1 )) || return 1
@@ -712,8 +711,7 @@ _ob_interfaces() {
 }
 "#;
 
-/// The fish functions that ask ob for the words of files and registered
-/// interfaces, in the form fish reads: a word, a tab and what it is. A file can
+/// The fish functions that ask ob for the words of files and shortcuts, in the form fish reads: a word, a tab and what it is. A file can
 /// go first too, and is offered where no command of ob begins so.
 const FISH_INTERFACES: &str = r#"
 function __fish_ob_may_be_interface

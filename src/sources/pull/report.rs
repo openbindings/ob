@@ -444,7 +444,7 @@ pub(super) fn rename_hints(
     if !mode.written()
         && let Some(prefix) = arg(m, "prefix")
     {
-        pull.push_str(&format!(" --prefix {}", text::shell(prefix)));
+        pull.push_str(&crate::sources::prefix_option(prefix));
     }
     let offers = std::cell::LazyCell::new(|| {
         added(p)
@@ -2858,7 +2858,8 @@ fn alike(message: String, items: Vec<String>) -> Warning {
     warning
 }
 /// A conflict's row: the item, what the document holds that it meets and
-/// through what, and which of an operation's schemas differ (item 27),
+/// through what, the identifier that both would declare, and which of an operation's
+/// schemas differ (item 27),
 /// then the kind's message and rule.
 fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> String {
     let item = loss.item().map(word);
@@ -2880,6 +2881,9 @@ fn omission(loss: &openbindings_source_pull::OmittedEntry, differs: &[&str]) -> 
     if !through.is_empty() {
         what.push_str(" through ");
         what.push_str(&through.join(", "));
+    }
+    if let Some(identifier) = loss.identifier() {
+        what.push_str(&format!(" over the identifier {}", word(identifier)));
     }
     match differs {
         [] => {}

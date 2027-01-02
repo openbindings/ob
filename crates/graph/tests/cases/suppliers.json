@@ -14,7 +14,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"convert": "convert", "store": "store"}, "edges": [["$input", "convert"], ["convert", "store"], ["store", "$output"]]}
+       "data": {"nodes": {"convert": {"operation": "convert"}, "store": {"operation": "store"}}, "edges": [["$input", "convert"], ["convert", "store"], ["store", "$output"]]}
       },
       "convertHere": {"operation": "convert", "source": "local", "data": "convertHere"},
       "convertThere": {"operation": "convert", "source": "remote", "data": "convertThere"},
@@ -61,7 +61,6 @@
    "id": "replaced-by-one-that-takes-less",
    "about": "The other binding of `sum` takes one value. The run is refused. It must not give three wrong sums.",
    "rules": ["OG-017", "OG-023"],
-   "open": [1],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -72,7 +71,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"readAmounts": "readAmounts", "sum": "sum"}, "edges": [["$input", "readAmounts"], ["readAmounts", "sum"], ["sum", "$output"]]}
+       "data": {"nodes": {"readAmounts": {"operation": "readAmounts"}, "sum": {"operation": "sum"}}, "edges": [["$input", "readAmounts"], ["readAmounts", "sum"], ["sum", "$output"]]}
       },
       "readAmounts": {"operation": "readAmounts", "source": "remote", "data": "readAmounts"},
       "sumStream": {"operation": "sum", "source": "local", "data": "sumStream"},
@@ -116,7 +115,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"draft": "translate", "final": "translate"}, "edges": [["$input", "draft"], ["draft", "final"], ["final", "$output"]]}
+       "data": {"nodes": {"draft": {"operation": "translate"}, "final": {"operation": "translate"}}, "edges": [["$input", "draft"], ["draft", "final"], ["final", "$output"]]}
       },
       "quick": {"operation": "translate", "source": "local", "data": "quick"},
       "careful": {"operation": "translate", "source": "remote", "data": "careful"}
@@ -130,7 +129,7 @@
    "runs": [
     {
      "run": {"document": "main", "binding": "main"},
-     "choices": {"nodes": {"draft": "quick", "final": "careful"}},
+     "choices": {"nodes": {"draft": {"operation": "quick"}, "final": {"operation": "careful"}}},
      "input": ["a"],
      "expect": {"end": "success", "outputs": ["c"], "calls": {"quick": [["a"]], "careful": [["b"]]}, "effects": {}}
     }
@@ -138,7 +137,7 @@
   },
   {
    "id": "two-dependencies-one-operation",
-   "about": "Two dependencies need the same operation from different suppliers in other documents. The document has a test binding of its own, which must never be used for them.",
+   "about": "The test host routes the eu call through euCard and the us call through usCard. This wiring is given separately from the graph. Two dependencies need the same operation from different suppliers in other documents. The document has a test binding of its own, which must never be used for them.",
    "rules": ["OG-012", "OG-017"],
    "documents": {
     "main": {
@@ -150,7 +149,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"eu": {"dependency": "euCard"}, "us": {"dependency": "usCard"}}, "edges": [["$input", "eu"], ["eu", "us"], ["us", "$output"]]}
+       "data": {"nodes": {"eu": {"operation": "charge"}, "us": {"operation": "charge"}}, "edges": [["$input", "eu"], ["eu", "us"], ["us", "$output"]]}
       },
       "testCharge": {"operation": "charge", "source": "local", "data": "testCharge"}
      },
@@ -222,7 +221,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "archive": {"operation": "archive"}}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -248,7 +247,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1", "data": {}}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -273,7 +272,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"$ref": "#/x-shared/pay"}
      },
      "x-shared": {"pay": {"operation": "pay", "source": "remote", "data": "pay"}}
@@ -302,7 +301,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"read": "fetch", "write": "fetch"}, "edges": [["$input", "read"], ["read", "write"], ["write", "$output"]]}
+       "data": {"nodes": {"read": {"operation": "fetch"}, "write": {"operation": "fetch"}}, "edges": [["$input", "read"], ["read", "write"], ["write", "$output"]]}
       },
       "fetch": {"operation": "fetch", "source": "remote", "data": "fetch"}
      }
@@ -329,6 +328,7 @@
    "id": "choice-for-an-inner-node",
    "about": "The host chooses one binding for the operation, and another for one node. The node wins. The inner node has the same name as an outer one.",
    "rules": ["OG-017"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -339,9 +339,9 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"draft": "translate", "rest": "finish"}, "edges": [["$input", "draft"], ["draft", "rest"], ["rest", "$output"]]}
+       "data": {"nodes": {"draft": {"operation": "translate"}, "rest": {"operation": "finish"}}, "edges": [["$input", "draft"], ["draft", "rest"], ["rest", "$output"]]}
       },
-      "finish": {"operation": "finish", "source": "graphs", "data": {"nodes": {"draft": "translate"}, "edges": [["$input", "draft"], ["draft", "$output"]]}},
+      "finish": {"operation": "finish", "source": "graphs", "data": {"nodes": {"draft": {"operation": "translate"}}, "edges": [["$input", "draft"], ["draft", "$output"]]}},
       "quick": {"operation": "translate", "source": "local", "data": "quick"},
       "careful": {"operation": "translate", "source": "remote", "data": "careful"}
      }
@@ -355,7 +355,7 @@
     {
      "name": "one node chosen",
      "run": {"document": "main", "binding": "main"},
-     "choices": {"operations": {"translate": "quick"}, "nodes": {"rest/draft": "careful"}},
+     "choices": {"operations": {"translate": "quick"}, "nodes": {"rest/draft": {"operation": "careful"}}},
      "input": ["a"],
      "expect": {"end": "success", "outputs": ["c"], "calls": {"quick": [["a"]], "careful": [["b"]]}, "effects": {}}
     },
@@ -382,7 +382,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"convert": "convert", "store": "store"}, "edges": [["$input", "convert"], ["convert", "store"], ["store", "$output"]]}
+       "data": {"nodes": {"convert": {"operation": "convert"}, "store": {"operation": "store"}}, "edges": [["$input", "convert"], ["convert", "store"], ["store", "$output"]]}
       },
       "convertHere": {"operation": "convert", "source": "local", "data": "convertHere", "preference": 5},
       "convertThere": {"operation": "convert", "source": "remote", "data": "convertThere", "deprecated": true},
@@ -414,7 +414,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1", "data": null}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -439,11 +439,11 @@
      "operations": {"main": {}, "broken": {}, "pay": {"$ref": "#/x-first"}, "archive": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "broken": {
        "operation": "broken",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "archive": {"operation": "archive"}}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "archive": {"operation": "archive", "source": "local", "data": "archive"}
@@ -475,11 +475,11 @@
      "operations": {"main": {}, "broken": {}, "pay": {"$ref": "#/x-first"}, "archive": {"$ref": "#/x-nowhere"}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "broken": {
        "operation": "broken",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "archive": {"operation": "archive"}}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "archive": {"operation": "archive", "source": "local", "data": "archive"}
@@ -511,7 +511,7 @@
      "operations": {"main": {}, "convert": {}, "store": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "local": {"kind": "example.local@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"convert": "convert"}, "edges": [["$input", "convert"], ["convert", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"convert": {"operation": "convert"}}, "edges": [["$input", "convert"], ["convert", "$output"]]}},
       "here": {"operation": "convert", "source": "local", "data": "here"},
       "there": {"operation": "convert", "source": "remote", "data": "there"},
       "store": {"operation": "store", "source": "local", "data": "store"}
@@ -559,7 +559,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }

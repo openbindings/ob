@@ -10,6 +10,7 @@ fn store(root: &Path) -> Store {
     Store {
         dir: root.join("contexts"),
         profile: None,
+        seen: None,
         // Elsewhere a new record would go to the system's own store.
         forced_files: cfg!(not(windows)),
     }
@@ -85,39 +86,21 @@ fn an_encrypted_record_is_replaced_as_a_whole() {
     assert!(!store.remove(DOCUMENT, "s").ok().unwrap());
 }
 
-/// What is stored can go, with a registered interface or by itself.
+/// The document owner can remove a record without decrypting it.
 #[test]
 fn without_the_keys_a_record_can_be_removed() {
-    let by_itself = |store: &Store| assert!(store.remove(DOCUMENT, "s").ok().unwrap());
-    let with_its_interface = |store: &Store| {
-        let sources = std::collections::BTreeSet::from(["s".to_owned()]);
-        let left = store.leave(&key().document, &sources, || Ok(()));
-        let (count, left) = left.unwrap_or_else(|error| panic!("{}", error.message));
-        let why = left.err().map(|error| error.message);
-        assert_eq!(
-            (count, why),
-            (1, None),
-            "records removed, and why one is left"
-        );
-        // The note stays here, since no interface is registered by that name.
-        let next = fs::read_dir(store.dir.join("next")).unwrap();
-        let notes: Vec<_> = (next.map(|it| fs::read(it.unwrap().path()).unwrap()))
-            .filter(|bytes| !bytes.is_empty())
-            .collect();
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].starts_with(b"{") && !notes[0].windows(5).any(|it| it == b"first"));
-    };
-    for removes in [&by_itself as &dyn Fn(&Store), &with_its_interface] {
+    {
         let root = tempfile::tempdir().unwrap();
         let store = Store {
             dir: root.path().join("contexts"),
             profile: None,
+            seen: None,
             forced_files: false,
         };
         begun(&store);
         sealed::as_on_windows(|| {
             set(&store, "first").ok().unwrap();
-            sealed::without_keys(|| removes(&store));
+            sealed::without_keys(|| assert!(store.remove(DOCUMENT, "s").ok().unwrap()));
         });
         assert!(!file(&store).exists());
     }
@@ -142,6 +125,7 @@ fn a_plain_record_is_encrypted_by_its_next_write() {
         let normal = Store {
             dir: plain.dir.clone(),
             profile: None,
+            seen: None,
             forced_files: false,
         };
         set(&plain, "first").ok().unwrap();
@@ -234,7 +218,7 @@ fn without_the_keys_nothing_is_read_or_stored() {
             ..super::sealed_records::store(root.path())
         };
         let _lock = store.lock(true).ok().unwrap();
-        for error in [write.check(None), write.save(&store)] {
+        for error in [write.check(None), write.save(&store).map(drop)] {
             let error = error.err().unwrap();
             assert!(
                 error.message.contains("Windows did not encrypt it"),

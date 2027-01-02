@@ -169,14 +169,21 @@ fn browser_sign_in_and_renewal() {
     scenario("browser_sign_in_and_renewal");
 }
 
+/// macOS and Windows read neither variable.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_of_roots() {
+    scenario("a_folder_of_roots");
+}
+
 #[test]
 fn rejected_concurrent_retry() {
     scenario("rejected_concurrent_retry");
 }
 
 #[test]
-fn calls_of_a_registration() {
-    scenario("calls_of_a_registration");
+fn calls_through_a_shortcut() {
+    scenario("calls_through_a_shortcut");
 }
 
 #[test]
@@ -242,6 +249,11 @@ fn renewal_without_local_preflight() {
 #[test]
 fn sign_in_before_another_question() {
     scenario("sign_in_before_another_question");
+}
+
+#[test]
+fn one_grant_for_two_scheme_names() {
+    scenario("one_grant_for_two_scheme_names");
 }
 
 #[test]

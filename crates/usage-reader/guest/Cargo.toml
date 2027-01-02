@@ -1,10 +1,10 @@
 # The module that crates/usage-reader embeds as src/guest.wasm. build.py makes it.
 [package]
-name = "ob-usage-guest"
+name = "usage-plan-guest"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Usage's own parser as a WebAssembly module, for ob-usage-reader"
+description = "Usage's own parser as a WebAssembly module, for usage-plan"
 license = "Apache-2.0"
 publish = false
 

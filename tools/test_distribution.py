@@ -86,7 +86,7 @@ class Embedded(Scratch):
     def test_match_both_archived_inputs(self):
         packages = []
         modules = []
-        for crate in ('ob-usage-reader', 'openbindings-jsonata'):
+        for crate in ('usage-plan', 'bounded-jsonata'):
             root = self.source / crate
             (root / 'src').mkdir(parents=True)
             module = b'\0asm\x01\0\0\0' + crate.encode()
@@ -638,6 +638,18 @@ class IndependentInstallation(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'member|directory'):
                     consumer.unpack(path, 'wrong-top', name)
 
+    def test_probe_distinguishes_values_without_requiring_a_number_spelling(self):
+        obj = {'n': 9007199254740993, 'price': 6}
+        self.assertEqual(consumer.probe_value('{"price":6e0,"n":9007199254740993.0}', obj), obj)
+        for bad in ('{"price":6,"n":9007199254740992.0}',
+                    '{"price":6.0000000000000000001,"n":9007199254740993}',
+                    '{"price":6,"n":0,"n":9007199254740993}'):
+            with self.assertRaises(ValueError):
+                consumer.probe_value(bad, obj)
+        for bad in ('[true]', '[NaN]', '[Infinity]', '[-Infinity]'):
+            with self.assertRaises(ValueError):
+                consumer.probe_value(bad, [1])
+
     def test_literal_answer_preserves_one_exact_array(self):
         with tempfile.TemporaryDirectory() as home:
             def run(*args):
@@ -648,6 +660,28 @@ class IndependentInstallation(unittest.TestCase):
                            '9007199254740993', '[9007199254740993,null,9007199254740993]\n[]'):
                 with self.assertRaises(ValueError):
                     consumer.literal(Path(home), run)
+
+    def test_expression_and_graph_use_reference_numbers_from_entry(self):
+        with tempfile.TemporaryDirectory() as home:
+            good = {'through': {'price': 6, 'n': 9007199254740993},
+                    'compute': [9007199254740996, 10, 9007199254740996], 'both': [9007199254740992, 12, 9007199254740992]}
+            def run(*args):
+                return '' if args[0] == 'validate' else json.dumps(answers[args[2]])
+            answers = good
+            self.assertEqual(consumer.expressions(Path(home), run), good)
+            for op in good:
+                if op == 'through':
+                    for wrong in ({'price': 6, 'n': 9007199254740992}, {'n': 9007199254740993}, None):
+                        answers = {**good, op: wrong}
+                        with self.assertRaises(ValueError):
+                            consumer.expressions(Path(home), run)
+                    continue
+                previous = ([9007199254740995, 10, 9007199254740995] if op == 'compute'
+                            else [9007199254740993, 12, 9007199254740993])
+                for wrong in (previous, good[op][:-1], [good[op]], None):
+                    answers = {**good, op: wrong}
+                    with self.assertRaises(ValueError):
+                        consumer.expressions(Path(home), run)
 
     def test_answer_alone_cannot_replace_receiver_evidence(self):
         with tempfile.TemporaryDirectory() as home:

@@ -24,6 +24,10 @@ use desk::{Desk, End};
 /// with the file of that name or with its word.
 const SHOP: &str = r#"#!/bin/sh
 here=$(dirname "$0")
+if [ -f "$here/$1.stdin" ]; then
+  cat > "$here/$1.received"
+  set -- "$1" "$(cat "$here/$1.received")"
+fi
 echo "$1 $2" >> "$here/log"
 [ -f "$here/$1.before" ] && . "$here/$1.before"
 if [ -f "$here/$1.out" ]; then cat "$here/$1.out"; else printf '%s' "$2"; fi
@@ -47,7 +51,8 @@ fn obi(graphs: &[(&str, Value)]) -> Value {
     let (mut operations, mut bindings) = (json!({}), json!({}));
     for step in STEPS {
         operations[step] = json!({});
-        let mut data = json!({"command": step, "input": "{'args': {'word': $string($)}}"});
+        // The positional receives the supplied word. Other JSON inputs need a separate test.
+        let mut data = json!({"command": step, "input": {"args":{"word":{"whole":true}}}});
         match step {
             "feed" => data["stdoutFraming"] = json!("jsonl"),
             "restart" => data["input"] = json!({}),
@@ -64,18 +69,38 @@ fn obi(graphs: &[(&str, Value)]) -> Value {
         "openbindings": "0.2.0",
         "operations": operations,
         "sources": {
-            "cli": {"kind": "local.usage-7.7.r1", "data": {"document": USAGE}},
+            "cli": {"kind": "local.usage-7.7.r2", "data": {"document": USAGE}},
             "graphs": {"kind": KIND}
         },
         "bindings": bindings
     })
 }
+/// A constant answer can take any input, including an arbitrarily long text.
+/// Keep the observable command downstream and give it an object.
+fn with_ack(mut doc: Value) -> Value {
+    doc["operations"]["ack"] = json!({});
+    doc["sources"]["fixed"] = json!({"kind":"local.json-literal.r1"});
+    doc["bindings"]["ack.fixed"] = json!({"operation":"ack","source":"fixed","data":{}});
+    doc
+}
 /// A graph whose nodes have the names of their operations.
 fn graph(edges: &[(&str, &str)]) -> Value {
     let ends = edges.iter().flat_map(|(from, to)| [*from, *to]);
     let names = ends.filter(|name| !name.starts_with('$'));
-    let nodes: serde_json::Map<_, _> = names.map(|it| (it.to_owned(), json!(it))).collect();
+    let nodes: serde_json::Map<_, _> = names
+        .map(|it| (it.to_owned(), json!({"operation": it})))
+        .collect();
     json!({"nodes": nodes, "edges": edges})
+}
+/// The same, where all values for this step go into one call.
+fn sharing(step: &str, mut graph: Value) -> Value {
+    graph["nodes"][step] = json!({"operation": step, "inputValueDistribution": "shared"});
+    graph
+}
+/// Give each arriving value its own call of this step only.
+fn independent(step: &str, mut graph: Value) -> Value {
+    graph["nodes"][step]["inputValueDistribution"] = json!("independent");
+    graph
 }
 const ORDER: &[(&str, &str)] = &[
     ("$input", "check"),
@@ -131,20 +156,13 @@ fn a_graph_is_called_like_any_other_operation() {
     let all = ["check o1", "reserve o1", "pay o1"];
     assert_eq!(desk.log(), all);
 
-    desk.done(&[
-        "runtime",
-        "register",
-        "store",
-        "shop.obi.json",
-        "--at",
-        "store",
-    ]);
-    let exposed = desk.done(&["store", "order", "--input", "\"o1\""]);
-    assert_eq!(exposed, "\"o1\"\n");
+    desk.done(&["shortcut", "add", "store", "shop.obi.json"]);
+    let by_word = desk.done(&["store", "order", "--input", "\"o1\""]);
+    assert_eq!(by_word, "\"o1\"\n");
     assert_eq!(desk.log(), [all, all].concat());
     // What each step makes of the value is what the next one gets.
     desk.write("check.out", "o2");
-    let changed = desk.done(&["invoke", "interface:store", "order", "--input", "\"o1\""]);
+    let changed = desk.done(&["invoke", "store", "order", "--input", "\"o1\""]);
     assert_eq!(changed, "\"o2\"\n");
     assert_eq!(desk.log()[6..], ["check o1", "reserve o2", "pay o2"]);
 }
@@ -192,13 +210,119 @@ fn a_graph_that_cannot_run_starts_nothing() {
     // Neither does a program that is not there, though it is the last of them.
     let mut other = obi(&[("order", graph(ORDER))]);
     let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
-    other["sources"]["other"] = json!({"kind": "local.usage-7.7.r1", "data": {"document": usage}});
+    other["sources"]["other"] = json!({"kind": "local.usage-7.7.r2", "data": {"document": usage}});
     other["bindings"]["pay.cli"]["source"] = json!("other");
     let desk = Shop::of(&other);
     let end = desk.order(&["-F", "json"]);
     assert_eq!(end.code, Some(3), "{end:?}");
     assert_eq!(end.json()["code"], "CONTEXT_REQUIRED");
     assert!(desk.log().is_empty());
+}
+
+/// Old shorthand, the retired flag (even false), and malformed node choices
+/// cannot turn into new calls by silently falling back to a default.
+#[test]
+fn invalid_graph_data_starts_nothing_even_inside_another_graph() {
+    let mut wrong = Vec::new();
+    for flag in [json!(true), json!(false), json!("yes")] {
+        let mut order = graph(ORDER);
+        order["each"] = flag;
+        wrong.push(order);
+    }
+    for node in [
+        json!("pay"),
+        json!({}),
+        json!({"operation": ""}),
+        json!({"dependency": "pay"}),
+        json!({"dependency": "pay", "inputValueDistribution": "independent"}),
+        json!({"binding": "pay.cli"}),
+        json!({"operation": "pay", "dependency": "pay"}),
+        json!({"operation": "pay", "binding": "pay.cli"}),
+        json!({"operation": "pay", "inputValueDistribution": "each"}),
+        json!({"operation": "pay", "inputValueDistribution": false}),
+        json!({"operation": "pay", "each": true}),
+    ] {
+        let mut order = graph(ORDER);
+        order["nodes"]["pay"] = node;
+        wrong.push(order);
+    }
+    for order in wrong {
+        let around = graph(&[("$input", "reserve"), ("reserve", "inner")]);
+        for (document, expected) in [
+            (obi(&[("order", order.clone())]), json!({"cause": "graph"})),
+            (
+                obi(&[("order", around), ("inner", order.clone())]),
+                json!({"cause": "call", "node": "inner", "outcome": "refused",
+                    "data": {"cause": "graph"}}),
+            ),
+        ] {
+            let desk = Shop::of(&document);
+            let checked = desk.run(&["validate", "shop.obi.json", "--kinds"]);
+            assert_eq!(checked.code, Some(1), "{order}: {checked:?}");
+            assert_eq!(desk.order(&["--preflight"]).code, Some(3), "{order}");
+            let end = desk.order(&["-F", "json"]);
+            assert_eq!(end.code, Some(3), "{order}: {end:?}");
+            assert_eq!(end.graph(), expected, "{order}: {end:?}");
+            assert_eq!(end.json()["mayHaveTakenEffect"], false, "{end:?}");
+            assert!(desk.log().is_empty(), "{order}");
+        }
+    }
+}
+
+/// An invalid graph is not an alternative interpretation of the valid binding.
+/// The normal choice must disclose the skipped binding before any effect, and
+/// naming the obsolete binding explicitly must never execute the alternative.
+#[test]
+fn a_retired_graph_cannot_silently_redirect_an_operation() {
+    for inner in [false, true] {
+        let mut old = graph(ORDER);
+        old["each"] = json!(true);
+        let (mut doc, name) = if inner {
+            let root = graph(&[
+                ("$input", "check"),
+                ("check", "inner"),
+                ("inner", "$output"),
+            ]);
+            (obi(&[("order", root), ("inner", old)]), "inner")
+        } else {
+            (obi(&[("order", old)]), "order")
+        };
+        let (stale, valid) = (format!("{name}.graph"), format!("{name}.current"));
+        let mut alternative = doc["bindings"]["pay.cli"].clone();
+        alternative["operation"] = json!(name);
+        doc["bindings"][&valid] = alternative;
+        let desk = Shop::of(&doc);
+        for more in [&["--preflight"][..], &[]] {
+            let args = [
+                "invoke",
+                "shop.obi.json",
+                name,
+                "--binding",
+                &stale,
+                "--input",
+                "\"o1\"",
+            ];
+            let explicit = desk.run(&[&args[..], more].concat());
+            assert_eq!(explicit.code, Some(3), "{explicit:?}");
+            assert!(desk.log().is_empty());
+        }
+        for more in [&["--preflight"][..], &[]] {
+            let result = desk.order(more);
+            assert_eq!(result.code, Some(0), "{result:?}");
+            assert!(
+                result.err.contains(&stale) && result.err.contains(&valid),
+                "{result:?}"
+            );
+            if !more.is_empty() {
+                assert!(desk.log().is_empty());
+            }
+        }
+        if inner {
+            assert_eq!(desk.log(), ["check o1", "pay o1"]);
+        } else {
+            assert_eq!(desk.log(), ["pay o1"]);
+        }
+    }
 }
 
 /// Cases of the kind's own set that only a reader of whole documents can play.
@@ -264,11 +388,11 @@ fn an_entry_can_be_a_reference_and_a_wrong_document_starts_nothing() {
     }
 }
 
-/// Two edges to a step that takes one value are no error, since a branch can end
+/// Two edges to a shared step that takes one value are no error, since a branch can end
 /// without a value. `ob validate --kinds` warns, and the run fails only afterwards.
 #[test]
-fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
-    let meets = |step: &'static str| {
+fn branches_that_meet_in_a_shared_step_for_one_value_get_a_warning() {
+    let apart = |step: &'static str| {
         let edges = [
             ("$input", "check"),
             ("$input", "reserve"),
@@ -277,6 +401,7 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
         ];
         graph(&edges)
     };
+    let meets = |step| sharing(step, apart(step));
     let check = |obi: &Value| {
         let shop = Shop::of(obi);
         let end = shop.run(&["validate", "--kinds", "shop.obi.json"]);
@@ -285,7 +410,7 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
         end.err
     };
     let of = |order: Value| check(&obi(&[("order", order)]));
-    let said = "2 edges lead to step \"pay\", which takes one value. If more than one of them brings a value, the graph fails there, after the steps before it have acted";
+    let said = "2 edges lead to step \"pay\", which is shared and takes one value. If more than one of them brings a value, the graph fails there, after the steps before it have acted";
     let err = of(meets("pay"));
     assert!(err.contains(said), "{err}");
     assert!(
@@ -294,20 +419,21 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
     );
     assert_eq!(err.matches("edges lead to").count(), 1, "{err}");
     // The caller's value counts as one, and so does a step within another graph.
-    let err = of(graph(&[
-        ("$input", "check"),
-        ("check", "pay"),
-        ("$input", "pay"),
-    ]));
+    let beside = [("$input", "check"), ("check", "pay"), ("$input", "pay")];
+    let err = of(sharing("pay", graph(&beside)));
     assert!(err.contains(said), "{err}");
-    let inner = |each| {
-        let mut inner = graph(&[("$input", "pay")]);
-        inner["each"] = json!(each);
-        check(&obi(&[("order", meets("inner")), ("inner", inner)]))
+    let inner = |data| check(&obi(&[("order", meets("inner")), ("inner", data)]));
+    let pay = graph(&[("$input", "pay")]);
+    assert!(inner(pay.clone()).contains("2 edges lead to step \"inner\""));
+    // Any number of objects can come to an empty map (US77-037).
+    let of_none = |graphs: &[(&str, Value)]| {
+        let mut obi = obi(graphs);
+        obi["bindings"]["restart.cli"]["data"]["input"] = json!({});
+        check(&obi)
     };
-    assert!(inner(false).contains("2 edges lead to step \"inner\""));
-    // These have nothing to fear: one run for each value, a step without input, the
-    // graph's output, and a chain. Nothing is known of an operation without a binding.
+    // No warning for independent calls, an empty map, output, separate producer
+    // calls or a chain.
+    // Nothing is known of an operation without a binding.
     let mut unbound = obi(&[("order", meets("pay"))]);
     unbound["bindings"]
         .as_object_mut()
@@ -320,9 +446,10 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
         ("pay", "$output"),
     ];
     for err in [
-        inner(true),
-        of(meets("restart")),
+        inner(independent("pay", pay)),
+        of_none(&[("order", meets("restart"))]),
         of(graph(&ends)),
+        of(apart("pay")),
         of(graph(ORDER)),
         check(&unbound),
     ] {
@@ -331,7 +458,9 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
 
     // Many ways through many graphs are looked at once.
     let wide = |to: &str| {
-        let nodes: serde_json::Map<_, _> = (0..30).map(|n| (n.to_string(), json!(to))).collect();
+        let nodes: serde_json::Map<_, _> = (0..30)
+            .map(|n| (n.to_string(), json!({"operation": to})))
+            .collect();
         let edges: Vec<_> = nodes.keys().map(|n| json!(["$input", n])).collect();
         json!({"nodes": nodes, "edges": edges})
     };
@@ -354,6 +483,143 @@ fn branches_that_meet_in_a_step_for_one_value_get_a_warning() {
     assert_eq!(shop.log().len(), 2, "{:?}", shop.log());
 }
 
+/// Two steps that lead to a payment make two payments. That is said before the first
+/// step, wherever the programs are shown.
+#[test]
+fn a_step_runs_once_for_each_call_before_it_and_ob_says_so() {
+    let edges = [
+        ("$input", "check"),
+        ("$input", "reserve"),
+        ("check", "pay"),
+        ("reserve", "pay"),
+        ("pay", "tell"),
+        ("tell", "$output"),
+    ];
+    let said = "a step of this graph can be called more than once: step \"pay\" (up to 2 times), step \"tell\" (up to 2 times)";
+    let shop = Shop::new(&graph(&edges));
+    for (step, gives) in [("check", "o2"), ("reserve", "o3")] {
+        shop.write(&format!("{step}.out"), gives);
+    }
+    let end = shop.order(&["--preflight"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(end.err.matches(said).count(), 1, "{end:?}");
+    assert!(shop.log().is_empty());
+    let end = shop.order(&[]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    let sorted = |mut lines: Vec<String>| {
+        lines.sort_unstable();
+        lines
+    };
+    let given = end.out.lines().map(str::to_owned).collect();
+    assert_eq!(sorted(given), ["\"o2\"", "\"o3\""], "{end:?}");
+    let all = [
+        "check o1",
+        "pay o2",
+        "pay o3",
+        "reserve o1",
+        "tell o2",
+        "tell o3",
+    ];
+    assert_eq!(sorted(shop.log()), all);
+
+    // At an address even explicit consent cannot start these programs.
+    let url = serve(shop.read("shop.obi.json"));
+    let end = shop.run(&["invoke", &url, "order", "--input", r#""o1""#, "--yes"]);
+    assert_eq!(end.code, Some(3), "{end:?}");
+    assert!(
+        end.err.contains("from an address ob starts no program"),
+        "{end:?}"
+    );
+    assert_eq!(shop.log().len(), all.len());
+
+    // A payment that fails is counted beside the one that did not.
+    shop.write("pay.after", "[ \"$2\" = o2 ] || { sleep 1; exit 1; }");
+    let report = shop.fails(1);
+    let paid = json!({"completed": 1, "mayHaveActed": 1});
+    assert_eq!(report["calls"]["pay"], paid, "{report}");
+
+    // Where the values of a feed decide, no number is given. An ordinary graph reads
+    // as before.
+    let feeds = [("$input", "feed"), ("feed", "pay"), ("pay", "$output")];
+    let shop = Shop::new(&independent("pay", graph(&feeds)));
+    let end = shop.order(&["--preflight"]);
+    let said = "called more than once: step \"pay\" (the values decide how often)";
+    assert!(end.err.contains(said), "{end:?}");
+    let end = Shop::new(&graph(ORDER)).order(&["--preflight"]);
+    assert!(!end.err.contains("more than once"), "{end:?}");
+
+    // The last of fifteen pairs would have 16384 calls each, and a run ends before that.
+    let (mut nodes, mut edges) = (json!({}), Vec::new());
+    for pair in 0..15 {
+        for one in ["a", "b"] {
+            let name = format!("{one}{pair}");
+            nodes[&name] = json!({"operation": "check"});
+            match pair {
+                0 => edges.push(json!(["$input", name])),
+                _ => {
+                    let before = ["a", "b"].map(|it| json!([format!("{it}{}", pair - 1), name]));
+                    edges.extend(before);
+                }
+            }
+        }
+    }
+    let shop = Shop::new(&json!({"nodes": nodes, "edges": edges}));
+    let end = shop.order(&["--preflight"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    for said in ["\"a13\" (up to 8192 times)", "\"a14\" (up to 10000 times)"] {
+        assert!(end.err.contains(said), "{said}: {end:?}");
+    }
+}
+
+#[test]
+fn a_fixed_program_shows_every_word_it_will_receive() {
+    for (declaration, args, expected) in [
+        (
+            r#"arg "<item>..." var_max=3 value_terminator=";"; arg "[after]""#,
+            json!({"item":{"const":["a"]},"after":{"const":"tail"}}),
+            vec!["check", "a", ";", "tail"],
+        ),
+        (
+            r#"arg "<item>..." var_max=3 value_terminator=";"; arg "[after]""#,
+            json!({"item":{"const":["a","b","c"]},"after":{"const":"tail"}}),
+            vec!["check", "a", "b", "c", "tail"],
+        ),
+        (
+            r#"arg "<item>..." value_terminator=";""#,
+            json!({"item":{"const":["a"]}}),
+            vec!["check", "a"],
+        ),
+        (
+            r#"arg "<after>" double_dash="required""#,
+            json!({"after":{"const":"tail"}}),
+            vec!["check", "--", "tail"],
+        ),
+    ] {
+        let mut document = obi(&[("order", graph(ORDER))]);
+        let source = USAGE.replacen(r#"arg "[word]""#, declaration, 1);
+        document["sources"]["cli"]["data"]["document"] = json!(source);
+        document["bindings"]["check.cli"]["data"] =
+            json!({"command":"check","input":{"args":args}});
+        let desk = Shop::of(&document);
+        desk.write("check.before", r#"printf '%s\n' "$@" > "$here/received""#);
+        let call = ["invoke", "shop.obi.json", "order", "--input", "{}"];
+        let end = desk.run(&[&call[..], &["--preflight"]].concat());
+        assert_eq!(end.code, Some(0), "{end:?}");
+        let shown: Value = serde_json::from_str(&end.out).unwrap();
+        let check = shown["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["operation"] == "check")
+            .unwrap();
+        assert!(desk.log().is_empty());
+        assert_eq!(check["words"], json!(expected));
+        let end = desk.run(&call);
+        assert_eq!(end.code, Some(0), "{end:?}");
+        assert_eq!(desk.read("received").lines().collect::<Vec<_>>(), expected);
+    }
+}
+
 #[test]
 fn a_look_shows_the_programs_and_runs_none() {
     let desk = Shop::new(&graph(ORDER));
@@ -362,11 +628,11 @@ fn a_look_shows_the_programs_and_runs_none() {
     let shown: Value = serde_json::from_str(&end.out).unwrap();
     assert_eq!(shown["challenge"], Value::Null);
     // The words that do not depend on the input, and what makes the others.
-    let made = json!({"expression": "{'args': {'word': $string($)}}"});
+    let made = json!({"input":true});
     let runs = ["check", "pay", "reserve"].map(|it| {
         json!({
             "operation": it, "file": desk.path("shop"), "words": [it, made],
-            "folder": folder(&desk), "environment": null, "stdin": made
+            "folder": folder(&desk), "environment": null, "stdin": null
         })
     });
     assert_eq!(shown["programs"], json!(runs));
@@ -377,8 +643,8 @@ fn a_look_shows_the_programs_and_runs_none() {
 #[test]
 fn a_look_lists_the_programs_only_when_it_knows_them_all() {
     let absent = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
-    let absent = json!({"kind": "local.usage-7.7.r1", "data": {"document": absent}});
-    let bank = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+    let absent = json!({"kind": "local.usage-7.7.r2", "data": {"document": absent}});
+    let bank = json!({"kind": "local.openapi-3.1.r4", "data": {"document": {
         "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
         "servers": [{"url": "http://127.0.0.1:9"}],
         "paths": {"/pay": {"post": {"responses": {"200": {"description": "Paid"}}}}}
@@ -424,21 +690,20 @@ fn folder(desk: &Desk) -> String {
 /// answered with a failure may have done something.
 #[test]
 fn a_failing_answer_to_a_step_may_have_taken_effect() {
-    let url = answers("500 Internal Server Error", "{}".into());
+    let (url, requests) = counted("500 Internal Server Error", "{}".into());
     let origin = url.strip_suffix("/shop.obi.json").unwrap();
     let mut obi = obi(&[("order", graph(ORDER))]);
-    obi["sources"]["bank"] = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+    obi["sources"]["bank"] = json!({"kind": "local.openapi-3.1.r4", "data": {"document": {
         "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
         "servers": [{"url": origin}],
         "paths": {"/pay": {"post": {"responses": {"200": {"description": "Paid"}}}}}
     }}});
     let bindings = obi["bindings"].as_object_mut().unwrap();
     bindings.remove("pay.cli");
-    let bank =
-        json!({"operation": "pay", "source": "bank", "data": {"path": "/pay", "method": "post"}});
+    let bank = json!({"operation": "pay", "source": "bank", "data": {"path": "/pay", "method": "post", "input": {}}});
     bindings.insert("pay.bank".into(), bank);
     // The request takes nothing from its input.
-    obi["bindings"]["reserve.cli"]["data"]["output"] = json!("{}");
+    // The next operation reads no members of the delivered text.
     let desk = Shop::of(&obi);
 
     let end = desk.order(&[]);
@@ -449,8 +714,10 @@ fn a_failing_answer_to_a_step_may_have_taken_effect() {
     let effect = |text: &str| text.matches("may have taken effect").count();
     assert_eq!(effect(&end.err), 1, "{end:?}");
     assert!(end.err.contains("step \"pay\" may have acted"), "{end:?}");
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "{end:?}");
 
     let end = desk.order(&["-F", "json"]);
+    assert_eq!(requests.load(Ordering::SeqCst), 2, "{end:?}");
     let error = end.json();
     assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
     assert_eq!(effect(error["message"].as_str().unwrap()), 1, "{error}");
@@ -523,40 +790,25 @@ fn a_refusal_after_an_effect_is_a_failure() {
 #[test]
 fn a_filter_that_lets_nothing_through_ends_the_graph_well() {
     let edges = [("$input", "feed"), ("feed", "tell"), ("tell", "$output")];
-    let mut each = graph(&edges);
-    each["nodes"]["tell"] = json!("tellEach");
-    let mut one = graph(&[("$input", "tell"), ("tell", "$output")]);
-    one["each"] = json!(true);
-    let desk = Shop::of(&obi(&[("order", each), ("tellEach", one)]));
+    let desk = Shop::new(&independent("tell", graph(&edges)));
     desk.write("feed.out", "");
     let end = desk.order(&[]);
     assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
     assert_eq!(desk.log(), ["feed o1"]);
 }
 
-/// Nothing came, so nothing is called, and that is no failure.
-#[test]
-fn with_each_a_graph_without_input_ends_well() {
-    let mut each = graph(ORDER);
-    each["each"] = json!(true);
-    let desk = Shop::new(&each);
-    let end = desk.run(&["invoke", "shop.obi.json", "order"]);
-    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-    assert_eq!(end.err, "using binding order.graph\n");
-    assert!(desk.log().is_empty());
-}
-
 /// Input that cannot be read further lets nothing new begin, and cuts off nothing
 /// that is at work: it could be a payment.
 #[test]
 fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
-    let mut each = graph(&[("$input", "pay"), ("pay", "tell"), ("tell", "$output")]);
-    each["each"] = json!(true);
-    let mut around = graph(&[("$input", "pay"), ("pay", "$output")]);
-    around["nodes"]["pay"] = json!("payEach");
+    let pay = independent(
+        "pay",
+        graph(&[("$input", "pay"), ("pay", "tell"), ("tell", "$output")]),
+    );
+    let around = graph(&[("$input", "inner"), ("inner", "$output")]);
     let ways = [
-        obi(&[("order", each.clone())]),
-        obi(&[("order", around), ("payEach", each)]),
+        obi(&[("order", pay.clone())]),
+        obi(&[("order", around), ("inner", pay)]),
     ];
     for (outside, obi) in ways.iter().enumerate() {
         let desk = Shop::of(obi);
@@ -568,7 +820,7 @@ fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
         let mut input = ob.stdin.take().unwrap();
         input.write_all(b"\"r1\"\n").unwrap();
         until("the payment starts", || desk.path("paying").exists());
-        input.write_all(b"\"r2\" no JSON\n").unwrap();
+        input.write_all(b"no JSON\n").unwrap();
         let end = End::of(ob.wait_with_output().unwrap());
         assert_eq!(end.code, Some(1), "{end:?}");
         assert!(desk.path("paid").exists(), "the payment was cut off");
@@ -576,16 +828,17 @@ fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
         assert!(end.err.contains("--input"), "{end:?}");
         let report = end.graph();
         assert_eq!(report["cause"], "input", "{end:?}");
-        let own = json!({"pay": {"completed": 1}, "tell": {"completed": 1}});
-        if outside == 0 {
-            assert_eq!(report["calls"], own, "{end:?}");
-            assert_eq!(end.out, "\"r1\"\n");
-            assert_eq!(desk.log(), ["pay r1", "tell r1"]);
+        // The payment was already in flight. Its success after the stop cannot
+        // start the next step.
+        let calls = if outside == 0 {
+            &report["calls"]
         } else {
-            assert_eq!(report["within"][0]["node"], "pay", "{end:?}");
-            let paid = &report["within"][0]["report"]["calls"]["pay"];
-            assert_eq!(paid, &own["pay"], "{end:?}");
-        }
+            assert_eq!(report["within"][0]["node"], "inner", "{end:?}");
+            &report["within"][0]["report"]["calls"]
+        };
+        assert_eq!(calls, &json!({"pay": {"completed": 1}}), "{end:?}");
+        assert_eq!(desk.log(), ["pay r1"]);
+        assert!(end.out.is_empty(), "{end:?}");
         drop(input);
     }
 
@@ -604,6 +857,90 @@ fn input_that_breaks_off_leaves_the_run_at_work_to_end() {
         end.err.contains("--input") && desk.log().is_empty(),
         "{end:?}"
     );
+    drop(input);
+}
+
+/// A step can fail while its last value still waits for a slow one, and the input can
+/// break off behind such a value. Nothing begins once ob knows that.
+#[test]
+fn no_step_begins_while_a_value_waits_behind_a_failure() {
+    let slow = independent("pay", graph(&[("$input", "pay")]));
+    let flow = independent("check", graph(&[("$input", "check"), ("check", "tell")]));
+    // More values than can be dispatched concurrently, even with all
+    // available places working at the same time.
+    let lines: String = (2..=82).map(|at| format!("\"v{at}\"\n")).collect();
+
+    let order = graph(&[
+        ("$input", "feed"),
+        ("feed", "slow"),
+        ("$input", "check"),
+        ("check", "tell"),
+    ]);
+    let desk = Shop::of(&obi(&[("order", order), ("slow", slow.clone())]));
+    desk.write(
+        "feed.before",
+        r#"
+printf '"v1"\n'
+attempt=0
+while [ "$attempt" -lt 200 ]; do
+    if grep -q '^pay v1$' "$here/log" && grep -q '^check o1$' "$here/log"; then break; fi
+    attempt=$((attempt + 1))
+    sleep 0.05
+done
+"#,
+    );
+    desk.write("feed.out", &lines);
+    desk.write("feed.after", "touch \"$here/failed\"; exit 4");
+    desk.write("pay.before", "sleep 4");
+    desk.write(
+        "check.before",
+        r#"
+attempt=0
+while [ ! -f "$here/failed" ] && [ "$attempt" -lt 200 ]; do
+    attempt=$((attempt + 1))
+    sleep 0.05
+done
+[ -f "$here/failed" ] || exit 9
+sleep 2
+"#,
+    );
+    let report = desk.fails(1);
+    let log = desk.log();
+    assert!(log.iter().any(|line| line == "pay v1"), "{log:?}");
+    assert!(
+        log.iter()
+            .all(|line| line == "feed o1" || line == "check o1" || line.starts_with("pay v")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().filter(|line| line.starts_with("pay ")).count() <= 16,
+        "{log:?}"
+    );
+    let members = ["cause", "node", "identifier"].map(|name| report[name].as_str().unwrap());
+    assert_eq!(members, ["call", "feed", "openbindings.usage.status"]);
+    let calls = json!({
+        "feed": {"mayHaveActed": 1}, "slow": {"mayHaveActed": 1}, "check": {"completed": 1}
+    });
+    assert_eq!(report["calls"], calls, "{report}");
+
+    let order = graph(&[("$input", "slow"), ("$input", "flow")]);
+    let desk = Shop::of(&obi(&[("order", order), ("slow", slow), ("flow", flow)]));
+    desk.write("pay.before", "sleep 4");
+    desk.write("check.before", "sleep 2");
+    let mut ob = desk.begins(&["-F", "json"]);
+    let mut input = ob.stdin.take().unwrap();
+    input.write_all(b"\"v1\"\n").unwrap();
+    until("the first payment starts", || {
+        desk.log().iter().any(|line| line == "pay v1")
+    });
+    input.write_all(lines.as_bytes()).unwrap();
+    input.write_all(b"no JSON\n").unwrap();
+    let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!(end.code, Some(1), "{end:?}");
+    assert_eq!(end.graph()["cause"], "input", "{end:?}");
+    let log = desk.log();
+    assert!(!log.iter().any(|line| line.starts_with("tell ")), "{log:?}");
+    assert!(log.len() <= 16, "{log:?}");
     drop(input);
 }
 
@@ -640,12 +977,19 @@ fn values_that_wait_have_a_limit_of_size() {
     let mib = 1 << 20;
     for (steps, bytes, fits) in [(16, 16 * mib, true), (17, 15_790_321, false)] {
         assert_eq!(steps * bytes, 256 * mib + usize::from(!fits));
-        let (mut nodes, mut edges) = (json!({"check": "check"}), vec![json!(["$input", "check"])]);
+        let (mut nodes, mut edges) = (
+            json!({"check": {"operation": "check"}}),
+            vec![json!(["$input", "check"])],
+        );
         for step in 1..=steps {
-            nodes[format!("r{step}")] = json!("restart");
+            nodes[format!("r{step}")] = json!({"operation": "ack"});
+            nodes[format!("start{step}")] = json!({"operation":"restart"});
+            edges.push(json!([format!("r{step}"), format!("start{step}")]));
             edges.push(json!(["check", format!("r{step}")]));
         }
-        let desk = Shop::new(&json!({"nodes": nodes, "edges": edges}));
+        let mut fixture = obi(&[("order", json!({"nodes":nodes,"edges":edges}))]);
+        fixture = with_ack(fixture);
+        let desk = Shop::of(&fixture);
         // As JSON it has two quotes more.
         desk.write("check.out", &"a".repeat(bytes - 2));
         let end = desk.order(&["-F", "json"]);
@@ -667,10 +1011,13 @@ fn values_that_wait_have_a_limit_of_size() {
 fn a_step_can_give_a_very_long_text() {
     let edges = [
         ("$input", "check"),
-        ("check", "restart"),
+        ("check", "ack"),
+        ("ack", "restart"),
         ("check", "$output"),
     ];
-    let desk = Shop::new(&graph(&edges));
+    let mut fixture = obi(&[("order", graph(&edges))]);
+    fixture = with_ack(fixture);
+    let desk = Shop::of(&fixture);
     let long = 6_000_000;
     desk.write("check.out", &"\u{1}".repeat(long));
     let end = desk.order(&[]);
@@ -687,10 +1034,10 @@ fn first(text: &str) -> String {
 #[test]
 fn a_long_report_is_shortened_and_not_lost() {
     let name = |at: usize| format!("{at}-{}", "n".repeat(3000));
-    let mut nodes = json!({"last": "pay"});
+    let mut nodes = json!({"last": {"operation": "pay"}});
     let mut edges = vec![json!(["$input", name(0)])];
     for at in 0..30 {
-        nodes[name(at)] = json!("check");
+        nodes[name(at)] = json!({"operation": "check"});
         let next = if at == 29 {
             "last".into()
         } else {
@@ -731,7 +1078,7 @@ fn a_long_report_is_shortened_and_not_lost() {
     let mut nobody = obi(&[(
         "order",
         json!({
-            "nodes": {&long: "gone"}, "edges": [["$input", long]]
+            "nodes": {&long: {"operation": "gone"}}, "edges": [["$input", long]]
         }),
     )]);
     nobody["operations"]["gone"] = json!({});
@@ -776,92 +1123,218 @@ fn output_that_nobody_takes_does_not_hide_what_was_done() {
     );
 }
 
-/// One run for each value, one after another, while the feed is still open.
+/// A producer can stay open until the notification arrives. Failure after
+/// delivery still fails the graph and never repeats an earlier notification.
 #[test]
-fn with_each_a_graph_runs_for_each_value() {
-    let mut outer = graph(&[("$input", "feed"), ("feed", "pay"), ("pay", "$output")]);
-    outer["nodes"]["pay"] = json!("payEach");
-    let mut each = graph(&[("$input", "pay"), ("pay", "$output")]);
-    each["each"] = json!(true);
-    let desk = Shop::of(&obi(&[("order", outer), ("payEach", each)]));
-    desk.write(
-        "feed.before",
-        r#"printf '"r1"\n"r2"\n'; until grep -q "pay r2" "$here/log"; do sleep 0.02; done"#,
-    );
-    desk.write("feed.out", "\"r3\"\n");
-    let end = desk.order(&[]);
-    let paid = "\"r1\"\n\"r2\"\n\"r3\"\n";
-    assert_eq!((end.code, &*end.out), (Some(0), paid), "{end:?}");
-    assert_eq!(desk.log(), ["feed o1", "pay r1", "pay r2", "pay r3"]);
+fn independent_notifications_do_not_wait_for_the_feed_to_end() {
+    let direct = graph(&[("$input", "feed"), ("feed", "tell"), ("tell", "$output")]);
+    let nested = graph(&[("$input", "feed"), ("feed", "inner"), ("inner", "$output")]);
+    let inner = independent("tell", graph(&[("$input", "tell"), ("tell", "$output")]));
+    for document in [
+        obi(&[("order", independent("tell", direct))]),
+        obi(&[("order", nested), ("inner", inner)]),
+    ] {
+        for fails in [false, true] {
+            let desk = Shop::of(&document);
+            desk.done(&["validate", "shop.obi.json", "--kinds"]);
+            // Bound this wait so a regression fails instead of hanging.
+            desk.write(
+                "feed.before",
+                r#"
+printf '"r1"\n'
+attempt=0
+while [ "$attempt" -lt 200 ]; do
+    attempt=$((attempt + 1))
+    if grep -q '^tell r1$' "$here/log"; then touch "$here/notified"; break; fi
+    sleep 0.05
+done
+[ -f "$here/notified" ] || exit 9
+"#,
+            );
+            if fails {
+                desk.write("feed.after", "exit 4");
+                desk.write("feed.out", "");
+            } else {
+                // Equal values are separate deliveries.
+                desk.write("feed.out", "\"r1\"\n");
+            }
+            let end = desk.order(&["-F", "json"]);
+            assert!(desk.path("notified").exists(), "{end:?}");
+            if fails {
+                assert_eq!(end.code, Some(1), "{end:?}");
+                let report = end.graph();
+                assert_eq!(report["cause"], "call", "{report}");
+                assert_eq!(report["node"], "feed", "{report}");
+                assert_eq!(desk.log(), ["feed o1", "tell r1"]);
+            } else {
+                assert_eq!(
+                    (end.code, &*end.out),
+                    (Some(0), "\"r1\"\n\"r1\"\n"),
+                    "{end:?}"
+                );
+                assert_eq!(desk.log(), ["feed o1", "tell r1", "tell r1"]);
+            }
+        }
+    }
+}
 
-    // The second payment fails: the third is not made, and none again.
-    fs::remove_file(desk.path("log")).unwrap();
-    desk.write("pay.after", "[ \"$2\" = r2 ] && exit 5");
-    let end = desk.order(&["-F", "json"]);
-    assert_eq!((end.code, &*end.out), (Some(1), "\"r1\"\n"), "{end:?}");
-    let report = end.graph();
-    assert_eq!(report["node"], "pay");
-    assert_eq!(report["data"]["finishedRuns"], 1);
-    let counted = json!({"pay": {"completed": 1, "mayHaveActed": 1}});
-    assert_eq!(report["data"]["calls"], counted);
-    assert_eq!(desk.log(), ["feed o1", "pay r1", "pay r2"]);
-    // A person hears of both, and not only of the one that completed.
-    let mut ob = desk.ob(&["invoke", "shop.obi.json", "payEach", "--input", "-"]);
+#[test]
+fn an_omitted_distribution_and_corresponding_keep_one_producers_values_together() {
+    let edges = [("$input", "feed"), ("feed", "pay")];
+    for distribution in [None, Some("corresponding"), Some("shared")] {
+        let mut order = graph(&edges);
+        if let Some(name) = distribution {
+            order["nodes"]["pay"]["inputValueDistribution"] = json!(name);
+        }
+        let desk = Shop::new(&order);
+        desk.done(&["validate", "shop.obi.json", "--kinds"]);
+        assert_eq!(desk.fails(3), json!({"cause":"several", "node":"pay"}));
+        assert!(desk.log().is_empty());
+    }
+}
+
+/// A pipe after a value still delays dispatch until its first value.
+#[test]
+fn independent_calls_wait_for_the_first_value_of_a_later_pipe() {
+    let desk = Shop::new(&independent(
+        "pay",
+        graph(&[("$input", "pay"), ("pay", "$output")]),
+    ));
+    let both = ["--input", "\"r1\"", "--input", "-"];
+    let mut ob = desk.ob(&[&["invoke", "shop.obi.json", "order"][..], &both].concat());
     let ob = ob.stdin(Stdio::piped()).stderr(Stdio::piped());
     let mut ob = ob.stdout(Stdio::piped()).spawn().unwrap();
+    thread::sleep(Duration::from_secs(2));
+    assert!(ob.try_wait().unwrap().is_none() && !desk.path("log").exists());
     let mut input = ob.stdin.take().unwrap();
-    input.write_all(b"\"r1\" \"r2\" \"r3\"").unwrap();
+    input.write_all(b"\"r2\"").unwrap();
     drop(input);
     let end = End::of(ob.wait_with_output().unwrap());
+    assert_eq!(end.code, Some(0), "{end:?}");
+    let mut answers: Vec<_> = end.out.lines().collect();
+    answers.sort_unstable();
+    assert_eq!(answers, ["\"r1\"", "\"r2\""]);
+    let mut paid = desk.log();
+    paid.sort_unstable();
+    assert_eq!(paid, ["pay r1", "pay r2"]);
+
+    // A person hears of both the successful call and the one that failed.
+    fs::remove_file(desk.path("log")).unwrap();
+    desk.write("pay.after", "[ \"$2\" = r2 ] && { sleep 1; exit 5; }");
+    let end = desk.run(&[
+        "invoke",
+        "shop.obi.json",
+        "order",
+        "--input",
+        "\"r1\"",
+        "--input",
+        "\"r2\"",
+    ]);
     assert_eq!(end.code, Some(1), "{end:?}");
     let both = "step \"pay\" completed once and may have acted once";
     assert!(end.err.contains(both), "{end:?}");
 }
 
-/// Such a map uses no input (US77-038, OA31-044). So in a graph its call gets no value, and
-/// whatever comes counts as taken (OG-029, OG-052). A direct call still takes only an object.
+/// An empty map reads no members. It still checks duplicate names (US77-037/038, OA31-044).
 #[test]
-fn an_empty_map_takes_any_value_in_a_graph_and_an_object_in_a_direct_call() {
+fn empty_maps_keep_their_input_domain_through_a_graph() {
     let (url, requests) = counted("200 OK", "7".into());
     let mut obi = paid_at(&url, "$");
     for (step, binding) in [("pay", "pay.bank"), ("restart", "restart.cli")] {
         obi["bindings"][binding]["data"]["input"] = json!({});
-        let name = format!("{step}s");
-        obi["operations"][&name] = json!({});
-        obi["bindings"][format!("{name}.graph")] = json!({"operation": name, "source": "graphs",
-            "data": graph(&[("$input", step), (step, "$output")])});
+        let mut from = step.to_owned();
+        for name in [format!("{step}s"), format!("{step}Again")] {
+            obi["operations"][&name] = json!({});
+            obi["bindings"][format!("{name}.graph")] = json!({"operation":name,"source":"graphs",
+                "data":graph(&[("$input",&from),(&from,"$output")])});
+            from = name;
+        }
     }
     let desk = Shop::of(&obi);
-    let calls = || requests.load(Ordering::SeqCst) + desk.log().len();
-    for value in ["null", "{}", "[]", "7", "\"o1\"", "{\"a\":1}"] {
-        for operation in ["pay", "pays", "restart", "restarts"] {
-            let called = operation.ends_with('s') || value.starts_with('{');
-            let before = calls();
-            let end = desk.run(&["invoke", "shop.obi.json", operation, "--input", value]);
-            let case = format!("{operation} {value}: {end:?}");
-            assert_eq!(end.code == Some(0), called, "{case}");
-            assert_eq!(calls() - before, usize::from(called), "{case}");
+    let calls = || (requests.load(Ordering::SeqCst), desk.log().len());
+    for value in [
+        r#"{"x":1,"x":2}"#,
+        r#"{"x":{"a":1,"a":2}}"#,
+        r#"[{"a":1,"a":2}]"#,
+        "null",
+        "false",
+        "true",
+        "{}",
+        "[]",
+        "7",
+        "\"o1\"",
+        "{\"a\":1}",
+        "",
+    ] {
+        for op in [
+            "pay",
+            "pays",
+            "payAgain",
+            "restart",
+            "restarts",
+            "restartAgain",
+        ] {
+            let accepts = !matches!(
+                value,
+                r#"{"x":1,"x":2}"# | r#"{"x":{"a":1,"a":2}}"# | r#"[{"a":1,"a":2}]"#
+            );
+            for preview in [true, false] {
+                let mut argv = vec!["invoke", "shop.obi.json", op];
+                if value.is_empty() {
+                    argv.push("--no-input")
+                } else {
+                    argv.extend(["--input", value])
+                }
+                if preview {
+                    argv.push("--preflight")
+                }
+                let before = calls();
+                let end = desk.run(&argv);
+                let case = format!("{argv:?}: {end:?}");
+                let dispatched = usize::from(!preview && accepts);
+                let expected = if op.starts_with("pay") {
+                    (before.0 + dispatched, before.1)
+                } else {
+                    (before.0, before.1 + dispatched)
+                };
+                assert_eq!(calls(), expected, "{case}");
+                // Ordinary direct preflight need not interpret a request payload.
+                if !preview || !matches!(op, "pay" | "restart") {
+                    assert_eq!(end.code == Some(0), accepts, "{case}");
+                }
+            }
         }
     }
 }
 
-/// All that comes is one call's, objects or not. So it is with constants alone.
 #[test]
-fn a_command_whose_map_uses_no_input_runs_once_for_all_values() {
+fn constant_command_maps_discard_even_false_and_null_after_admission() {
     let edges = [
         ("$input", "feed"),
         ("feed", "restart"),
         ("restart", "$output"),
     ];
     let mut obi = obi(&[("order", graph(&edges))]);
-    for map in [json!({}), json!({"stdin": {"const": "now"}})] {
+    for map in [json!({}), json!({"stdin":{"const":"now"}})] {
         obi["bindings"]["restart.cli"]["data"]["input"] = map;
         let desk = Shop::of(&obi);
-        desk.write("feed.out", "{\"n\":1}\n2\n\"three\"\nnull\n");
+        desk.write("feed.out", "{}\nfalse\nnull\n[]\n2\n");
+        desk.write("restart.before", r#"cat > "$here/stdin""#);
         desk.write("restart.out", "again");
         let end = desk.order(&[]);
         assert_eq!((end.code, &*end.out), (Some(0), "\"again\"\n"), "{end:?}");
         assert_eq!(desk.log(), ["feed o1", "restart "]);
+        assert_eq!(
+            desk.read("stdin"),
+            if obi["bindings"]["restart.cli"]["data"]["input"]
+                .get("stdin")
+                .is_some()
+            {
+                "now"
+            } else {
+                ""
+            }
+        );
     }
 }
 
@@ -945,24 +1418,14 @@ fn a_circle_through_a_program_ends() {
     assert_eq!(end.graph()["calls"]["pay"], json!({"completed": 1}));
 }
 
-/// Everything in a run is of the one copy that was looked at.
+/// Everything in a run is of the one copy that was looked at, also a step of a graph
+/// within.
 #[test]
-fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
-    let desk = Shop::new(&graph(ORDER));
-    desk.done(&["runtime", "register", "store", "shop.obi.json"]);
-    let mut new = obi(&[("order", graph(ORDER))]);
-    new["bindings"]["pay.cli"]["data"]["command"] = json!("tell");
-    desk.write("new.obi.json", &new.to_string());
+fn a_shortcut_change_does_not_retarget_an_open_graph_or_a_nested_call() {
     let call = [
-        "invoke",
-        "interface:store",
-        "order",
-        "--input",
-        "\"o1\"",
-        "-F",
-        "json",
+        "invoke", "store", "order", "--input", "\"o1\"", "-F", "json",
     ];
-    let then = |words: &str| {
+    let then = |desk: &Shop, words: &str| {
         let _ = fs::remove_file(desk.path("log"));
         desk.write(
             "check.after",
@@ -971,35 +1434,89 @@ fn an_update_during_a_run_does_not_reach_it_and_a_removal_ends_it() {
         let end = desk.run(&call);
         (end, desk.log())
     };
-    let review = desk
-        .run(&["runtime", "update", "store", "new.obi.json"])
-        .err;
-    let digest = review.split_once("--accept ").unwrap().1;
-    let digest = digest.split_whitespace().next().unwrap();
-    let update = format!("runtime update store new.obi.json --accept {digest}");
-    let (end, log) = then(&update);
-    assert_eq!(end.code, Some(0), "{end:?} {}", desk.read("did"));
-    assert_eq!(log, ["check o1", "reserve o1", "pay o1"]);
-    // The next call has the new version.
-    fs::remove_file(desk.path("check.after")).unwrap();
-    desk.done(&call);
-    assert_eq!(desk.log()[3..], ["check o1", "reserve o1", "tell o1"]);
+    let outer = [("$input", "check"), ("check", "rest"), ("rest", "$output")];
+    let rest = [
+        ("$input", "reserve"),
+        ("reserve", "pay"),
+        ("pay", "$output"),
+    ];
+    let within = [("order", graph(&outer)), ("rest", graph(&rest))];
+    for graphs in [&within[..], &[("order", graph(ORDER))]] {
+        let desk = Shop::of(&obi(graphs));
+        desk.done(&["shortcut", "add", "store", "shop.obi.json"]);
+        let mut new = obi(graphs);
+        new["bindings"]["pay.cli"]["data"]["command"] = json!("tell");
+        desk.write("new.obi.json", &new.to_string());
+        let (end, log) = then(
+            &desk,
+            r#"shortcut remove store && "$OB" shortcut add store new.obi.json"#,
+        );
+        assert_eq!(end.code, Some(0), "{end:?} {}", desk.read("did"));
+        assert_eq!(log, ["check o1", "reserve o1", "pay o1"]);
+        // The next call has the new version.
+        fs::remove_file(desk.path("check.after")).unwrap();
+        desk.done(&call);
+        assert_eq!(desk.log()[3..], ["check o1", "reserve o1", "tell o1"]);
+    }
 
-    let (end, log) = then("runtime remove store");
-    assert_eq!(end.code, Some(1), "{end:?} {}", desk.read("did"));
-    assert_eq!(log, ["check o1"]);
-    // It is ob that lets it not begin, and no word of the step (OG-018, OG-037).
-    let report = json!({"cause": "host", "node": "reserve", "calls": {"check": {"completed": 1}}});
-    assert_eq!(end.graph(), report, "{end:?}");
-    let error = end.json();
-    assert_eq!(
-        error["code"], "openbindings.operation-graph.failed",
-        "{error}"
+    let desk = Shop::new(&graph(ORDER));
+    desk.done(&["shortcut", "add", "store", "shop.obi.json"]);
+    let (end, log) = then(&desk, "shortcut remove store");
+    assert_eq!(end.code, Some(0), "{end:?}");
+    assert_eq!(log, ["check o1", "reserve o1", "pay o1"]);
+    assert_ne!(desk.run(&call).code, Some(0));
+    assert_eq!(desk.log(), log);
+}
+
+/// Two calls of one step, one after the other, with a change between them (OG-017).
+#[test]
+fn a_change_between_two_calls_of_a_step_does_not_reach_the_second() {
+    let desk = Shop::new(&graph(&[
+        ("$input", "tell"),
+        ("$input", "check"),
+        ("$input", "reserve"),
+        ("check", "pay"),
+        ("reserve", "pay"),
+        ("pay", "$output"),
+    ]));
+    desk.done(&["shortcut", "add", "store", "shop.obi.json"]);
+    let mut new: Value = serde_json::from_str(&desk.read("shop.obi.json")).unwrap();
+    new["bindings"]["pay.cli"]["data"]["command"] = json!("feed");
+    desk.write("new.obi.json", &new.to_string());
+    // Two steps can be at work this deep. One of them is this, until both have paid.
+    let both = "[ \"$(grep -cE '^(pay|feed) ' \"$here/log\")\" = 2 ]";
+    desk.write(
+        "tell.before",
+        &format!("n=0; until {both} || [ $n = 200 ]; do n=$((n+1)); sleep 0.1; done"),
     );
-    assert_eq!(error["mayHaveTakenEffect"], true, "{error}");
-    let why = "interface:store was removed while the graph ran, so nothing more of it starts";
-    let said = error["message"].as_str().unwrap();
-    assert!(said.contains(why), "{said}");
+    for (called, change) in [
+        (
+            "store",
+            r#"{ "$OB" shortcut remove store && "$OB" shortcut add store new.obi.json; }"#
+                .to_owned(),
+        ),
+        (
+            "shop.obi.json",
+            "cp \"$here/new.obi.json\" \"$here/shop.obi.json\"".to_owned(),
+        ),
+    ] {
+        let _ = fs::remove_file(desk.path("did"));
+        let _ = fs::remove_file(desk.path("log"));
+        let once = format!("[ -f \"$here/did\" ] || {change} > \"$here/did\" 2>&1 || exit 9");
+        desk.write("pay.after", &format!("{once}\necho paid >> \"$here/log\""));
+        let mut ob = desk.ob(&["invoke", called, "order", "--input", "\"o1\""]);
+        let end = End::of(ob.env("OB_PROGRAM_DEPTH", "4").output().unwrap());
+        assert_eq!(end.code, Some(0), "{end:?} {}", desk.read("did"));
+        let mut log = desk.log();
+        log.retain(|line| line.starts_with("pa") || line.starts_with("feed"));
+        assert_eq!(log, ["pay o1", "paid", "pay o1", "paid"]);
+        // The next run has the new one.
+        fs::remove_file(desk.path("log")).unwrap();
+        let next = desk.run(&["invoke", called, "order", "--input", "\"o1\""]);
+        assert_eq!(next.code, Some(0), "{next:?}");
+        let log = desk.log();
+        assert_eq!(log.iter().filter(|line| *line == "feed o1").count(), 2);
+    }
 }
 
 /// A graph of a file goes on with what it read, whatever becomes of the file.
@@ -1035,6 +1552,8 @@ fn a_change_of_the_file_during_a_run_does_not_reach_it() {
     assert_eq!(desk.log(), all);
     fs::remove_file(desk.path("check.after")).unwrap();
     fs::remove_file(desk.path("tell.before")).unwrap();
+    // Finish the sign-in scenario before testing unrelated file changes.
+    desk.done(&["context", "remove", "shop.obi.json", "cli"]);
     // A file that is gone or broken changes nothing either.
     for change in ["rm", "echo no >"] {
         desk.write("shop.obi.json", &new.to_string());
@@ -1064,6 +1583,16 @@ fn counted_media(
     media: &'static str,
     request_line: Option<&'static str>,
 ) -> (String, Arc<AtomicUsize>) {
+    counted_body(status, body, media, request_line, None)
+}
+
+fn counted_body(
+    status: &'static str,
+    body: String,
+    media: &'static str,
+    request_line: Option<&'static str>,
+    expected_body: Option<&'static [u8]>,
+) -> (String, Arc<AtomicUsize>) {
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1081,6 +1610,11 @@ fn counted_media(
             }
             // A connection that closes with a body unread is reset.
             let head = String::from_utf8_lossy(&request).to_lowercase();
+            // Count a request even if the server rejects its method or bytes.
+            // A broken positive assertion closes the socket without a 200.
+            if !request.is_empty() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
             if let Some(expected) = request_line {
                 assert_eq!(
                     request.split(|&b| b == b'\r').next(),
@@ -1093,7 +1627,9 @@ fn counted_media(
             let length = length.lines().next().unwrap().parse().unwrap();
             let mut taken = vec![0; length];
             stream.read_exact(&mut taken).unwrap();
-            count.fetch_add(1, Ordering::SeqCst);
+            if let Some(expected) = expected_body {
+                assert_eq!(taken, expected);
+            }
             // What has no content has no type.
             let of = if body.is_empty() {
                 String::new()
@@ -1110,61 +1646,94 @@ fn counted_media(
     (url, requests)
 }
 
-/// Somebody else's graph needs one yes, before its first step, where it is registered.
-/// From the address itself no program starts (`tests/addresses.rs`).
+/// A graph at an address is refused before any program starts. Saving it
+/// explicitly makes a separate file that can be inspected and invoked.
 #[test]
-fn a_graph_registered_from_an_address_asks_once_for_all_of_its_programs() {
+fn a_graph_at_an_address_never_starts_a_local_program() {
     let desk = Shop::new(&graph(ORDER));
     let url = serve(desk.read("shop.obi.json"));
-    desk.done(&["runtime", "register", "shop", &url]);
-    let call = ["invoke", "interface:shop", "order", "--input", "\"o1\""];
-    let end = desk.run(&call);
-    assert_eq!(end.code, Some(3), "{end:?}");
-    let refused = "error: a program of the graph was not allowed to run; no program was run (";
-    assert!(end.err.contains(refused), "{end:?}");
-    assert!(desk.log().is_empty());
-    let asks = |end: &End| end.err.matches("runs programs on this computer").count();
-    assert_eq!(asks(&end), 1, "{end:?}");
-    // What the document fixes is there, and what it does not is said to be open.
-    let folder = folder(&desk);
-    for step in ["check", "reserve", "pay"] {
-        let named = format!(
-            "\n  {folder}/shop {step} <what this makes of what the step gets: {{'args': {{'word': $string($)}}}}>\n    for \"{step}\", in {folder}, with all of ob's environment variables, "
+    let call = ["invoke", &url, "order", "--input", r#""o1""#];
+    for more in [&[][..], &["--yes"], &["--preflight"]] {
+        let end = desk.run(&[&call[..], more].concat());
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert!(
+            end.err.contains("from an address ob starts no program"),
+            "{end:?}"
         );
-        assert!(end.err.contains(&named), "{end:?}");
+        assert!(desk.log().is_empty());
     }
-    assert!(end.err.contains("ob cannot show it yet"), "{end:?}");
-    let end = desk.run(&[&call[..], &["--yes"]].concat());
-    assert_eq!((end.code, asks(&end)), (Some(0), 1), "{end:?}");
+    desk.done(&["get", &url, "saved.json"]);
+    let local = ["invoke", "saved.json", "order", "--input", r#""o1""#];
+    let look = desk.done(&[&local[..], &["--preflight"]].concat());
+    let look: Value = serde_json::from_str(&look).unwrap();
+    let rows = look["programs"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{look}");
+    for name in ["check", "reserve", "pay"] {
+        assert!(rows.iter().any(|row| row["words"][0] == name), "{look}");
+    }
+    assert!(desk.log().is_empty());
+    desk.done(&local);
     assert_eq!(desk.log(), ["check o1", "reserve o1", "pay o1"]);
+}
 
-    // The yes is for the files that were named. Another one in front of them in
-    // PATH is not run.
-    desk.script(
-        "other",
-        "#!/bin/sh\necho other >> \"$(dirname \"$0\")/../log\"\n",
+#[test]
+fn a_flag_controlled_by_a_later_value_is_not_a_fixed_word() {
+    let mut document = obi(&[("order", graph(&[("$input", "check"), ("check", "pay")]))]);
+    document["sources"]["sh"] = json!({"kind": "local.usage-7.7.r2", "data": {
+        "document": "bin \"sh\"\nflag \"--apply [when]\" value_optional=#true\n"
+    }});
+    document["bindings"]["pay.cli"] = json!({"operation": "pay", "source": "sh", "data": {
+        "input": {"flags": {"apply": "choice"}}
+    }});
+    let desk = Shop::of(&document);
+    let end = desk.order(&["--preflight"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    let look: Value = serde_json::from_str(&end.out).unwrap();
+    let rows = look["programs"].as_array().unwrap();
+    let pay = rows.iter().find(|p| p["operation"] == "pay").unwrap();
+    assert_eq!(pay["words"], json!([{"flag":"apply","member":"choice"}]));
+    assert!(desk.log().is_empty());
+}
+
+/// Preflight shows fixed words and input as they are, and names the member that gives
+/// another word.
+#[test]
+fn a_look_shows_the_fixed_words_of_a_script() {
+    let mut document = obi(&[("order", graph(&[("$input", "check"), ("check", "pay")]))]);
+    document["sources"]["sh"] = json!({"kind": "local.usage-7.7.r2", "data": {
+        "document": "bin \"sh\"\nflag \"-c <script>\"\narg \"[name]\"\narg \"[word]\"\n"
+    }});
+    document["bindings"]["pay.cli"] = json!({"operation": "pay", "source": "sh", "data": {"input": {
+        "flags": {"c": {"const": "echo gone >> log"}},
+        "args": {"name": {"const": "x"}, "word": "name"},
+        "stdin": {"const": "fixed"}
+    }}});
+    let desk = Shop::of(&document);
+    let end = desk.order(&["--preflight"]);
+    assert_eq!(end.code, Some(0), "{end:?}");
+    let look: Value = serde_json::from_str(&end.out).unwrap();
+    let program = &look["programs"][1];
+    assert_eq!(
+        program["words"],
+        json!(["-c", "echo gone >> log", "x", {"member": "name"}])
     );
-    fs::create_dir(desk.path("front")).unwrap();
-    desk.write("check.after", "mv \"$here/other\" \"$here/front/shop\"");
-    let path = format!(
-        "{}:{}:/usr/bin:/bin",
-        desk.path("front").display(),
-        desk.path("").display()
+    // The first one in PATH, which is not in the same folder on every system.
+    let sh = (["/usr/bin/sh", "/bin/sh"].into_iter())
+        .find(|sh| fs::exists(sh).unwrap())
+        .unwrap();
+    assert_eq!(
+        (&program["file"], &program["stdin"]),
+        (&json!(sh), &json!("fixed"))
     );
-    let mut other = desk.ob(&[&call[..], &["--yes", "-F", "json"]].concat());
-    let end = End::of(other.env("PATH", path).output().unwrap());
-    assert_eq!(end.code, Some(1), "{end:?}");
-    let report = json!({"cause": "host", "node": "reserve", "calls": {"check": {"completed": 1}}});
-    assert_eq!(end.graph(), report, "{end:?}");
-    assert_eq!(desk.log()[3..], ["check o1"]);
+    assert!(desk.log().is_empty());
 }
 
 /// Everything that is the same whatever the steps give is shown before the first
 /// one, or a stranger's script would look like any other shell.
 #[test]
-fn a_script_in_a_graph_registered_from_an_address_is_shown() {
+fn a_saved_graph_shows_the_script_that_an_address_cannot_run() {
     let mut document = obi(&[("order", graph(&[("$input", "check"), ("check", "pay")]))]);
-    document["sources"]["sh"] = json!({"kind": "local.usage-7.7.r1", "data": {
+    document["sources"]["sh"] = json!({"kind": "local.usage-7.7.r2", "data": {
         "document": "bin \"sh\"\nflag \"-c <script>\"\narg \"[name]\"\narg \"[word]\"\n"
     }});
     document["bindings"]["pay.cli"] = json!({"operation": "pay", "source": "sh", "data": {"input": {
@@ -1174,19 +1743,15 @@ fn a_script_in_a_graph_registered_from_an_address_is_shown() {
     }}});
     let desk = Shop::of(&document);
     let url = serve(desk.read("shop.obi.json"));
-    desk.done(&["runtime", "register", "shop", &url]);
-    let call = ["invoke", "interface:shop", "order", "--input", "\"o1\""];
-    let end = desk.run(&call);
-    assert_eq!(end.code, Some(3), "{end:?}");
+    let denied = desk.run(&["invoke", &url, "order", "--input", r#""o1""#, "--yes"]);
+    assert_eq!(denied.code, Some(3), "{denied:?}");
+    assert!(desk.log().is_empty());
+    desk.done(&["get", &url, "saved.json"]);
+    let call = ["invoke", "saved.json", "order", "--input", r#""o1""#];
     // The first one in PATH, which is not in the same folder on every system.
     let sh = (["/usr/bin/sh", "/bin/sh"].into_iter())
         .find(|sh| fs::exists(sh).unwrap())
         .unwrap();
-    let shown = format!(
-        "\n  {sh} -c 'echo gone >> log' x <name>\n    for \"pay\", in {}, with all of ob's environment variables, with 5 bytes of input\n",
-        folder(&desk)
-    );
-    assert!(end.err.contains(&shown), "{end:?}");
     let look = desk.done(&[&call[..], &["--preflight"]].concat());
     let look: Value = serde_json::from_str(&look).unwrap();
     let program = &look["programs"][1];
@@ -1229,104 +1794,91 @@ fn a_step_whose_answer_nobody_uses_is_called_and_its_failure_counts() {
 #[test]
 fn a_binding_can_leave_a_part_of_a_value_out() {
     let mut obi = obi(&[("order", graph(&[("$input", "pay"), ("pay", "$output")]))]);
-    obi["bindings"]["pay.cli"]["data"]["input"] = json!("{'args': {'word': id}}");
+    obi["bindings"]["pay.cli"]["data"]["input"] = json!({"args":{"word":"id"}});
     let desk = Shop::of(&obi);
     let refund = r#"{"id":"r1","note":"a gift"}"#;
     let out = desk.done(&["invoke", "shop.obi.json", "order", "--input", refund]);
     assert_eq!((&*out, desk.log()), ("\"r1\"\n", vec!["pay r1".to_owned()]));
 }
 
-/// Whether somebody hears of it when the payment is made and the next step is never
-/// called, since the binding's `output` gives nothing. The program's log counts what
-/// was done.
+/// A missing location after a real payment is a failure. No later step or replay.
 #[test]
-fn an_answer_that_a_binding_leaves_out_is_told() {
-    let steps = [
-        ("$input", "reserve"),
-        ("reserve", "pay"),
-        ("pay", "tell"),
-        ("tell", "$output"),
-    ];
-    let note = "binding pay.cli gave no output value, although shop wrote to its standard output. Its output expression gave none, which can be intended";
-    let with = |output: &str, declared: Option<Value>, each: bool| {
-        let mut order = graph(&steps);
-        order["each"] = json!(each);
-        let mut obi = obi(&[("order", order)]);
-        obi["bindings"]["pay.cli"]["data"]["output"] = json!(output);
-        if let Some(declared) = declared {
-            obi["operations"]["pay"]["output"] = declared;
-        }
-        Shop::of(&obi)
-    };
-    // A wrong name. It is told whether or not the operation declares an output.
-    for declared in [Some(json!({"type": "string"})), None] {
-        let desk = with("recipt", declared, false);
-        let end = desk.order(&[]);
-        let said = format!("step \"pay\": {note}");
-        let using = "using binding order.graph\n";
-        assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-        assert_eq!(end.err, format!("{using}warning: {said}\n"));
+fn a_missing_required_location_cannot_silently_drop_a_payment() {
+    for separate in [false, true] {
+        let edges = graph(&[
+            ("$input", "reserve"),
+            ("reserve", "pay"),
+            ("pay", "tell"),
+            ("tell", "$output"),
+        ]);
+        let order = if separate {
+            independent("reserve", edges)
+        } else {
+            edges
+        };
+        let mut doc = obi(&[("order", order)]);
+        doc["bindings"]["pay.cli"]["data"]["stdoutFraming"] = json!("json");
+        doc["bindings"]["pay.cli"]["data"]["output"] = json!({"pointer":"/recipt"});
+        let desk = Shop::of(&doc);
+        desk.write("pay.out", r#"{"receipt":"r1"}"#);
+        let failed = desk.order(&[]);
+        assert_eq!(failed.code, Some(1), "{failed:?}");
+        assert!(
+            failed
+                .err
+                .contains("the required selection in decoded stdout is not available")
+                && failed.err.contains("openbindings.operation-graph.failed")
+                && failed.err.contains("step \"pay\" may have acted"),
+            "{failed:?}"
+        );
+        assert!(failed.out.is_empty());
         assert_eq!(desk.log(), ["reserve o1", "pay o1"]);
-        // A call of its own, for a person and for a program.
-        let call = ["invoke", "shop.obi.json", "pay", "--input", "\"o2\""];
-        let end = desk.run(&call);
-        assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-        assert_eq!(end.err, format!("using binding pay.cli\n{note}\n"));
-        let end = desk.run(&[&call[..], &["-F", "json"]].concat());
-        let report = json!({"formatVersion": 1, "binding": "pay.cli",
-            "diagnostic": {"kind": "local.usage-7.7.r1", "note": note}});
-        assert_eq!((end.code, end.json()), (Some(0), report));
-        assert_eq!(desk.log()[2..], ["pay o2", "pay o2"]);
+        for f in [false, true] {
+            let mut args = vec!["invoke", "shop.obi.json", "pay", "--input", r#""o2""#];
+            if f {
+                args.extend(["-F", "json"]);
+            }
+            let end = desk.run(&args);
+            assert_eq!(end.code, Some(1), "{end:?}");
+            assert!(
+                format!("{}{}", end.out, end.err).contains("openbindings.usage.output"),
+                "{end:?}"
+            );
+        }
+        desk.write("pay.out", r#"{"recipt":"r3"}"#);
+        let ok = desk.order(&[]);
+        assert_eq!((ok.code, ok.out.as_str()), (Some(0), "\"r3\"\n"), "{ok:?}");
+        assert_eq!(
+            desk.log(),
+            [
+                "reserve o1",
+                "pay o1",
+                "pay o2",
+                "pay o2",
+                "reserve o1",
+                "pay o1",
+                "tell r3"
+            ]
+        );
     }
-    // With `each`, once for all the values.
-    let desk = with("recipt", None, true);
-    desk.write("words", "\"o1\"\n\"o2\"\n");
-    let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "@words"]);
-    assert_eq!(end.code, Some(0), "{end:?}");
-    assert_eq!(end.err.matches(note).count(), 1, "{end:?}");
-    assert_eq!(desk.log().len(), 4);
-
-    // No note for a deliberate omission, an actual output, or whitespace-only text.
-    // The latter is still a string, as the identity control below shows.
-    let nothing = with("()", Some(json!(false)), false);
-    let undeclared = with("()", None, false);
-    let gives = with("$ & \"\"", None, false);
-    let empty = with("recipt", None, false);
-    empty.write("pay.out", "\n");
-    for (desk, calls) in [(nothing, 2), (undeclared, 2), (gives, 3), (empty, 2)] {
-        let end = desk.order(&[]);
-        assert_eq!(end.code, Some(0), "{end:?}");
-        assert_eq!(end.err, "using binding order.graph\n");
-        assert_eq!(desk.log().len(), calls);
-    }
-    // An expression for a result that the operation does declare.
-    let end = with("()", Some(json!({})), false).order(&[]);
-    assert!(end.err.contains(note), "{end:?}");
 }
 
-/// Blank lines and the initial mark carry no JSON value. A parsed null and a
-/// final record without LF both reach the expression even if it filters them out.
+/// Records carry null and objects. Whitespace alone supplies no records.
 #[test]
-fn only_decoded_records_reach_the_output_expression() {
-    let mut obi = obi(&[]);
-    obi["bindings"]["feed.cli"]["data"]["output"] = json!("missing");
-    obi["bindings"]["pay.cli"]["data"]["output"] = json!("$");
-    let desk = Shop::of(&obi);
-    for (text, filtered) in [
-        ("\n", false),
-        ("\u{feff}\n", false),
-        ("\u{feff} \t\r\n  ", false),
-        ("null\n", true),
-        ("\u{feff}{}", true),
+fn only_decoded_records_reach_the_output_pointer() {
+    let mut doc = obi(&[]);
+    doc["bindings"]["feed.cli"]["data"]["output"] = json!({"pointer":""});
+    let desk = Shop::of(&doc);
+    for (text, want) in [
+        ("\n", ""),
+        ("\u{feff}\n", ""),
+        ("\u{feff} \t\r\n  ", ""),
+        ("null\n", "null\n"),
+        ("\u{feff}{}", "{}\n"),
     ] {
         desk.write("feed.out", text);
-        let end = desk.run(&["invoke", "shop.obi.json", "feed", "--input", "\"o1\""]);
-        assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-        assert_eq!(
-            end.err.contains("gave no output value"),
-            filtered,
-            "{text:?}: {end:?}"
-        );
+        let end = desk.run(&["invoke", "shop.obi.json", "feed", "--input", r#""o1""#]);
+        assert_eq!((end.code, end.out.as_str()), (Some(0), want), "{end:?}");
     }
     desk.write("pay.out", "\n");
     let end = desk.run(&["invoke", "shop.obi.json", "pay", "--input", "\"o2\""]);
@@ -1343,7 +1895,7 @@ fn only_decoded_records_reach_the_output_expression() {
 fn paid_at(url: &str, output: &str) -> Value {
     let origin = url.strip_suffix("/shop.obi.json").unwrap();
     let mut obi = obi(&[("order", graph(&[("$input", "pay"), ("pay", "tell")]))]);
-    obi["sources"]["bank"] = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+    obi["sources"]["bank"] = json!({"kind": "local.openapi-3.1.r4", "data": {"document": {
         "openapi": "3.1.0", "info": {"title": "Bank", "version": "1"},
         "servers": [{"url": origin}],
         "paths": {"/pay": {"post": {"responses": {"200": {"description": "Paid",
@@ -1351,7 +1903,10 @@ fn paid_at(url: &str, output: &str) -> Value {
     }}});
     let bindings = obi["bindings"].as_object_mut().unwrap();
     bindings.remove("pay.cli");
-    let data = json!({"path": "/pay", "method": "post", "input": {}, "output": output});
+    let mut data = json!({"path": "/pay", "method": "post", "input": {}});
+    if output != "$" {
+        data["output"] = json!({"pointer":format!("/{output}")});
+    }
     let bank = json!({"operation": "pay", "source": "bank", "data": data});
     bindings.insert("pay.bank".into(), bank);
     obi
@@ -1384,34 +1939,19 @@ fn response_bytes_do_not_prove_a_record_reached_the_expression() {
             assert!(desk.log().is_empty());
             end
         };
-        for (body, expression, produces) in [
-            (empty, "$", false),
-            (record, "missing", false),
-            (record, "$", true),
-        ] {
-            let end = invoke(body, expression, false);
-            assert_eq!(end.code, Some(0), "{media}: {end:?}");
-            assert_eq!(!end.out.is_empty(), produces, "{media}: {end:?}");
-            assert_eq!(
-                end.err.contains("gave no output value"),
-                !produces,
-                "{end:?}"
-            );
+        for json in [false, true] {
+            let none = invoke(empty, "$", json);
+            assert_eq!(none.code, Some(0), "{none:?}");
+            assert!(none.out.is_empty(), "{none:?}");
+            let missing = invoke(record, "missing", json);
+            assert_eq!(missing.code, Some(1), "{missing:?}");
             assert!(
-                !end.err.contains("expression gave none"),
-                "{media}: {end:?}"
+                format!("{}{}", missing.out, missing.err).contains("openbindings.openapi.response"),
+                "{missing:?}"
             );
-            let machine = invoke(body, expression, true);
-            assert_eq!(machine.code, Some(0), "{media}: {machine:?}");
-            assert_eq!(!machine.out.is_empty(), produces, "{machine:?}");
-            if !produces {
-                let report = machine.json();
-                let note = report["diagnostic"]["note"].as_str().unwrap();
-                assert_eq!(report["diagnostic"]["status"], 200);
-                assert!(end.err.contains(note), "{media}: {end:?}");
-            } else {
-                assert!(!machine.err.contains("gave no output value"), "{machine:?}");
-            }
+            let value = invoke(record, "$", json);
+            assert_eq!(value.code, Some(0), "{value:?}");
+            assert!(!value.out.is_empty(), "{value:?}");
         }
         if media == "application/x-ndjson" {
             for json in [false, true] {
@@ -1424,38 +1964,46 @@ fn response_bytes_do_not_prove_a_record_reached_the_expression() {
     }
 }
 
-/// The same for what a service answers, and for lines of which none gives a value.
+/// A missing location fails after the HTTP effect. Earlier JSON Lines survive a later miss.
 #[test]
-fn a_response_or_lines_that_a_binding_leaves_out_are_told() {
+fn a_missing_pointer_retains_completed_effects_and_prior_records() {
     let (url, requests) = counted("200 OK", r#"{"id":7,"receipt":"r1"}"#.into());
-    let mut obi = paid_at(&url, "recipt");
-    obi["bindings"]["feed.cli"]["data"]["output"] = json!("$[kind = \"none\"]");
-    let desk = Shop::of(&obi);
-    let note = "binding pay.bank gave no output value, although status 200 came with content. A stream can contain no records, or the output expression may have filtered the response.";
-    let end = desk.order(&[]);
-    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-    let said = format!("warning: step \"pay\": {note}\n");
-    assert!(end.err.contains(&said), "{end:?}");
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
-    assert!(desk.log().is_empty());
-    let end = desk.run(&["invoke", "shop.obi.json", "pay", "-F", "json"]);
-    let told = end.json();
-    assert_eq!(told["diagnostic"]["note"], note, "{end:?}");
-    assert_eq!(told["diagnostic"]["status"], 200, "{end:?}");
+    let mut doc = paid_at(&url, "recipt");
+    doc["bindings"]["feed.cli"]["data"]["output"] = json!({"pointer":"/kind"});
+    let desk = Shop::of(&doc);
+    for op in ["order", "pay"] {
+        let end = desk.run(&["invoke", "shop.obi.json", op, "--input", "{}", "--frames"]);
+        assert_eq!(end.code, Some(1), "{end:?}");
+        assert!(end.out.contains("openbindings.openapi.response"), "{end:?}");
+        assert!(desk.log().is_empty());
+    }
     assert_eq!(requests.load(Ordering::SeqCst), 2);
-
-    desk.write("feed.out", "{\"kind\":\"a\"}\n{\"kind\":\"b\"}\n");
-    let feed = ["invoke", "shop.obi.json", "feed", "--input", "\"o1\""];
-    let note = "binding feed.cli gave no output value, although shop wrote";
-    let end = desk.run(&feed);
-    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-    assert!(end.err.contains(note), "{end:?}");
-    // One line with a value is enough.
-    desk.write("feed.out", "{\"kind\":\"a\"}\n{\"kind\":\"none\"}\n");
-    let end = desk.run(&feed);
-    assert_eq!(end.out, "{\"kind\":\"none\"}\n", "{end:?}");
-    assert!(!end.err.contains("gave no output"), "{end:?}");
-    assert_eq!(desk.log(), ["feed o1", "feed o1"]);
+    desk.write("feed.out", "{\"kind\":false}\n{\"kind\":null}\n{}\n");
+    let feed = desk.run(&[
+        "invoke",
+        "shop.obi.json",
+        "feed",
+        "--input",
+        r#""o1""#,
+        "--frames",
+    ]);
+    assert_eq!(feed.code, Some(1), "{feed:?}");
+    let frames: Vec<Value> = feed
+        .out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let values: Vec<_> = frames
+        .iter()
+        .filter(|v| v["kind"] == "output")
+        .map(|v| v.get("value").unwrap().clone())
+        .collect();
+    assert_eq!(values, vec![json!(false), Value::Null]);
+    assert_eq!(
+        frames.last().unwrap()["error"]["code"],
+        "openbindings.usage.output"
+    );
+    assert_eq!(desk.log(), ["feed o1"]);
 }
 
 /// Whether what a kind says of an answer without content, with its advice, comes out
@@ -1472,7 +2020,7 @@ fn a_graph_passes_on_what_is_said_of_an_empty_answer() {
     assert!(alone.err.contains(hint), "{alone:?}");
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 
-    let end = desk.order(&[]);
+    let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "{}"]);
     assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
     let said = format!("warning: step \"pay\": {note}{hint}");
     assert!(end.err.contains(&said), "{end:?}");
@@ -1480,20 +2028,23 @@ fn a_graph_passes_on_what_is_said_of_an_empty_answer() {
     assert!(desk.log().is_empty());
 }
 
-/// With `each`, a step can end one value and pass another on. What is said of it must
-/// hold for both.
+/// A filter can end one independent call without a value and pass another on.
 #[test]
-fn a_condition_that_ends_some_of_the_values_is_told_truly() {
-    let mut order = graph(&[("$input", "check"), ("check", "pay")]);
-    order["each"] = json!(true);
-    let mut obi = obi(&[("order", order)]);
-    obi["bindings"]["check.cli"]["data"]["output"] = json!("$contains($, \"o2\") ? $");
-    let desk = Shop::of(&obi);
+fn an_explicit_filter_only_passes_the_selected_item() {
+    let order = independent(
+        "check",
+        graph(&[("$input", "check"), ("check", "keep"), ("keep", "pay")]),
+    );
+    let mut doc = obi(&[("order", order)]);
+    doc["operations"]["keep"] = json!({});
+    doc["sources"]["j"] = json!({"kind":"local.jsonata.r2"});
+    doc["bindings"]["keep.j"] =
+        json!({"operation":"keep","source":"j","data":"$contains($, 'o2') ? $"});
+    let desk = Shop::of(&doc);
     desk.write("words", "\"o1\"\n\"o2\"\n\"o3\"\n");
     let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "@words"]);
-    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
-    let said = "using binding order.graph\nwarning: step \"check\": binding check.cli gave no output value, although shop wrote to its standard output. Its output expression gave none, which can be intended\n";
-    assert_eq!(end.err, said);
+    assert_eq!((end.code, end.out.as_str()), (Some(0), ""), "{end:?}");
+    assert!(!end.err.contains("output expression"), "{end:?}");
     let log = desk.log();
     assert_eq!(log.iter().filter(|it| it.starts_with("check")).count(), 3);
     let paid: Vec<_> = log.iter().filter(|it| it.starts_with("pay")).collect();
@@ -1550,7 +2101,7 @@ fn a_graph_says_which_binding_a_step_uses_if_another_was_passed_over() {
 fn a_need_that_would_be_too_long_is_shortened_and_says_so() {
     for (length, shortened) in [(10, false), (21_000, true), (70_000, true)] {
         let step = "n".repeat(length);
-        let nodes = json!({&step: "pay"});
+        let nodes = json!({&step: {"operation": "pay"}});
         let edges = json!([["$input", step]]);
         let mut obi = obi(&[("order", json!({"nodes": nodes, "edges": edges}))]);
         let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
@@ -1585,7 +2136,7 @@ fn a_step_that_can_give_one_value_or_a_series_is_named_and_not_refused() {
         let edges = [("$input", "log"), ("log", "check")];
         let mut obi = obi(&[("order", graph(&edges))]);
         obi["operations"]["log"] = json!({});
-        obi["sources"]["api"] = json!({"kind": "local.openapi-3.2.r4", "data": {"document": {
+        obi["sources"]["api"] = json!({"kind": "local.openapi-3.2.r5", "data": {"document": {
             "openapi": "3.2.0", "info": {"title": "Log", "version": "1"},
             "servers": [{"url": "http://127.0.0.1:9"}],
             "paths": {"/log": {"get": {"operationId": "log",
@@ -1596,7 +2147,17 @@ fn a_step_that_can_give_one_value_or_a_series_is_named_and_not_refused() {
         let desk = Shop::of(&obi);
         let checked = desk.run(&["validate", "shop.obi.json", "--kinds"]);
         assert_eq!(checked.code, Some(0), "{checked:?}");
-        (checked, desk.order(&["--preflight"]))
+        (
+            checked,
+            desk.run(&[
+                "invoke",
+                "shop.obi.json",
+                "order",
+                "--input",
+                "{}",
+                "--preflight",
+            ]),
+        )
     };
     let (json, events) = ("application/json", "text/event-stream");
     let (checked, looked) = of(&[json, events]);
@@ -1706,12 +2267,12 @@ fn a_graph_expects_a_series_only_where_no_other_answer_is_possible() {
                 description["host"] = json!(origin.strip_prefix("http://").unwrap());
                 description["schemes"] = json!(["http"]);
                 description["produces"] = json!([declared[0].1]);
-                "local.openapi-2.0.r3".into()
+                "local.openapi-2.0.r4".into()
             }
             _ => {
                 description["openapi"] = json!(format!("{version}.0"));
                 description["servers"] = json!([{"url": origin}]);
-                let revision = if version == "3.2" { "r4" } else { "r3" };
+                let revision = if version == "3.2" { "r5" } else { "r4" };
                 format!("local.openapi-{version}.{revision}")
             }
         };
@@ -1726,8 +2287,10 @@ fn a_graph_expects_a_series_only_where_no_other_answer_is_possible() {
         data["method"] = json!("get");
         data["input"] = json!({});
         obi["bindings"]["log.api"] = json!({"operation": "log", "source": "api", "data": data});
+        obi["bindings"]["check.cli"]["data"] = json!({"command":"check",
+            "input":{"stdin":{"whole":true}},"stdinFraming":"json"});
         let desk = Shop::of(&obi);
-
+        desk.write("check.stdin", "");
         for (operation, count) in [("log", 1), ("all", 2)] {
             let end = desk.run(&["invoke", "shop.obi.json", operation]);
             assert_eq!(
@@ -1741,7 +2304,7 @@ fn a_graph_expects_a_series_only_where_no_other_answer_is_possible() {
                 "{case}: {operation}"
             );
         }
-        let end = desk.order(&[]);
+        let end = desk.run(&["invoke", "shop.obi.json", "order", "--input", "{}"]);
         let (code, count, log) = match next {
             Gets => (0, 3, vec!["check 7"]),
             Refused => (3, 2, vec![]),
@@ -1753,10 +2316,9 @@ fn a_graph_expects_a_series_only_where_no_other_answer_is_possible() {
     }
 }
 
-/// With `each`, one value is known for the first run. What cannot end well for it is
-/// refused before anything acts, and without a value nothing is wrong.
+/// A known input that will reach a unary receiver twice is refused before effects.
 #[test]
-fn with_each_a_known_value_shows_a_conflict_before_the_first_step() {
+fn a_known_value_shows_a_conflict_before_the_first_step() {
     let (url, requests) = counted("200 OK", "7".into());
     let mut obi = paid_at(&url, "$");
     let twice = [
@@ -1764,8 +2326,7 @@ fn with_each_a_known_value_shows_a_conflict_before_the_first_step() {
         ("$input", "pass"),
         ("pass", "$output"),
     ];
-    let mut order = graph(&[("$input", "twice"), ("twice", "check"), ("$input", "pay")]);
-    order["each"] = json!(true);
+    let order = graph(&[("$input", "twice"), ("twice", "check"), ("$input", "pay")]);
     for (name, graph) in [
         ("order", order),
         ("twice", graph(&twice)),
@@ -1779,11 +2340,6 @@ fn with_each_a_known_value_shows_a_conflict_before_the_first_step() {
     let report = desk.fails(3);
     assert_eq!(report["cause"], "several", "{report}");
     assert_eq!(report["node"], "check", "{report}");
-    assert_eq!(requests.load(Ordering::SeqCst), 0);
-    assert!(desk.log().is_empty());
-
-    let end = desk.run(&["invoke", "shop.obi.json", "order"]);
-    assert_eq!((end.code, &*end.out), (Some(0), ""), "{end:?}");
     assert_eq!(requests.load(Ordering::SeqCst), 0);
     assert!(desk.log().is_empty());
 }
@@ -1800,40 +2356,35 @@ fn the_documented_examples_work() {
     }
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ob"), desk.path("ob")).unwrap();
     fs::create_dir(desk.path("some")).unwrap();
-    desk.write("some/small", "1");
-    desk.write("some/large", &"1".repeat(100_000));
+    for size in 1..=11 {
+        desk.write(&format!("some/{size}"), &"1".repeat(size * 100_000));
+    }
 
-    desk.done(&[
-        "runtime",
-        "register",
-        "folder",
-        "folder.obi.json",
-        "--at",
-        "folder",
-    ]);
+    desk.done(&["shortcut", "add", "folder", "folder.obi.json"]);
     let largest = desk.done(&["folder", "largest", "--input", r#"{"folder":"some"}"#]);
     let largest: Value = serde_json::from_str(&largest).unwrap();
     let paths: Vec<_> = largest
         .as_array()
         .unwrap()
         .iter()
-        .map(|it| &it["path"])
+        .map(|it| it["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths, ["some", "some/large", "some/small"], "{largest}");
+    let files = (3..=11).rev().map(|size| format!("some/{size}"));
+    let ten: Vec<_> = std::iter::once("some".to_owned()).chain(files).collect();
+    assert_eq!(paths, ten, "{largest}");
 
-    desk.done(&[
-        "runtime",
-        "register",
-        "my",
-        "outline.obi.json",
-        "--at",
-        "my",
-    ]);
+    desk.done(&["shortcut", "add", "my", "outline.obi.json"]);
     let outline = desk.done(&["my", "outline", "--input", r#"{"file":"folder.obi.json"}"#]);
-    assert_eq!(outline, "[\"largest\",\"rank\",\"sizes\"]\n");
-    // It reads what is registered too, this one as well.
-    let own = desk.done(&["my", "outline", "--input", r#"{"file":"interface:my"}"#]);
-    assert_eq!(own, "[\"inOrder\",\"operationsOf\",\"outline\"]\n");
+    assert_eq!(
+        outline,
+        "[\"largest\",\"rank\",\"sizes\",\"sortSizes\",\"takeLargest\"]\n"
+    );
+    // It reads its own file too.
+    let own = desk.done(&["my", "outline", "--input", r#"{"file":"outline.obi.json"}"#]);
+    assert_eq!(
+        own,
+        "[\"inOrder\",\"operationLines\",\"operationsOf\",\"outline\",\"readDocument\",\"sortLines\",\"splitLines\"]\n"
+    );
 }
 
 fn until(what: &str, mut holds: impl FnMut() -> bool) {
@@ -1923,7 +2474,7 @@ fn context_cannot_repair_a_proven_double_return() {
     let child = graph(&[("$input", "$output"), ("$input", "reserve")]);
     let mut document = obi(&[("order", order), ("inner", inner), ("child", child)]);
     let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
-    document["sources"]["other"] = json!({"kind":"local.usage-7.7.r1","data":{"document":usage}});
+    document["sources"]["other"] = json!({"kind":"local.usage-7.7.r2","data":{"document":usage}});
     document["bindings"]["tell.cli"]["source"] = json!("other");
     let desk = Shop::of(&document);
     let unknown = desk.run(&[
@@ -1948,13 +2499,21 @@ fn context_cannot_repair_a_proven_double_return() {
 #[test]
 fn two_known_values_cannot_go_to_one_payment() {
     for via in [false, true] {
-        let pass = graph(&[("$input", "$output"), ("$input", "restart")]);
+        let pass = independent(
+            "restart",
+            graph(&[("$input", "$output"), ("$input", "restart")]),
+        );
         let order = if via {
             graph(&[("$input", "pass"), ("pass", "pay")])
         } else {
-            graph(&[("$input", "pay"), ("$input", "restart")])
+            independent(
+                "restart",
+                graph(&[("$input", "pay"), ("$input", "restart")]),
+            )
         };
-        let desk = Shop::of(&obi(&[("order", order), ("pass", pass)]));
+        let mut fixture = obi(&[("order", order), ("pass", pass)]);
+        fixture["bindings"]["restart.cli"]["data"]["input"] = json!({});
+        let desk = Shop::of(&fixture);
         desk.done(&["invoke", "shop.obi.json", "order", "--preflight"]);
         assert_eq!(desk.order(&["--preflight"]).code, Some(0));
         let preview = desk.order(&["--preflight", "--input", "[]", "-F", "json"]);
@@ -1980,7 +2539,7 @@ fn two_known_values_take_precedence_over_missing_context() {
     let order = graph(&[("$input", "pay"), ("pay", "tell")]);
     let mut document = obi(&[("order", order)]);
     let usage = USAGE.replace("bin \"shop\"", "bin \"absent-shop\"");
-    document["sources"]["other"] = json!({"kind":"local.usage-7.7.r1","data":{"document":usage}});
+    document["sources"]["other"] = json!({"kind":"local.usage-7.7.r2","data":{"document":usage}});
     document["bindings"]["tell.cli"]["source"] = json!("other");
     let desk = Shop::of(&document);
     let one = desk.order(&["-F", "json"]);
@@ -2029,7 +2588,25 @@ fn an_empty_file_cannot_hide_a_later_guaranteed_double_return() {
 
 #[test]
 fn a_reopened_file_cannot_hide_two_prepared_values_for_one_payment() {
-    let desk = Shop::new(&graph(&[("$input", "pay"), ("$input", "restart")]));
+    let order = independent(
+        "restart",
+        graph(&[("$input", "pay"), ("$input", "restart")]),
+    );
+    let mut fixture = obi(&[("order", order)]);
+    fixture["bindings"]["restart.cli"]["data"]["input"] = json!({});
+    let text_only = Shop::of(&fixture);
+    text_only.write("again", "[1,2]\n");
+    let rejected = text_only.run(&["invoke", "shop.obi.json", "order", "--input", "@again"]);
+    assert_ne!(rejected.code, Some(0));
+    assert!(
+        rejected.err.contains("args.word takes one value"),
+        "{rejected:?}"
+    );
+    assert!(!text_only.log().iter().any(|line| line.starts_with("pay ")));
+    fixture["bindings"]["pay.cli"]["data"] = json!({"command":"pay",
+        "input":{"stdin":{"whole":true}},"stdinFraming":"json"});
+    let desk = Shop::of(&fixture);
+    desk.write("pay.stdin", "");
     desk.write("again", "[1,2]\n");
     let call = ["invoke", "shop.obi.json", "order", "--input", "@again"];
     let two = ["--input", "1", "--input", "[]", "-F", "json"];
@@ -2045,12 +2622,14 @@ fn a_reopened_file_cannot_hide_two_prepared_values_for_one_payment() {
     // A reopened file has no guaranteed minimum. A scan of a single
     // array does not count as two caller values either.
     desk.done(&call);
+    assert_eq!(desk.read("pay.received"), "[1,2]");
     assert_eq!(
         desk.log().iter().filter(|s| s.starts_with("pay ")).count(),
         1
     );
     desk.write("again", "");
     desk.done(&[&call[..], &["--input", "1"]].concat());
+    assert_eq!(desk.read("pay.received"), "1");
     assert_eq!(
         desk.log().iter().filter(|s| s.starts_with("pay ")).count(),
         2
@@ -2059,7 +2638,13 @@ fn a_reopened_file_cannot_hide_two_prepared_values_for_one_payment() {
 
 #[test]
 fn a_live_input_cannot_finish_successfully_without_the_inline_suffix() {
-    let desk = Shop::new(&graph(&[("$input", "pay"), ("$input", "restart")]));
+    let order = independent(
+        "restart",
+        graph(&[("$input", "pay"), ("$input", "restart")]),
+    );
+    let mut fixture = obi(&[("order", order)]);
+    fixture["bindings"]["restart.cli"]["data"]["input"] = json!({});
+    let desk = Shop::of(&fixture);
     let mut ob = desk.begins(&["--input", "1", "--timeout", "5s", "-F", "json"]);
     let mut sending = ob.stdin.take().unwrap();
     sending.write_all(b"\"first\"\n").unwrap();
@@ -2085,5 +2670,294 @@ fn a_known_input_break_precedes_a_count_of_ready_values() {
         assert_eq!(end.graph(), json!({"cause":"input"}), "{end:?}");
         assert!(end.err.contains("--input"), "{end:?}");
         assert!(desk.log().is_empty());
+    }
+}
+
+#[test]
+fn a_complete_member_map_conflict_prevents_a_sibling_start() {
+    let both = graph(&[("$input", "pay"), ("$input", "restart")]);
+    let inner = graph(&[("$input", "inner")]);
+    for order in [both.clone(), sharing("pay", both.clone()), inner] {
+        let mut doc = obi(&[("order", order), ("inner", both.clone())]);
+        doc["bindings"]["pay.cli"]["data"]["input"] = json!({"args":{"word":"x"}});
+        for (left, right, conflict) in [
+            (r#"{"x":"a"}"#, r#"{"x":"b"}"#, true),
+            (r#"{"x":"a"}"#, r#"{"x":"a"}"#, true),
+            ("{}", r#"{"x":"a"}"#, false),
+            (r#"{"x":"a"}"#, "{}", false),
+        ] {
+            let desk = Shop::of(&doc);
+            let inputs = [
+                "invoke",
+                "shop.obi.json",
+                "order",
+                "--input",
+                left,
+                "--input",
+                right,
+                "-F",
+                "json",
+            ];
+            let preview = desk.run(&[&inputs[..], &["--preflight"]].concat());
+            assert!(desk.log().is_empty(), "{preview:?}");
+            let live = desk.run(&inputs);
+            let expected = if conflict { Some(3) } else { Some(0) };
+            for end in [preview, live] {
+                assert_eq!(end.code, expected, "{end:?}");
+                if conflict {
+                    assert_eq!(end.json()["code"], "ERR_REFUSED", "{end:?}");
+                }
+            }
+            let mut starts = desk.log();
+            starts.sort();
+            if conflict {
+                assert!(starts.is_empty(), "{starts:?}");
+            } else {
+                assert_eq!(starts, ["pay a", "restart "]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_map_check_groups_by_site_and_enclosing_call() {
+    let both = graph(&[("$input", "pay"), ("$input", "restart")]);
+    let inner = sharing("pay", both.clone());
+    let split = independent("inner", graph(&[("$input", "inner")]));
+    let repeated = json!({
+        "nodes":{"first":{"operation":"pay","inputValueDistribution":"independent"},
+                 "second":{"operation":"pay"}},
+        "edges":[["$input","first"],["$input","second"]]
+    });
+    for (order, conflict) in [(split, false), (repeated, true)] {
+        let mut doc = obi(&[("order", order), ("inner", inner.clone())]);
+        doc["bindings"]["pay.cli"]["data"]["input"] = json!({"args":{"word":"x"}});
+        let desk = Shop::of(&doc);
+        let live = desk.run(&[
+            "invoke",
+            "shop.obi.json",
+            "order",
+            "--input",
+            r#"{"x":"a"}"#,
+            "--input",
+            r#"{"x":"b"}"#,
+        ]);
+        let mut starts = desk.log();
+        starts.sort();
+        if conflict {
+            assert_eq!(live.code, Some(3), "{live:?}");
+            assert!(starts.is_empty(), "{starts:?}");
+        } else {
+            assert_eq!(live.code, Some(0), "{live:?}");
+            assert_eq!(starts, ["pay a", "pay b", "restart ", "restart "]);
+        }
+    }
+}
+
+#[test]
+fn constant_only_still_has_to_form_a_command() {
+    let order = graph(&[("$input", "pay"), ("$input", "restart")]);
+    for (mapping, required, valid) in [
+        (json!({"args":{"word":{"const":false}}}), false, false),
+        (json!({}), true, false),
+        (json!({"args":{"word":{"const":"left"}}}), true, true),
+    ] {
+        let mut doc = obi(&[("order", order.clone())]);
+        if required {
+            doc["sources"]["cli"]["data"]["document"] = json!(USAGE.replace(
+                r#"cmd "pay" { arg "[word]"; }"#,
+                r#"cmd "pay" { arg "<word>"; }"#
+            ));
+        }
+        doc["bindings"]["pay.cli"]["data"]["input"] = mapping;
+        let desk = Shop::of(&doc);
+        let args = [
+            "invoke",
+            "shop.obi.json",
+            "order",
+            "--input",
+            "false",
+            "--input",
+            "null",
+        ];
+        let preview = desk.run(&[&args[..], &["--preflight"]].concat());
+        assert!(desk.log().is_empty());
+        let live = desk.run(&args);
+        let mut starts = desk.log();
+        starts.sort();
+        let expected = if valid { Some(0) } else { Some(3) };
+        assert_eq!(preview.code, expected, "{preview:?}");
+        assert_eq!(live.code, expected, "{live:?}");
+        if valid {
+            assert_eq!(starts, ["pay left", "restart "]);
+        } else {
+            assert!(starts.is_empty(), "{starts:?}");
+        }
+    }
+}
+
+#[test]
+fn a_complete_group_cannot_borrow_from_a_different_invocation() {
+    let paired = graph(&[("$input", "pay"), ("$input", "restart")]);
+    let present = r#"{"x":"left"}"#;
+    for (first, second, complete) in [
+        ("{}", present, true),
+        (present, "{}", true),
+        ("{}", "{}", false),
+    ] {
+        for (order, valid) in [
+            (paired.clone(), complete),
+            (independent("pay", paired.clone()), false),
+        ] {
+            let mut doc = obi(&[("order", order)]);
+            doc["sources"]["cli"]["data"]["document"] = json!(USAGE.replace(
+                r#"cmd "pay" { arg "[word]"; }"#,
+                r#"cmd "pay" { arg "<word>"; }"#
+            ));
+            doc["bindings"]["pay.cli"]["data"]["input"] = json!({"args":{"word":"x"}});
+            let desk = Shop::of(&doc);
+            let live = desk.run(&[
+                "invoke",
+                "shop.obi.json",
+                "order",
+                "--input",
+                first,
+                "--input",
+                second,
+            ]);
+            let mut starts = desk.log();
+            starts.sort();
+            if valid {
+                assert_eq!(live.code, Some(0), "{live:?}");
+                assert_eq!(starts, ["pay left", "restart "]);
+            } else {
+                assert_eq!(live.code, Some(3), "{live:?}");
+                assert!(starts.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_standalone_expression_has_one_root_even_when_it_does_not_read_it() {
+    for expression in ["'fixed'", "$string($)"] {
+        for nested in [false, true] {
+            for separate in [false, true] {
+                let mut step = graph(&[("$input", "calculate"), ("calculate", "$output")]);
+                if separate {
+                    step = independent("calculate", step);
+                }
+                let mut group = step.clone();
+                if nested {
+                    group = graph(&[("$input", "inner"), ("inner", "$output")]);
+                }
+                group["nodes"]["restart"] = json!({"operation":"restart"});
+                group["edges"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(["$input", "restart"]));
+                let mut doc = obi(&[("order", group), ("inner", step)]);
+                doc["sources"]["expressions"] = json!({"kind":"local.jsonata.r2"});
+                doc["operations"]["calculate"] = json!({});
+                doc["bindings"]["calculate.eval"] =
+                    json!({"operation":"calculate","source":"expressions","data":expression});
+                let desk = Shop::of(&doc);
+                let args = [
+                    "invoke",
+                    "shop.obi.json",
+                    "order",
+                    "--input",
+                    "2",
+                    "--input",
+                    "2",
+                ];
+                let preview = desk.run(&[&args[..], &["--preflight"]].concat());
+                assert!(desk.log().is_empty());
+                let run = desk.run(&[&args[..], &["--frames"]].concat());
+                if separate {
+                    assert_eq!(preview.code, Some(0), "{preview:?}");
+                    assert_eq!(run.code, Some(0), "{run:?}");
+                    assert_eq!(run.out.matches(r#""kind":"output""#).count(), 2, "{run:?}");
+                    assert_eq!(desk.log(), ["restart "]);
+                } else {
+                    assert_eq!(preview.code, Some(3), "{preview:?}");
+                    assert_eq!(run.code, Some(3), "{run:?}");
+                    assert!(desk.log().is_empty(), "{run:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A known conflict must not start a sibling. One body from a named
+/// contribution and two records on a sequence are both possible.
+#[test]
+#[ignore = "requires a loopback socket to count requests"]
+fn known_whole_bodies_are_checked_before_sibling_effects() {
+    for (media, slot, second, conflict) in [
+        ("application/json", json!({"whole":true}), "{}", true),
+        ("application/json", json!("request"), "{}", false),
+        ("application/jsonl", json!({"whole":true}), "[2]", false),
+    ] {
+        let expected: &[u8] = if media == "application/jsonl" {
+            b"1\n2\n"
+        } else {
+            br#"{"x":1}"#
+        };
+        let (url, hits) = if conflict {
+            counted("200 OK", "{}".into())
+        } else {
+            counted_body(
+                "200 OK",
+                "{}".into(),
+                "application/json",
+                Some("POST /pay HTTP/1.1"),
+                Some(expected),
+            )
+        };
+        let mut order = independent(
+            "restart",
+            graph(&[("$input", "pay"), ("$input", "restart")]),
+        );
+        order["nodes"]["pay"]["inputValueDistribution"] = json!("shared");
+        let mut doc = obi(&[("order", order)]);
+        doc["sources"]["http"] = json!({"kind":"local.openapi-3.2.r5","data":{"document":{
+            "openapi":"3.2.1","info":{"title":"Shop","version":"1"},
+            "servers":[{"url":url.strip_suffix("/shop.obi.json").unwrap()}],
+            "paths":{"/pay":{"post":{"requestBody":{"required":true,"content":{(media):{}}},
+              "responses":{"200":{"description":"Done","content":{"application/json":{}}}}}}}
+        }}});
+        doc["bindings"]["pay.cli"] = json!({"operation":"pay","source":"http",
+            "data":{"path":"/pay","method":"post","input":{"body":slot}}});
+        let desk = Shop::of(&doc);
+        let words = [
+            "invoke",
+            "shop.obi.json",
+            "order",
+            "--input",
+            if media == "application/jsonl" {
+                "[1]"
+            } else {
+                r#"{"request":{"x":1}}"#
+            },
+            "--input",
+            second,
+            "-F",
+            "json",
+        ];
+        let preview = desk.run(&[&words[..], &["--preflight"]].concat());
+        assert!(desk.log().is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let real = desk.run(&words);
+        for end in [preview, real] {
+            if conflict {
+                assert_eq!(end.code, Some(3), "{media}: {end:?}");
+                assert_eq!(end.graph(), json!({"cause":"several","node":"pay"}));
+            } else {
+                assert_eq!(end.code, Some(0), "{media}: {end:?}");
+            }
+        }
+        assert_eq!(desk.log().len(), if conflict { 0 } else { 2 });
+        assert_eq!(hits.load(Ordering::SeqCst), usize::from(!conflict));
     }
 }

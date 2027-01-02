@@ -1,11 +1,7 @@
 //! `ob list`: the interfaces in a folder, and where each shortcut leads. It reads
 //! files of this disk alone. It asks no service, starts no program and saves
 //! nothing.
-use super::{
-    Answer, Output, Problem, Result,
-    interfaces::{operations, run},
-    shortcuts, uncoded,
-};
+use super::{Answer, Output, Problem, Result, interfaces::operations, shortcuts, uncoded};
 use crate::{
     commands, document_limits, findings,
     json::Json,
@@ -371,16 +367,11 @@ fn unseen(folder: &str, why: &NotAtHand) -> Problem {
 }
 /// A shortcut that something else goes before, since it came later.
 fn hidden(word: &str) -> Option<Warning> {
-    let (why, free) = match run::holder(word) {
-        Some((leads, free)) => (leads, format!("{free}. Or give the shortcut another word")),
-        None => {
-            commands::root().find_subcommand(word)?;
-            let free = format!(
-                "use ob shortcut add with a free word and the original location, verify it, then run ob shortcut remove {word}"
-            );
-            (format!("{word} is a command of ob"), free)
-        }
-    };
+    commands::root().find_subcommand(word)?;
+    let why = format!("{word} is a command of ob");
+    let free = format!(
+        "use ob shortcut add with a free word and the original location, verify it, then run ob shortcut remove {word}"
+    );
     Some(Warning::new(format!("the shortcut {word} is not used: {why}")).hints(vec![free]))
 }
 

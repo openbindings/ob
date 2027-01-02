@@ -63,6 +63,45 @@ as a client does not declare those callbacks or webhooks as dependencies
 of the client. Pull coverage alone cannot establish which receivers the
 provider needs.
 
+### Describe the service that sends callbacks
+
+Suppose the order service may send updates to an address in the order.
+When this file describes the order service itself, preview both the ordinary
+pull and the dependencies of that service.
+
+```sh
+ob source pull orders.obi.json api --describe-service --dry-run -F json
+```
+
+Review `serviceCallbacks`, the proposed patch and the original source.
+Each preview row links to a use through `site`. In this exact source snapshot
+count object members from zero in source order, including extensions. Pick
+`pathMember` in `paths`, find `parentMethod`, then pick `callbackMember`
+in that operation’s `callbacks`. Follow references at each step. In the
+resolved Callback Object read the key at `expressionMember` locally, then
+check `receiverMethod`. The report omits the expression itself because it
+may contain a private URL. Resource numbers follow admission order. Preview
+again after reordering or editing the document.
+
+Each direct callback use with a known contract adds a receiver operation
+and a named dependency. A shared definition may appear under several
+parents or target expressions. The preview keeps their uses separate.
+The same key prefix applies to the parent and the pair. A callback sent
+by the receiver belongs to a different service.
+
+Omit `--dry-run` to apply the previewed kind of edit. To pick just one
+callback, also pass `--callback-use` with that row's `selection`. The
+ordinary parent pull still applies. Preview again if the file or proposed
+parent edit has changed. A selection identifies an offer for this edit.
+It grants no permission to send anything.
+
+The host uses the supplied OpenAPI source and complete destination for
+this edit. A delegated puller's ordinary additions cannot add dependencies.
+An occupied name leaves the proposed pair unwritten. Inspect unresolved
+mappings and any `unverifiedDependencies`. Earlier entries remain even if
+the callback moved or disappeared. Compare them with the service's actual
+uses before keeping, editing or removing them. No receiver is registered.
+
 ## Use a document as a command
 
 With a file as its first word, `ob` has a command for each operation. Nothing
@@ -120,18 +159,28 @@ the conflicting shortcut. See the [practice example](docs/getting-started.md#giv
 ## What this build supports
 
 Use `ob --version` to see the build and the specification revision it applies.
-Run `ob kind` to list the kinds available locally. The eight built-in previews are:
+Run `ob kind` to list the kinds available locally. The nine built-in previews are:
 
 | Source | Kind | What you can do |
 | --- | --- | --- |
-| Swagger and OpenAPI | `local.openapi-2.0.r3`, `local.openapi-3.0.r3`, `local.openapi-3.1.r3`, `local.openapi-3.2.r4` | Import an API description and call HTTP operations. |
-| Usage | `local.usage-7.7.r1` | Run [command-line programs](docs/command-line-programs.md) on this machine. |
+| Swagger and OpenAPI | `local.openapi-2.0.r4`, `local.openapi-3.0.r4`, `local.openapi-3.1.r4`, `local.openapi-3.2.r5` | Import an API description and call HTTP operations. |
+| Usage | `local.usage-7.7.r2` | Run [command-line programs](docs/command-line-programs.md) on this machine. |
 | MCP | `local.mcp.r1` | Call an MCP server at an address or start it locally. |
 | Operation graph | `local.operation-graph.r1` | [Combine operations](docs/operation-graphs.md) from the same document. |
 | JSON literal | `local.json-literal.r1` | Return a fixed value stored in the binding. |
+| JSONata | `local.jsonata.r2` | Evaluate an expression once after input ends. |
+
+See [values and expressions](docs/values-and-expressions.md) for examples, including how one array differs from two separate inputs.
+
+For an MCP tool that takes `arguments`, `--input '{"x":1}' --input '{"y":2}'`
+supplies both fields to a single call. Repeating a field refuses the call,
+even if the values agree. Supply a whole list as one value for a single
+member. A URI template has its own rule. Repeated definitions must agree
+after conversion and before expansion. These mappings wait for clean input
+completion. A later failure can leave earlier progress visible.
 
 Register other tools with `ob delegate add`. Importing a 3.2 description
-selects `local.openapi-3.2.r4` automatically. It returns one value per record
+selects `local.openapi-3.2.r5` automatically. It returns one value per record
 for NDJSON and other sequence responses. A 3.0 or 3.1 binding can request
 the same behavior. See [sequence responses and migration from the retired
 `local.openapi-3.2.r3`](docs/openapi-3.2-r4.md).
@@ -146,11 +195,15 @@ and how to rename a part by hand.
 
 ### Request and response mapping
 
-The OpenAPI previews accept JSONata strings for `input`, `output` and `failure` alongside the existing maps. `ob validate --kinds` and `ob invoke --preflight` check syntax. They cannot predict evaluation over a particular input or response. If a response expression fails, the request has already been sent. Check its effect before retrying. Source pull leaves expression mappings unassessed for manual review.
+Swagger, OpenAPI and Usage bindings place whole values, named members and constants. For example, `"input":{"body":{"whole":true}}` sends the given value as the request body. With a JSON response, `"output":{"pointer":"/id"}` returns its ID. A missing member fails after the request. A present null stays null. Check the receiver before deciding whether to try again.
+
+An older binding that computes a value needs a migration. Keep the old file and review the operation's promise, each possible receiver and the values it may see. Use a separate operation for computation, then connect it through a graph. Check permission for every operation. A later failure can follow completed work. A single evaluation after input ends cannot replace a calculation that produced results while a stream remained open.
 
 A binding names its body's media type in `media` where the type decides what the request does and the description leaves it open. Examples are a PATCH that declares a sole `*/*` or JSON Patch beside JSON Merge Patch, a POST that declares JSON Patch beside text, and in OpenAPI 3.2 a QUERY that declares two types. [docs/patch-media.md](docs/patch-media.md) lists the cases, which checks report a type a refresh withdrew, and how to update a binding.
 
-The adapter includes a compiled JSONata evaluator. See its [JSONata compatibility and limits](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/README.md), [bill of materials](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/BILL-OF-MATERIALS.json) and [third-party notices](https://github.com/openbindings/openapi/blob/f3952af617e894fc6a5671f3200d40ed47bc012f/crates/openbindings-jsonata/THIRD-PARTY-NOTICES.txt).
+Standalone JSONata uses the number model of JSONata 2.2.2 from the start of evaluation. Even a plain projection can change a large integer. Place identifiers directly when they must stay exact. See the [standalone behavior](https://github.com/openbindings/openapi/blob/38c7d4660a15a9f70519f0344095d81989b7f7b7/crates/openbindings-jsonata/README.md#standalone-behavior), [evaluator limits](https://github.com/openbindings/openapi/blob/38c7d4660a15a9f70519f0344095d81989b7f7b7/crates/bounded-jsonata/README.md) and [component notices](https://github.com/openbindings/openapi/blob/38c7d4660a15a9f70519f0344095d81989b7f7b7/crates/bounded-jsonata/THIRD-PARTY-NOTICES.txt) for the implementation bundled here.
+
+`$base64encode` takes a byte string on every host. For example, `$base64encode("¬")` returns `"rA=="`. The euro sign in `$base64encode("€")` is outside the byte range, so the call fails. If you need UTF-8, encode the text into bytes explicitly before this step.
 
 ### Validation and invocation
 
@@ -171,7 +224,7 @@ Keep the OBI and request file unchanged between steps. Inspect the validation re
 `ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
 
 Ordinary validation and `--native` use the same
-[0.2 rules](https://github.com/openbindings/spec/tree/424df1ab89a2092d27be92c62ec532baa7e278ae).
+[0.2 rules](https://github.com/openbindings/spec/tree/ca72aff78afb614333b7109383aa0b5036ae535c).
 Names can be any nonempty string. An identifier can repeat on one operation.
 Local reference fragments need no flags. Use `ob validate file.json --native -F json`
 for completeness, contradictions and reference chains or to register external
@@ -185,7 +238,7 @@ See `ob help native` for registration and command limits.
 | Documents | `init`, `get`, `show`, `validate`, `compat`, `merge`, `bundle`, `fmt` |
 | Sources | `source` (`add`, `pull`) |
 | Using a service | `invoke`, `describe`, `context` (`set`, `list`, `remove`), `list`, `shortcut` (`add`, `remove`) |
-| This installation | `kind`, `delegate` (`add`, `list`, `remove`), `runtime` (`register`, `list`, `show`, `describe`, `remove`, `expose`, `unexpose`, `update`, `restore`; a preview) |
+| This installation | `kind`, `delegate` (`add`, `list`, `remove`) |
 | Shell and help | `completion`, `ob help obi`, `ob help documents`, `ob help commands`, `ob help exit-codes`, `ob help output`, `ob help interfaces`, `ob help programs` |
 
 Use `ob <command> -h` for a summary and `ob help <command>` or

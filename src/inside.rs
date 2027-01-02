@@ -9,7 +9,7 @@
 //! overflows, ends this ob too, and not the called command alone. That is ob's
 //! own choice, because one process of ob serves one command line. It is no rule
 //! for another host.
-use crate::{Asked, command_id::CommandId, install::interfaces, run::Run, values};
+use crate::{Asked, command_id::CommandId, install::interfaces, obi, run::Run, values};
 use clap::parser::ValueSource;
 use ob_tool::{Code, Entered, Start};
 use std::{
@@ -21,7 +21,6 @@ use std::{
 
 /// The program file of this ob.
 struct Own {
-    path: PathBuf,
     /// Held open, so that no other file can take its identity.
     file: Option<(same_file::Handle, State)>,
 }
@@ -44,14 +43,8 @@ static OWN: OnceLock<Option<Own>> = OnceLock::new();
 pub(crate) fn remember(path: Option<PathBuf>) {
     let own = path.map(|path| Own {
         file: open(&path).ok(),
-        path,
     });
     let _ = OWN.set(own);
-}
-
-/// The program file of this ob, for a source whose tool it is.
-pub(crate) fn file() -> Option<PathBuf> {
-    Some(OWN.get()?.as_ref()?.path.clone())
 }
 
 /// Whether `path` is the file that this ob runs from, by whichever name or link,
@@ -85,18 +78,21 @@ pub(crate) fn code(start: &Start<'_>) -> Result<Code, String> {
     if start.words.iter().map(String::len).sum::<usize>() > WORDS {
         return Err("its words are very long".into());
     }
-    // Its words mean something only once the document is read, which is for the
-    // process: nothing is read or fetched before a program starts.
-    if interfaces::run::leads_to_a_document(start.words) {
-        return Err("its first word is a file or an address".into());
+    let is_here = || match env::current_dir().is_ok_and(|here| here == start.folder) {
+        true => Ok(()),
+        false => Err("it runs in another folder than this ob"),
+    };
+    // Such words mean something only once the document is read. That of an address
+    // is for the process: nothing is fetched before a program starts.
+    if let Some(document) = interfaces::run::document_named_first(start.words) {
+        is_here()?;
+        if !is_a_file_here(&document) {
+            return Err("its first word is an address, or no file that ob can read here".into());
+        }
     }
     let asked = Asked::by(start.words).ok_or("its words lead to no command")?;
     let only_reads = asked.only_reads()?;
-    // It reads a document that the caller gives it, and names no file.
-    let anywhere = asked.id == CommandId::RuntimeValidateDocument;
-    if !anywhere && !env::current_dir().is_ok_and(|here| here == start.folder) {
-        return Err("it runs in another folder than this ob".into());
-    }
+    is_here()?;
     let around = Run::here();
     let enter = move |entered: Entered| {
         let input = io::Cursor::new(entered.input.unwrap_or_default());
@@ -110,32 +106,10 @@ pub(crate) fn code(start: &Start<'_>) -> Result<Code, String> {
     })
 }
 
-/// The code for a call of `ob runtime call` that ob makes itself, to manage what
-/// is registered. It says what it has to say where this run says it.
-pub(crate) fn own(words: &[String]) -> Option<Code> {
-    let asked = Asked::by(words).filter(|asked| asked.id == CommandId::RuntimeCall)?;
-    let (says, around) = (Says(Run::here()), Run::here());
-    let enter = move |entered: Entered| {
-        let input = io::Cursor::new(entered.input.unwrap_or_default());
-        let run = Run::given(entered.folder, input, entered.output, says);
-        asked
-            .enter(run.stopped_by(entered.stop).inside(around))
-            .into()
-    };
-    Some(Code {
-        enter: Box::new(enter),
-        only_reads: false,
-    })
-}
-/// Standard error of a run, for code that it enters.
-struct Says(Run);
-impl io::Write for Says {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.stderr().write(bytes)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.stderr().flush()
-    }
+/// Whether a document argument is a file that this ob reads as another process
+/// would, at once and as often as it likes.
+fn is_a_file_here(argument: &str) -> bool {
+    argument != "-" && !obi::is_url(argument) && obi::is_plain_file(Path::new(argument))
 }
 
 /// Adds how a run is delivered to the file that the measurement names.
@@ -171,18 +145,14 @@ impl Asked {
             values.all(|value| holds(value))
         };
         let inside = match self.id {
-            CommandId::RuntimeValidateDocument => only(&[]).then_some(true),
-            CommandId::RuntimeCall => (only(&["operation"])
-                && text("operation").is_some_and(interfaces::runtime::only_reads))
-            .then_some(true),
             // The document is its input. The other options can name files, or ask
             // a delegate.
             CommandId::Validate => (only(&["obi", "examples", "operation", "quiet", "format"])
                 && all("obi", |obi| obi == "-"))
             .then_some(true),
-            // The command of a registered interface.
+            // The command of a file here.
             CommandId::Invoke => {
-                let named = text("obi").is_some_and(interfaces::is_interface);
+                let named = text("obi").is_some_and(is_a_file_here);
                 let options = [
                     "obi",
                     "operation",

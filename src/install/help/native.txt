@@ -1,4 +1,4 @@
-Native references at 424df1ab89a2092d27be92c62ec532baa7e278ae
+Native references at ca72aff78afb614333b7109383aa0b5036ae535c
 
 All validation uses the same 0.2 rules (OBI-01 through OBI-16).
 Use --native on a local file or standard input for detailed evidence

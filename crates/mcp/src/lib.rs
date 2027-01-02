@@ -11,30 +11,31 @@
 //! then supplies the [`link::Connector`], and with it every wait.
 #![forbid(unsafe_code)]
 
-pub mod agree;
-pub mod ask;
-pub mod common;
+use mcp_protocol::json;
+pub use mcp_protocol::{Revision, agree, ask, common, kept, link, wire};
+#[cfg(feature = "native")]
+pub use mcp_protocol::{run, stdio};
+pub mod tasks {
+    pub use mcp_protocol::tasks::*;
+    pub type Called<'a> =
+        mcp_protocol::tasks::Called<'a, crate::expose::Exposed, crate::expose::Given>;
+}
+pub mod opening {
+    pub use mcp_protocol::opening::*;
+    pub type Sees<'a> = mcp_protocol::opening::Sees<'a, crate::expose::Exposed>;
+}
 pub mod data;
 pub mod decode;
 pub mod describe;
 pub mod draft07;
 pub mod expose;
 pub mod invoke;
-mod json;
-pub mod kept;
-pub mod link;
 pub mod mount;
-pub mod opening;
+mod output;
 pub mod project;
 pub mod request;
-#[cfg(feature = "native")]
-pub mod run;
 pub mod schema;
-#[cfg(feature = "native")]
-pub mod stdio;
-pub mod tasks;
 mod template;
-pub mod wire;
 
 /// The kind's name, and the names that begin with it. **The one place where it is written.**
 /// `local` says that it is no public name.
@@ -64,28 +65,6 @@ pub const TASK_LEFT: &str = named!("task-left");
 pub const ANSWER_PENDING: &str = named!("answer-pending");
 /// A source check found unusable source data. An answer, not an invocation error.
 pub const SOURCE_DATA: &str = named!("source-data");
-
-/// The two revisions of MCP that the kind covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Revision {
-    /// Version settled by `initialize`.
-    Legacy2025,
-    /// Version stated in each request. **Without its tasks extension,** which this implementation
-    /// does not carry out. A binding that needs it is refused.
-    Modern2026,
-}
-impl Revision {
-    pub const ALL: [Self; 2] = [Self::Legacy2025, Self::Modern2026];
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Legacy2025 => "2025-11-25",
-            Self::Modern2026 => "2026-07-28",
-        }
-    }
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|revision| revision.as_str() == text)
-    }
-}
 
 /// Deliberately wrong behaviors, so that the tests can show that they notice them. Production code
 /// uses `None` only.

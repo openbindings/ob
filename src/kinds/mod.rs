@@ -42,6 +42,7 @@ mod finding;
 pub use finding::*;
 mod input;
 mod invoke;
+mod jsonata;
 mod literal;
 mod mcp;
 mod openapi_r3;
@@ -51,7 +52,7 @@ mod usage_r1;
 
 pub use reach::{
     Address, CallData, Destination, Given, Held, LeadsTo, Reach, Recalled, Sent, Server, Template,
-    Variable, located, unread_choice,
+    Variable, located, started, unread_choice,
 };
 
 pub use diagnosed::{
@@ -68,6 +69,7 @@ pub use exchange::{
 pub use exchange::{InFlight, RedirectConsent};
 pub use exchange::{dispatch_status, finish_dispatch_on_deadline};
 pub use input::{InputMismatch, Takes};
+pub use jsonata::register as register_jsonata;
 pub use literal::register as register_literal;
 pub use mcp::{
     Sends as McpSends, Servers as McpServers, reachable as mcp_reachable, register as register_mcp,
@@ -85,6 +87,7 @@ pub use openapi_r3::{repeat_hint as openapi_repeat_hint, safe_method as safe_ope
 /// The name of the kind whose binding data is the answer. The kind defines it, and ob writes it
 /// nowhere else.
 pub use openbindings_json_literal::KIND as LITERAL_KIND;
+pub use openbindings_jsonata_binding::KIND as JSONATA_KIND;
 /// The name under which ob has MCP servers. The kind defines it, and ob writes it nowhere else.
 pub use openbindings_mcp::KIND as MCP_KIND;
 pub use provider::{
@@ -94,6 +97,7 @@ pub use provider::{
     ShownChoice, Uncallable, Unchecked, Unused, explanation, invocation_error, kind_code,
     kind_remedy,
 };
+pub use provider::{InputCheck, InputProblem};
 
 pub use usage_r1::{Added, Outlined, Planned, Programs, register as register_usage};
 
@@ -305,7 +309,7 @@ impl Registry {
         if provider.origin() != "built-in" || provider.carries_frames() {
             return None;
         }
-        Some(if provider.one_input_per_call() {
+        Some(if provider.one_input_per_call(binding) {
             "takes one input value per call"
         } else if provider.has_fixed_answer(binding) {
             "takes no input and gives one fixed answer"

@@ -2,14 +2,17 @@
 //! command reads a URL, and saved as it was served.
 use super::*;
 use crate::{
-    install::interfaces::{asked_about, is_word},
+    install::{
+        interfaces::{asked_about, is_word},
+        review,
+    },
     installed_kinds,
     json::{self, Json},
-    kinds::{Address, Destination, Provider, Reach, Template, located},
+    kinds::{Address, Destination, Provider, Reach, Template, located, started},
     network, output,
     programs::brought,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     let address = arg(m, "address");
@@ -46,6 +49,10 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     if print {
         output::result(&input.text, warnings)?;
     } else {
+        if Path::new(&file).exists() {
+            let lines = replaced(&file, address, &input, warnings);
+            output::summary(&mut output::stderr(), lines.join("\n"))?;
+        }
         storage::create(&file, &input.text, force)?;
     }
 
@@ -109,6 +116,32 @@ pub(super) fn run(m: &ArgMatches, warnings: &Warnings) -> Result<Status> {
     Ok(Status::Done)
 }
 
+/// What is different in what the file becomes, before it is replaced.
+fn replaced(file: &str, address: &str, new: &obi::Loaded, warnings: &Warnings) -> Vec<String> {
+    let name = text::name(file);
+    let old = obi::Reader::new(warnings).read(file).ok();
+    if old.as_ref().is_some_and(|old| old.text == new.text) {
+        return vec![format!("{name} is the same already")];
+    }
+    let conforms = |it: &obi::Loaded| it.validation.conformant();
+    let (old, new) = (old.as_ref().and_then(conforms), conforms(new));
+    let (Some(old), Some(new)) = (&old, &new) else {
+        let which = match old {
+            None => format!("{name} as it was"),
+            Some(_) => format!("the document at {}", obi::label(address)),
+        };
+        return vec![format!(
+            "ob cannot say what changes in {name}: {which} is no OBI that conforms"
+        )];
+    };
+    let shows = format!("ob show {}", text::document_argument(address));
+    let lines = review::of_file(file, (old, new), &shows, vec![]);
+    let first = format!("{name} compares so with what it was:");
+    std::iter::once(first)
+        .chain(lines.into_iter().map(|line| format!("  {line}")))
+        .collect()
+}
+
 /// Where the calls of a document's sources go, a line for each place, and the
 /// programs first. None is for a document that is not known to conform. `makes_calls`
 /// says of a source whether its bindings call other operations.
@@ -128,9 +161,9 @@ fn calls(
         let mut needs = false;
         for to in reach.to.iter().flatten() {
             match to {
-                Destination::Program { name, file } => programs.push(format!(
+                Destination::Program { name, file, with } => programs.push(format!(
                     "starts the program {}, {}, for the source {source}",
-                    text::excerpt(name),
+                    started(name, with),
                     located(file.as_deref())
                 )),
                 Destination::Address(to) if to.url.is_none() => needs = true,
@@ -187,7 +220,7 @@ fn reported(sources: &BTreeMap<String, Reach>) -> Json {
                     Some(url) => servers.push(server(url, to.template.as_ref())),
                     None => complete = false,
                 },
-                Destination::Program { name, file } => {
+                Destination::Program { name, file, .. } => {
                     let file = file.as_ref().map(|file| file.to_string_lossy());
                     let file = file.map(|file| ("file", Json::string(file)));
                     let name = ("name", Json::string(name));

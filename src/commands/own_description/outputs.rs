@@ -1,6 +1,4 @@
-//! Successful calls of these commands usually write only to stderr.
-//! Empty text on stdout is one value under US77-070. US77-052 lets
-//! an output expression leave it out while keeping any other text.
+//! These four commands omit only successful, decoded empty text.
 #[cfg(test)]
 use super::{FILE, document};
 use super::{Value, json};
@@ -10,7 +8,7 @@ pub(super) fn for_command(data: &mut Value) {
         data["command"].as_str(),
         Some("shortcut add" | "shortcut remove" | "delegate remove" | "context remove")
     ) {
-        data["output"] = json!("$ != '' ? $");
+        data["output"] = json!({"omitEmptyText":true});
     }
 }
 

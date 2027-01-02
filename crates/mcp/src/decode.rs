@@ -1,4 +1,4 @@
-//! Reading the result of one bound request. Pure: no I/O and no schema.
+//! Reading the result of one bound request. The caller supplies any check of a tool’s structured output.
 use crate::{
     Deviation, Revision,
     data::Output,
@@ -177,38 +177,28 @@ fn try_read(
     output: &Read,
     tool_errors_are_output: bool,
     deviation: Deviation,
+    check: impl FnOnce(&JsonObject) -> Result<(), ()>,
 ) -> Result<Reading, ()> {
-    let object = result.as_object().map_err(|_| ())?;
-    if revision == Revision::Modern2026
-        && let Some(kind) = once(&object, "resultType")?
-    {
-        // This client declares no extension, also where the source lists the one for tasks, so the
-        // core's values are all there are.
-        match kind.view().as_str().as_deref() {
-            Some("complete") => {}
-            Some("input_required") if method.continues() => {
-                // An empty object asks for nothing.
-                let asks = once(&object, "inputRequests")?.filter(|asks| {
-                    asks.view().members().is_none_or(|mut members| members.next().is_some())
-                });
-                return Ok(Reading::Interim { state: once(&object, "requestState")?, asks });
-            }
-            _ => return Err(()),
+    use mcp_protocol::response::{Response, classify};
+    // Check the entire success before projection. A missing selection already
+    // means result-mismatch (MCP-047), even if the tool also violated its schema.
+    let (object, call, checked) = match classify(result, revision, method).map_err(|_| ())? {
+        Response::Interim { state, asks } => return Ok(Reading::Interim { state, asks }),
+        Response::Result(object) => (object, false, Ok(())),
+        Response::ToolError(object) if !tool_errors_are_output => {
+            return Ok(Reading::ToolError(evidence(&object)?));
         }
-    }
-    // Only a tool result gives `isError` a meaning. What `tasks/result` returns is one, because
-    // this implementation asks only servers for it.
-    let call = matches!(method, Method::CallTool | Method::TaskResult);
-    if call && let Some(flag) = once(&object, "isError")? {
-        match flag.view().as_bool() {
-            Some(false) => {}
-            Some(true) if tool_errors_are_output => {}
-            Some(true) => return Ok(Reading::ToolError(evidence(&object)?)),
-            None => return Err(()),
+        Response::ToolError(object) => (object, true, Ok(())),
+        Response::ToolSuccess(object) => {
+            let checked = check(&object);
+            (object, true, checked)
         }
-    }
+    };
     Ok(match select(&object, call, revision, output, deviation)? {
-        Some(value) => Reading::Success(value),
+        Some(value) => {
+            checked?;
+            Reading::Success(value)
+        }
         None if call => Reading::Mismatch(evidence(&object)?),
         None => {
             let data = json::object([("result", result.text().into_owned())]);
@@ -224,16 +214,36 @@ pub fn read_answer(
     revision: Revision,
     deviation: Deviation,
 ) -> Reading {
+    read_checked_answer(request, result, revision, deviation, |_| Ok(()))
+}
+
+/// Check only final tool successes. An intermediate request, a handle or a tool error
+/// (including an error deliberately selected as output) has no success schema.
+pub(crate) fn read_checked_answer(
+    request: &Request,
+    result: &JsonValue,
+    revision: Revision,
+    deviation: Deviation,
+    check: impl FnOnce(&JsonObject) -> Result<(), ()>,
+) -> Reading {
     let Request { method, output, tool_errors_are_output, .. } = request;
-    try_read(result, revision, *method, output, *tool_errors_are_output, deviation)
+    try_read(result, revision, *method, output, *tool_errors_are_output, deviation, check)
         .unwrap_or(Reading::Unreadable)
 }
 
 /// Read the result that holds the handle of a task, for a binding that wants the handle. It is no
 /// tool result, so a choice made for one finds nothing in it.
 pub fn read_handle(request: &Request, result: &JsonValue, deviation: Deviation) -> Reading {
-    try_read(result, Revision::Legacy2025, Method::GetTask, &request.output, false, deviation)
-        .unwrap_or(Reading::Unreadable)
+    try_read(
+        result,
+        Revision::Legacy2025,
+        Method::GetTask,
+        &request.output,
+        false,
+        deviation,
+        |_| Ok(()),
+    )
+    .unwrap_or(Reading::Unreadable)
 }
 
 /// Read a `tools/call` result by a choice of the tool form.
@@ -244,6 +254,6 @@ pub fn read(
     deviation: Deviation,
 ) -> Reading {
     let output = Read::Choice(output.clone());
-    try_read(result, revision, Method::CallTool, &output, false, deviation)
+    try_read(result, revision, Method::CallTool, &output, false, deviation, |_| Ok(()))
         .unwrap_or(Reading::Unreadable)
 }

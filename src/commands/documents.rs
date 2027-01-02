@@ -125,6 +125,11 @@ A document that breaks a rule of OpenBindings is saved with a warning.
 What is no OBI, or declares a version outside the 0.2 line, is not
 saved. A failed or interrupted fetch leaves no file and changes none.
 
+An existing file stays unless you give --force. ob then first says what
+changes in it: what each call sends and where, inputs, outputs and
+stored sign-ins. Your own edits are lost. To keep them, save under
+another name and use ob merge (ob help merging).
+
 Arguments:
   <address>    An http or https URL: an origin or a document's address,
                or a shortcut to one
@@ -267,7 +272,7 @@ Document results:
 Findings share a line when only their rule differs, naming the rules
 (OBI-01 to OBI-16). The last line gives the result and the rules ob used:
 
-  tasks.obi.json: conformant (OpenBindings 0.2.0, revision 424df1a)
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision ca72aff)
 
 Use --kinds --examples together to check both. Use --operation with
 --examples for one operation's examples, or with --input or --output
@@ -448,17 +453,19 @@ Use --operation to copy selected operations. New operations bring their
 bindings and sources. For an operation you already have, use --attach
 with each incoming binding key you want to add or replace. Without it,
 ob refuses the attachment unless you use --ours to leave it out.
---theirs alone never authorizes it. Use --no-bindings to copy just
-operations and schemas. Dependencies stay in the original document.
+--theirs alone authorizes only a newer version of a binding you have,
+whose calls still go to the same servers or program. Use --no-bindings
+to copy just operations and schemas. Dependencies stay in the original
+document.
 
 ob leaves identical entries in place and skips operations that are
 already compatible and have the schemas the incoming operations state.
 If entries conflict, choose --ours to keep yours or --theirs to take
-the incoming entries where possible. A source with the same key and
-different data still needs an edit before the merge can proceed.
+the incoming entries where possible. That is also how to take a
+publisher's newer version of a source.
 
 Use --dry-run to see what would change. See 'ob help merging' for
-conflicts, references, aliases and reports.
+conflicts, sources, references, aliases and reports.
 
 Arguments:
   <obi>     The document to change: a path, or - for standard input
@@ -487,6 +494,10 @@ Examples:
 
   # Preview: add what is missing, keep your own where they conflict
   ob merge tasks.obi.json acme-tasks.obi.json --ours --dry-run
+
+  # See what the publisher's newer version changes, then take it
+  ob merge tasks.obi.json newer.obi.json --dry-run
+  ob merge tasks.obi.json newer.obi.json --theirs
 
   # Start a new document from a shared contract
   ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json

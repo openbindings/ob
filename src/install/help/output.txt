@@ -30,6 +30,8 @@ JSON value.
 
 With -F json, ob invoke, ob source add and ob source pull print a failure
 report as the last line of standard error in place of the error: line.
+For the source commands, mayHaveTakenEffect is about your file and what is
+stored, and for invoke about the call ('ob help invoking').
 The report gives formatVersion, code, message and mayHaveTakenEffect, plus
 details and hints when present, even with -q for source commands that
 take it. Source failures name the source key when given. Invoke includes

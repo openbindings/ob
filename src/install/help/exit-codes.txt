@@ -17,7 +17,8 @@ Exit status
        a refusal, ob adds "the call was not sent" or "the program was
        not run" where it knows that.
   4    no verdict: a check could not decide, or a pull skipped a
-       source or stopped comparing and may have written changes
+       source, stopped comparing or left callback uses for review.
+       A pull may have saved other changes. Inspect the file before retrying.
   129  invoke cancelled by SIGHUP (Unix)
   130  cancelled
   131  invoke cancelled by SIGQUIT (Unix)

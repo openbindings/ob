@@ -15,7 +15,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"feed": "feed", "payEach": "payEach", "check": "check"},
+        "nodes": {"feed": {"operation": "feed"}, "payEach": {"operation": "payEach"}, "check": {"operation": "check"}},
         "edges": [["$input", "feed"], ["$input", "check"], ["feed", "payEach"], ["payEach", "$output"]]
        }
       },
@@ -67,7 +67,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"feed": "feed", "payFirst": "payFirst", "check": "check"},
+        "nodes": {"feed": {"operation": "feed"}, "payFirst": {"operation": "payFirst"}, "check": {"operation": "check"}},
         "edges": [["$input", "feed"], ["$input", "check"], ["feed", "payFirst"], ["payFirst", "$output"]]
        }
       },
@@ -132,11 +132,11 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"watch": "watch", "order": "order"},
+        "nodes": {"watch": {"operation": "watch"}, "order": {"operation": "order"}},
         "edges": [["$input", "watch"], ["$input", "order"], ["watch", "$output"], ["order", "$output"]]
        }
       },
-      "order": {"operation": "order", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "order": {"operation": "order", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "watch": {"operation": "watch", "source": "remote", "data": "watch"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -183,7 +183,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"quick": "quick", "slow": "slow", "silent": "silent", "pay": "pay", "book": "book", "check": "check"},
+        "nodes": {"quick": {"operation": "quick"}, "slow": {"operation": "slow"}, "silent": {"operation": "silent"}, "pay": {"operation": "pay"}, "book": {"operation": "book"}, "check": {"operation": "check"}},
         "edges": [
          ["$input", "quick"],
          ["$input", "slow"],
@@ -227,54 +227,6 @@
       "varies": ["slow", "silent"],
       "report": {"cause": "call", "node": "check", "outcome": "failed", "calls": {"quick": {"completed": 1}, "check": {"mayHaveActed": 1}}}
      }
-    }
-   ]
-  },
-  {
-   "id": "input-breaks-off-while-a-run-works",
-   "about": "The run hands the refund back at once, and the caller breaks off while the payment works. The run at work goes on to its end, and then the whole ends.",
-   "rules": ["OG-027", "OG-038"],
-   "open": [1],
-   "documents": {
-    "main": {
-     "openbindings": "0.2.0",
-     "name": "Case",
-     "operations": {"main": {}, "pay": {}},
-     "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
-     "bindings": {
-      "main": {
-       "operation": "main",
-       "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "$output"], ["$input", "pay"], ["pay", "$output"]], "each": true}
-      },
-      "pay": {"operation": "pay", "source": "remote", "data": "pay"}
-     }
-    }
-   },
-   "suppliers": {"pay": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["paid"]}], "effect": true}},
-   "runs": [
-    {
-     "run": {"document": "main", "binding": "main"},
-     "late": ["pay"],
-     "inputEnd": "breaksOff",
-     "caller": {"waitsForAnswer": true},
-     "input": ["r1"],
-     "expect": [
-      {
-       "end": "failed",
-       "outputs": ["r1", "paid"],
-       "calls": {"pay": [["r1"]]},
-       "effects": {"pay": 1},
-       "report": {"cause": "input", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
-      },
-      {
-       "end": "failed",
-       "outputs": ["r1"],
-       "calls": {"pay": [["r1"]]},
-       "effects": {"pay": 1},
-       "report": {"cause": "input", "finishedRuns": 1, "calls": {"pay": {"completed": 1}}}
-      }
-     ]
     }
    ]
   }

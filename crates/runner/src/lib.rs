@@ -36,6 +36,14 @@ mod exchange;
 mod find;
 #[cfg(any(windows, test))]
 mod line;
+#[cfg(unix)]
+mod session;
+#[cfg(windows)]
+#[path = "job_depth.rs"]
+mod session;
+pub use session::enclosing;
+/// Deepest launch supported by this workspace and its private carriers.
+pub const DEEPEST: usize = 8;
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod system;
@@ -65,6 +73,9 @@ pub struct Program<'a> {
     pub folder: &'a Path,
     /// All the variables it sees. `None` gives it this process's own.
     pub environment: Option<&'a [(String, String)]>,
+    /// Optional nesting count published to cooperating runners outside the environment.
+    /// It belongs to this launch only. It never selects a tool or grants permission.
+    pub nesting: Option<usize>,
     /// One variable more, a name and a value. It takes the place of any other
     /// of its name.
     pub mark: Option<(&'a str, &'a str)>,

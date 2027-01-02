@@ -78,65 +78,6 @@ pub(crate) fn run(matches: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
     Ok(status.code())
 }
 
-/// `ob runtime validate-document`: the answer about the one document on
-/// standard input, as the runtime's operation `validateDocument` gives it. It
-/// is the entry that [`run`] reports for that document, without its name, and
-/// a refused version is an answer in it. Everything it says is in the answer,
-/// so it warns of nothing.
-pub(crate) fn document(warnings: &Warnings) -> io::Result<u8> {
-    const INPUT: &str = "-";
-    let run = warnings.run();
-    let (status, answer) = match Reader::new(warnings).read(INPUT) {
-        Ok(loaded) => answer(INPUT, &loaded, run)?,
-        Err(problem) if problem.code == "ERR_UNSUPPORTED_VERSION" => {
-            let why = Json::Object(vec![
-                ("code", Json::string("unsupported-version")),
-                ("message", Json::string(&problem.message)),
-                ("input", Json::string("document")),
-            ]);
-            let answer = vec![
-                ("conclusion", Json::string("not-checked")),
-                ("problems", Json::Array(vec![why])),
-            ];
-            (problem.status, answer)
-        }
-        Err(problem) => {
-            let line = problem.line();
-            let (details, hints) = (&problem.details, &problem.hints);
-            let mut err = run.stderr();
-            crate::output::message(&mut err, "error", text::visible(&line), details, hints)?;
-            return Ok(problem.status.code());
-        }
-    };
-    let text = json::member_text(&Json::Object(answer), 0) + "\n";
-    let mut out = run.stdout();
-    let written = crate::output::display(&mut out, text, warnings).and_then(|()| out.flush());
-    crate::output::unless_gone(written)?;
-    Ok(status.code())
-}
-
-fn answer(argument: &str, loaded: &Loaded, run: &Run) -> io::Result<(Status, json::Members)> {
-    let status = concluded(loaded.validation.report());
-    let Some(document) = loaded.validation.conformant() else {
-        return Ok((status, verdict(loaded, &findings::shown(loaded))));
-    };
-    let mut members = verdict(loaded, &[]);
-    let kind_data = kind_checks::Checks::built_in(argument, &document, loaded, run)?.failed();
-    let examples = failing_examples(&document, run)?;
-    if examples.out_of_work == 0 {
-        members.push(("failingExampleValues", Json::Number(examples.failing)));
-    }
-    members.push(("failingKindData", Json::Number(kind_data)));
-    run.going_on()?;
-    // A search that did not come to its end would give too short a list.
-    if let Some(externals) = externals::of(&document).filter(|found| !found.incomplete) {
-        let schemas = placed(externals.schemas, loaded);
-        let schemas = schemas.iter().map(external_json).collect();
-        members.push(("externalSchemas", Json::Array(schemas)));
-    }
-    Ok((status, members))
-}
-
 /// The status of a check that came to `report`.
 fn concluded(report: &ValidationReport) -> Status {
     match report.conclusion {

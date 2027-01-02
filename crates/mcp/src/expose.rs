@@ -7,6 +7,20 @@
 //!
 //! [`crate::mount`] makes the same adapter from bindings that exist already, and [`crate::opening`]
 //! answers what a server is asked beside its calls.
+pub(crate) use mcp_protocol::server::failure;
+use mcp_protocol::server::{self, FAILED, result};
+pub use mcp_protocol::server::{AfterSignal, Signal, Transport, after_signal, refusal};
+/// The choice `taskSupport`, for clients of 2025-11-25.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskSupport {
+    /// The client decides, and callers of the generated interface ask for no task.
+    Optional,
+    /// The same, and those callers follow a task.
+    Followed,
+    /// Every call is a task.
+    Required,
+}
+pub type Decoded<'a> = server::Decoded<'a, Exposed, Given>;
 use crate::{
     KIND, Revision,
     data::{Input, Output, Server, has_only, is_absolute_uri, pointer_tokens},
@@ -32,17 +46,6 @@ pub enum Values {
     One,
     /// At most this many, returned together as one array.
     Collect(usize),
-}
-
-/// The choice `taskSupport`, for clients of 2025-11-25.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TaskSupport {
-    /// The client decides, and callers of the generated interface ask for no task.
-    Optional,
-    /// The same, and those callers follow a task.
-    Followed,
-    /// Every call is a task.
-    Required,
 }
 
 /// What the author says about a tool beside its description: `title`, `annotations`, `icons` and
@@ -866,60 +869,6 @@ impl Given {
     }
 }
 
-/// What one incoming `tools/call` asks for.
-#[derive(Clone, Debug)]
-pub enum Decoded<'a> {
-    /// The host may now check, authorize and invoke.
-    Invoke { exposed: &'a Exposed, input: Given },
-    /// Answer with this result. Nothing is invoked.
-    Answer(JsonValue),
-    /// Answer with a JSON-RPC error. Nothing is invoked.
-    RpcError { code: i64, message: &'static str },
-}
-
-/// A tool result. Its text is composed from parts that already parsed.
-fn result(
-    revision: Revision,
-    text: Option<&str>,
-    structured: Option<&JsonValue>,
-    failed: bool,
-) -> JsonValue {
-    let mut members = Vec::new();
-    if revision == Revision::Modern2026 {
-        members.push(("resultType", json::quote("complete")));
-    }
-    let block =
-        text.map(|text| json::object([("type", json::quote("text")), ("text", json::quote(text))]));
-    members.push(("content", json::array(block)));
-    if let Some(value) = structured {
-        members.push(("structuredContent", value.text().into_owned()));
-    }
-    if failed {
-        members.push(("isError", "true".to_owned()));
-    }
-    json::value(json::object(members)).unwrap_or_else(|| {
-        // Only size can cause this. The texts below are short, so this does not come back.
-        failure(
-            revision,
-            if failed {
-                FAILED
-            } else {
-                "The operation returned a result that is too large to pass on."
-            },
-        )
-    })
-}
-
-pub(crate) fn failure(revision: Revision, text: &str) -> JsonValue {
-    result(revision, Some(text), None, true)
-}
-
-/// The answer to a call that the host refuses, in its own words. It has invoked nothing, and the
-/// text should say so.
-pub fn refusal(revision: Revision, text: &str) -> JsonValue {
-    failure(revision, text)
-}
-
 /// An operation value that is an MCP result already, as projection produces it. `None` when it is
 /// something else, or is not a result under this revision.
 fn relayed(value: &JsonValue, revision: Revision) -> Option<JsonValue> {
@@ -949,50 +898,6 @@ fn relayed(value: &JsonValue, revision: Revision) -> Option<JsonValue> {
     json::value(json::object(members))
 }
 
-/// What reached a server while a call was running.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signal {
-    /// `notifications/cancelled` with the id of the call.
-    CancelledNotification,
-    /// The response stream closed over HTTP, or the connection ended over stdio.
-    StreamClosed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transport {
-    Stdio,
-    Http,
-}
-
-/// What the signal means for the operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterSignal {
-    /// Cancel the invocation, for example by dropping the future of [`answer`].
-    Cancel,
-    /// The operation goes on. The signal says nothing about it.
-    Continue,
-    /// No answer can be delivered, and upstream does not say what becomes of the work.
-    HostDecides,
-}
-
-/// Decide what a signal means. A 2025-11-25 client that loses its stream has not cancelled
-/// (`basic/transports`).
-///
-/// The server loop calls this. The example `serve` does not, because it reads one request at a
-/// time.
-pub fn after_signal(revision: Revision, transport: Transport, signal: Signal) -> AfterSignal {
-    match (transport, signal, revision) {
-        (Transport::Stdio, Signal::StreamClosed, _) => AfterSignal::HostDecides,
-        (Transport::Stdio, Signal::CancelledNotification, _)
-        | (Transport::Http, Signal::CancelledNotification, Revision::Legacy2025)
-        | (Transport::Http, Signal::StreamClosed, Revision::Modern2026) => AfterSignal::Cancel,
-        (Transport::Http, Signal::StreamClosed, Revision::Legacy2025)
-        | (Transport::Http, Signal::CancelledNotification, Revision::Modern2026) => {
-            AfterSignal::Continue
-        }
-    }
-}
-
 impl Exposure {
     /// Ask this before `newer` takes the place of this exposure, **and ask it of every earlier
     /// exposure whose callers may still be there:** a name can have been away in between. The names
@@ -1011,23 +916,36 @@ impl Exposure {
 
     /// Decode one call.
     pub fn decode(&self, params: &JsonValue, revision: Revision) -> Decoded<'_> {
-        let unknown = Decoded::RpcError { code: -32602, message: "Unknown tool" };
-        let Ok(params) = params.as_object() else {
-            return unknown;
-        };
-        let name = params.member("name").ok().flatten();
-        let name = name.as_ref().and_then(|name| name.view().as_str());
-        let Some(exposed) = self.tools.iter().find(|tool| Some(&*tool.tool) == name.as_deref())
-        else {
-            return unknown;
-        };
+        server::Catalog::decode(self, params, revision)
+    }
+}
+impl server::Tool for Exposed {
+    fn name(&self) -> &str {
+        &self.tool
+    }
+    fn declaration(&self) -> &JsonValue {
+        &self.declaration
+    }
+    fn support(&self) -> Option<server::TaskSupport> {
+        self.task.map(|choice| match choice {
+            TaskSupport::Optional | TaskSupport::Followed => server::TaskSupport::Optional,
+            TaskSupport::Required => server::TaskSupport::Required,
+        })
+    }
+}
+impl server::Catalog for Exposure {
+    type Tool = Exposed;
+    type Input = Given;
+    fn tools(&self) -> &[Exposed] {
+        &self.tools
+    }
+    fn arguments<'a>(
+        &'a self,
+        exposed: &'a Exposed,
+        arguments: Option<JsonValue>,
+        revision: Revision,
+    ) -> Decoded<'a> {
         let wrong = |text| Decoded::Answer(failure(revision, text));
-        let arguments = match params.member("arguments") {
-            Ok(None) => None,
-            Ok(Some(value)) if is_object(value.view()) => Some(value),
-            // Not the shape of a call at all, so this is no tool result.
-            _ => return Decoded::RpcError { code: -32602, message: "Invalid arguments" },
-        };
         let input = match (&exposed.input, arguments) {
             (Taken::Beside(request), arguments) => {
                 match turned_back(request, &arguments.unwrap_or_else(nothing)) {
@@ -1072,9 +990,6 @@ impl Exposure {
 pub(crate) fn nothing() -> JsonValue {
     JsonValue::parse("{}").expect("constant JSON")
 }
-
-/// Said for every unsuccessful end that does not itself promise that nothing was carried out.
-const FAILED: &str = "The operation failed. It is not known whether it had any effect.";
 
 /// The default of the choice `failureData`: the provider's own explanation stays with the host.
 pub const INCLUDE_FAILURE_DATA: bool = false;

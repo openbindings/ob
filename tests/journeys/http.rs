@@ -96,9 +96,20 @@ impl Wire {
                 template.replace("{boundary}", boundary).as_bytes()
             );
         } else if let Some(fields) = &self.form {
-            let form: std::collections::BTreeMap<_, _> = url::form_urlencoded::parse(&got.body)
+            let all: Vec<_> = url::form_urlencoded::parse(&got.body)
                 .into_owned()
                 .collect();
+            let form: std::collections::BTreeMap<_, _> = all.iter().cloned().collect();
+            assert_eq!(all.len(), form.len(), "a form field came twice");
+            // What a sign-in sends beside the fields that a test names.
+            let others = ["client_id", "code_verifier", "grant_type", "redirect_uri"];
+            for key in form.keys() {
+                let named = fields.iter().any(|(name, _)| name == key);
+                assert!(
+                    named || others.contains(&&**key),
+                    "form field {key} came too"
+                );
+            }
             for (key, value) in fields {
                 assert!(form.get(key) == Some(value), "form field {key} differs");
             }

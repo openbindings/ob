@@ -206,9 +206,7 @@ impl Checks {
         listing: Option<&Output<'_>>,
         registry: &Registry,
     ) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = crate::network::Runtime::new()?;
         let mut cache = HashMap::new();
         let mut checks = Self::default();
         let mut unread: Vec<Unread> = Vec::new();
@@ -935,10 +933,7 @@ mod tests {
         };
         for (argument, pull) in [
             ("doc.obi", "ob source pull doc.obi"),
-            (
-                "interface:acme",
-                "ob show interface:acme -F json | ob source pull -",
-            ),
+            ("acme.json", "ob source pull acme.json"),
             (
                 "https://a.test/obi",
                 "ob show https://a.test/obi -F json | ob source pull -",
@@ -1056,13 +1051,13 @@ mod tests {
         let text = serde_json::json!({
             "openbindings": "0.2.0",
             "operations": {"order": {}, "a": {}, "b": {}},
-            "sources": {"graph": {"kind": kind}, "api": {"kind": "local.openapi-3.1.r3"}},
+            "sources": {"graph": {"kind": kind}, "compute": {"kind": "local.jsonata.r2"}},
             "bindings": {"order.graph": {"operation": "order", "source": "graph", "data": {
-                "nodes": {"a": "a", "b": "b"},
+                "nodes": {"a": {"operation": "a", "inputValueDistribution": "shared"}, "b": {"operation": "b"}},
                 "edges": [["$input", "a"], ["$input", "b"], ["b", "a"]]
             }}, "a.graph": {"operation": "a", "source": "graph", "data": {
-                "nodes": {"b": "b"}, "edges": [["$input", "b"], ["b", "$output"]]
-            }}, "b.api": {"operation": "b", "source": "api"}}
+                "nodes": {"b": {"operation": "b"}}, "edges": [["$input", "b"], ["b", "$output"]]
+            }}, "b.compute": {"operation": "b", "source": "compute", "data":"$"}}
         });
         let (loaded, doc) = read(&text.to_string());
         for job in ["", "pull"] {

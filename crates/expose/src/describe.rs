@@ -8,7 +8,7 @@ use openbindings::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The kind of the described source: a program with a Usage file.
-const KIND: &str = "local.usage-7.7.r1";
+const KIND: &str = "local.usage-7.7.r2";
 const SOURCE: &str = "program";
 /// What an operation tells its callers. Anything else can be the supplier's own.
 const TOLD: [&str; 7] = [
@@ -24,15 +24,18 @@ const TOLD: [&str; 7] = [
 const OPTION: &str = "flag \"--input <json>\" help=\"The whole input, as JSON\"\n";
 /// One line of JSON for each output, as [`compact`](crate::compact) writes it.
 const FRAMING: &str = r#""stdinFraming":"json","stdoutFraming":"jsonl""#;
-/// The caller's whole value is `$$`. Below a group the call also has [`EXACT`].
-const GIVEN: &str = r#"$exists($$) ? {"flags":{"input":"-"},"stdin":$$} : "#;
-const GIVEN_EXACT: &str = r#"$exists($$) ? {"flags":{"exact":true,"input":"-"},"stdin":$$} : "#;
-/// Without words the command calls with no input too, so this says what was asked.
-const NOTHING: &str = "{}";
-const NOTHING_EXACT: &str = r#"{"flags":{"exact":true}}"#;
-/// Without words the command would refuse, or make an empty object of it. So the call is
-/// refused before the program starts.
-const REFUSED: &str = r#"$error("this command needs an input")"#;
+/// Fixed selection of a grouped operation survives an absent input. The input
+/// switch accompanies the JSON document, including an explicit null.
+fn placement(exact: bool, required: bool) -> String {
+    let exact = if exact {
+        r#""exact":{"const":true},"#
+    } else {
+        ""
+    };
+    format!(
+        r#"{{"flags":{{{exact}"input":{{"withStdin":"-"}}}},"stdin":{{"whole":true,"required":{required}}}}}"#
+    )
+}
 
 /// Where the host has put commands of the document.
 #[derive(Clone, Copy, Debug)]
@@ -220,12 +223,7 @@ impl Exposure {
                 true => String::new(),
                 false => format!(r#""command":{command},"#),
             };
-            let (given, nothing) = match exact.contains(words) {
-                true => (GIVEN_EXACT, NOTHING_EXACT),
-                false => (GIVEN, NOTHING),
-            };
-            let absent = if silent[&**key] { nothing } else { REFUSED };
-            let input = json(&format!("{given}{absent}"));
+            let input = placement(exact.contains(words), !silent[&**key]);
             let data = format!(r#"{{{named}{FRAMING},"input":{input}}}"#);
             let operation = json(key);
             let binding =

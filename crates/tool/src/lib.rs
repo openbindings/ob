@@ -8,8 +8,8 @@
 //!
 //! 1. The tool gets exactly what is in the run. It can tell no input from an
 //!    empty one and sees that its output is not a terminal. A delivery that
-//!    cannot do this for a run refuses it. A process gets one variable more,
-//!    [`DEPTH`], which says how deep it is inside runs of such tools.
+//!    cannot do this for a run refuses it. An inherited environment includes
+//!    [`DEPTH`]. A supplied environment is delivered unchanged.
 //! 2. A run starts at most once. The delivery is chosen before the start, and a
 //!    failure never leads to another start or to another delivery.
 //! 3. [`NotStarted`] means that the tool surely got nothing. Where that is not

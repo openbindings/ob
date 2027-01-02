@@ -32,6 +32,7 @@ async fn call(
         stdin: None,
         folder,
         environment: None,
+        nesting: None,
         mark: None,
     };
     let call = stream(&program, &LIMITS, take);
@@ -127,11 +128,13 @@ async fn endless_output_of_what_is_left_behind_does_not_hide_the_end() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_call_dropped_while_the_taker_waits_stops_the_program() {
     let folder = Folder::new();
+    let taking = std::cell::Cell::new(false);
     let call = call(&["flood"], folder.path(), async |_| {
+        taking.set(true);
         std::future::pending().await
     });
     let ended = timeout(Duration::from_secs(1), call).await;
-    assert!(ended.is_err());
+    assert!(ended.is_err() && taking.get());
     folder.assert_gone(1);
 }
 

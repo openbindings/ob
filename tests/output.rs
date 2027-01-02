@@ -121,7 +121,7 @@ fn a_result_that_cannot_be_written_is_no_verdict_and_no_success() {
         &["context", "list", "-F", "json"],
         &["kind"],
         &["kind", "-F", "json"],
-        &["kind", "local.openapi-3.1.r3"],
+        &["kind", "local.openapi-3.1.r4"],
         &["kind", "no.such@1"],
         &["delegate", "list"],
         &["delegate", "list", "-F", "json"],
@@ -296,7 +296,7 @@ fn a_run_that_wrote_a_file_says_so_when_its_report_cannot_be_written() {
         "servers": [{"url": "http://127.0.0.1:9"}],
         "paths": {"/list": list, "/page": page}});
     let data = json!({ "document": api }).to_string();
-    let kind = ["--kind", "local.openapi-3.1.r3", "--data"];
+    let kind = ["--kind", "local.openapi-3.1.r4", "--data"];
     let add = ["source", "add", "a.obi.json", "api", "-F", "json"];
     let (code, said) = dir.run(&[&add[..], &kind, &[&data]].concat(), "");
     let error = source_output_error(code, &said);
@@ -407,7 +407,7 @@ fn service(origin: &str) -> String {
     json!({
         "openbindings": "0.2.0",
         "operations": {"list": {}, "secret": {}},
-        "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+        "sources": {"api": {"kind": "local.openapi-3.1.r4", "data": {"document": api}}},
         "bindings": {"list.api": binding("list"), "secret.api": binding("secret")}
     })
     .to_string()
@@ -423,9 +423,12 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     let unsaid = format!(
         "error: {UNWRITTEN}; the call may have taken effect\nhint: keep the output reader open and check the service before retrying\n"
     );
+    let unsent = format!(
+        "error: {UNWRITTEN}; the call was not sent\nhint: keep the output reader open and invoke again\n"
+    );
     // The frames begin with the binding closing its input, which can come
     // before the request is sent, so only a call without --frames is sure
-    // to reach the service. ob has exited, so a request it sent is on its
+    // to reach the service. Then ob says which it was. ob has exited, so a request it sent is on its
     // way, and one second is time enough to take it.
     let reached = |frames: &[&str]| match frames {
         [] => requests.recv_timeout(Duration::from_secs(10)).unwrap(),
@@ -434,12 +437,13 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     for frames in [&[][..], &["--frames"]] {
         let call = [&["invoke", "s.obi.json", "list"][..], frames].concat();
         let (code, said) = dir.run(&call, "");
-        assert_eq!(code, 1, "{call:?}: {said}");
-        assert_eq!(
-            said.replace(&format!("  {UNWRITTEN}\n"), ""),
-            format!("{using}{unsaid}"),
-            "{call:?}"
-        );
+        let said = said.replace(&format!("  {UNWRITTEN}\n"), "");
+        if !frames.is_empty() && code == 2 {
+            assert_eq!(said, format!("{using}{unsent}"));
+            assert!(requests.recv_timeout(Duration::from_secs(1)).is_err());
+            continue;
+        }
+        assert_eq!((code, said), (1, format!("{using}{unsaid}")), "{call:?}");
         reached(frames);
     }
     // Nothing is sent to answer --preflight, or in a call refused before it
@@ -459,15 +463,17 @@ fn an_opened_call_whose_output_cannot_be_written_may_have_taken_effect() {
     for frames in [&[][..], &["--frames"]] {
         let call = [&["invoke", "s.obi.json", "list"][..], frames].concat();
         let (code, said) = dir.unread(&call);
-        assert_eq!(code, 1, "{call:?}: {said}");
+        let sent = frames.is_empty() || code != 2;
+        assert_eq!(code, if sent { 1 } else { 2 }, "{call:?}: {said}");
         assert!(
             said.contains("the output reader closed before ob could deliver the result"),
             "{said}"
         );
-        assert!(
-            said.contains("keep the output reader open and check the service before retrying"),
-            "{said}"
-        );
+        let next = match sent {
+            true => "keep the output reader open and check the service before retrying",
+            false => "keep the output reader open and invoke again",
+        };
+        assert!(said.contains(next), "{said}");
         reached(frames);
     }
     let (code, said) = dir.unread(&refused);
@@ -582,7 +588,7 @@ fn an_error_output_no_one_reads_leaves_the_status_and_the_result() {
         (&["validate", "missing.json", "-F", "json"], 2),
         (&["show", "one.obi.json", "onw"], 2),
         (&["fmt", "missing.json"], 2),
-        (&["kind", "local.openapi-3.1.r4"], 1),
+        (&["kind", "openapi"], 1),
         (&["bundle", "missing.json"], 2),
         (&["source", "pull", "missing.json"], 2),
         (&["delegate", "add", "one.obi.json"], 2),
@@ -683,11 +689,12 @@ fn a_message_on_standard_error_is_written_at_once() {
     starts(&["source", "pull", "no.obi.json"], finding);
     starts(&["delegate", "add", "one.obi.json"], hinted);
     starts(
-        &["kind", "local.openapi-3.1.r4"],
+        &["kind", "openapi"],
         &[
-            &["hint: did you mean local.openapi-3.2.r4?"],
-            &["hint: did you mean local.openapi-3.1.r3?"],
-            &["hint: did you mean local.openapi-3.0.r3?"],
+            &["hint: did you mean local.openapi-3.2.r5?"],
+            &["hint: did you mean local.openapi-3.1.r4?"],
+            &["hint: did you mean local.openapi-3.0.r4?"],
+            &["hint: did you mean local.openapi-2.0.r4?"],
         ],
     );
     // An error's details, as many lines as it has, and its hints.

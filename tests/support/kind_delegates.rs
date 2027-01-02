@@ -100,11 +100,11 @@ fn add(
     reg.register(p);
 }
 const HEADER: &str = "KIND                       SUPPORTS               PROVIDER\n";
-const BEFORE: &str = "local.openapi-3.2.r4       check, pull, invoke    built in (preview)
-local.openapi-3.1.r3       check, pull, invoke    built in (preview)
-local.openapi-3.0.r3       check, pull, invoke    built in (preview)
-local.openapi-2.0.r3       check, pull, invoke    built in (preview)
-local.usage-7.7.r1         check, invoke          built in (preview)
+const BEFORE: &str = "local.openapi-3.2.r5       check, pull, invoke    built in (preview)
+local.openapi-3.1.r4       check, pull, invoke    built in (preview)
+local.openapi-3.0.r4       check, pull, invoke    built in (preview)
+local.openapi-2.0.r4       check, pull, invoke    built in (preview)
+local.usage-7.7.r2         check, invoke          built in (preview)
 ";
 const GRAPH: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
 /// What ob has built in, as ob lists it.
@@ -112,7 +112,8 @@ fn builtin() -> String {
     let (mcp, literal) = (crate::kinds::MCP_KIND, crate::kinds::LITERAL_KIND);
     format!(
         "{BEFORE}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH}\
-         {literal:<27}check, invoke          built in (preview)\n"
+         {literal:<27}check, invoke          built in (preview)\n\
+         local.jsonata.r2           check, invoke          built in (preview)\n"
     )
 }
 const QUEUE: &str = "fixture.queue@1            invoke                 delegate d_0001\n";
@@ -183,7 +184,7 @@ async fn unasked_delegate_is_named_and_unknown_support_has_no_verdict() {
         Status::Done
     );
     let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(v["kinds"].as_array().unwrap().len(), 8);
+    assert_eq!(v["kinds"].as_array().unwrap().len(), 9);
     let down = "its openbindings.kind-descriptor.listKinds answer is not what the operation returns: test unavailable";
     assert_eq!(
         v["unasked"],

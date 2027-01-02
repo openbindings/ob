@@ -7,8 +7,8 @@ mod streamed;
 mod witness;
 
 use ob_tool::{
-    Code, DEPTH, Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start,
-    Status, Stream, Together, enter as enter_code, has_room,
+    Code, Deliver, Entered, Limits, Memory, NotStarted, Outcome, Process, Run, Start, Status,
+    Stream, Together, enter as enter_code, has_room,
 };
 use std::{
     future::{Ready, ready},
@@ -67,9 +67,8 @@ impl promises::Bench for InMemory {
     fn tool(&self) -> ob_tool::Tool {
         run(&[]).tool
     }
-    fn adds(&self, run: &Run) -> Option<(String, String)> {
-        // Such a run gets a process.
-        (run.environment.is_some()).then(|| (DEPTH.into(), "1".into()))
+    fn adds(&self, _: &Run) -> Option<(String, String)> {
+        None
     }
 }
 

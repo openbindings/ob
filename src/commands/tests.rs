@@ -105,7 +105,7 @@ fn every_domain_path_and_flag_matches_the_frozen_surface() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 30);
+    assert_eq!(count, 21);
 }
 
 /// What a completion script says of an argument is its row in its page: each
@@ -207,7 +207,7 @@ fn every_frozen_description_is_its_pages() {
         serde_json::from_str(include_str!("../../tests/fixtures/surface.json")).unwrap();
     let mut count = 0;
     walk(&reference, &root(), &mut count);
-    assert_eq!(count, 35);
+    assert_eq!(count, 25);
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn missing_required_flags_invalid_types_and_repeated_singletons_refuse() {
         vec!["ob", "delegate", "add", "x"],
         vec!["ob", "show", "x", "-F", "yaml"],
         vec!["ob", "show", "x", "-F", "json", "-F", "text"],
-        vec!["ob", "kind", "local.openapi-3.1.r3", "local.openapi-3.0.r3"],
+        vec!["ob", "kind", "local.openapi-3.1.r4", "local.openapi-3.0.r4"],
         vec!["ob", "delegate", "add", "x", "--job", "inspect"],
         vec!["ob", "show", "x", "createTask", "extra"],
         vec!["ob", "bundle"],
@@ -914,6 +914,7 @@ fn pages_describe_the_round_four_service_behaviour() {
     let list = words(&["context", "list"]);
     assert!(list.contains("STALE is yes when the document or source is gone"));
     assert!(list.contains("no when the record still matches"));
+    assert!(list.contains("(staleChoices in JSON)"));
     assert!(list.contains("not checked for a URL"));
 }
 

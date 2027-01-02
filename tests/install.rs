@@ -117,6 +117,37 @@ fn private(path: &std::path::Path, mode: u32) {
     #[cfg(not(unix))]
     let _ = (path, mode);
 }
+/// Whether a delegate with a higher preference takes the kind, only the delegate could say.
+#[test]
+fn a_delegate_that_may_come_first_stops_a_call_with_native_references() {
+    let s = Install::new();
+    let source = json!({"kind": "local.openapi-3.1.r4", "data": {"document": {
+        "openapi": "3.1.0", "info": {"title": "T", "version": "1"},
+        "servers": [{"url": CLOSED}],
+        "paths": {"/x": {"get": {"responses": {"200": {"description": "ok"}}}}}}}});
+    let root = json!({"openbindings": "0.2.0", "operations": {"run": {"$ref": "urn:library#/op"}},
+        "sources": {"api": source},
+        "bindings": {"b": {"operation": "run", "source": "api",
+            "data": {"path": "/x", "method": "get"}}}});
+    s.file("root", root.to_string());
+    s.file("lib", r#"{"op": {}}"#);
+    let mut call = vec!["invoke", "root", "run", "--native", "--preflight"];
+    call.extend(["--native-file", "urn:library", "lib"]);
+    let id = s.seed("invoke", job_contract::invoke());
+    s.call(&call, 0);
+    let record = s.0.join(format!("config/delegates/{id}.obi"));
+    let equal = fs::read_to_string(&record).unwrap();
+    let above = equal.replacen("\"preferences\":{}", "\"preferences\":{\"invoke\":1}", 1);
+    assert_ne!(above, equal);
+    fs::write(&record, above).unwrap();
+    let refused = s.call(&call, 3);
+    for part in [
+        "error: a delegate can come before the built-in support, and ob cannot give a delegate a document with native references, so the call was not sent (ERR_UNSUPPORTED_NATIVE_REFERENCES)",
+        "hint: look at ob delegate list for a preference above 0",
+    ] {
+        assert!(text(&refused.stderr).contains(part), "{refused:?}");
+    }
+}
 /// An API on a loopback port nothing listens on: a call to it fails at
 /// once, sending nothing.
 const CLOSED: &str = "http://127.0.0.1:9";
@@ -234,7 +265,7 @@ fn j28_the_group_states_each_job_and_refuses_an_invoke_bridge() {
         (text(&refused.stdout), text(&refused.stderr)),
         (
             "",
-            "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding exchanges a stream of frames, but the binding ob would call it through, invokeBinding.http, uses local.openapi-3.1.r3, which takes one input value per call; nothing was registered (ERR_DELEGATE)\n"
+            "error: cannot register for invoke: openbindings.binding-invoker.invokeBinding exchanges a stream of frames, but the binding ob would call it through, invokeBinding.http, uses local.openapi-3.1.r4, which carries no such stream; nothing was registered (ERR_DELEGATE)\n"
         )
     );
     assert_eq!(text(&s.call(&["delegate", "list"], 0).stdout), empty);
@@ -271,7 +302,7 @@ fn invoke_registrations_from_an_earlier_ob_are_listed_and_cannot_be_asked() {
     // no kind this ob invokes built in; the job table with an advertising
     // bridge is exercised with the test-only host
     // (the_job_rule_selects_the_advertised_bridge_byte_for_byte).
-    let result = s.call(&["kind", "local.openapi-3.1.r3", "-F", "json"], 0);
+    let result = s.call(&["kind", "local.openapi-3.1.r4", "-F", "json"], 0);
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     let cause = "no binding of its openbindings.kind-descriptor.listKinds uses a kind this ob invokes built in";
     assert_eq!(
@@ -469,7 +500,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
          warning: delegate {unbound} could not be asked: {binding}\n"
     );
     assert_eq!(text(&listed.stderr), warnings);
-    let described = s.call(&["kind", "local.openapi-3.1.r3", "-F", "json"], 0);
+    let described = s.call(&["kind", "local.openapi-3.1.r4", "-F", "json"], 0);
     let mut description: Value = serde_json::from_slice(&described.stdout).unwrap();
     let builtin = json!({"provider":"built-in","preference":0,"supported":true});
     assert_eq!(
@@ -508,7 +539,7 @@ fn ob_kinds_json_says_why_each_delegate_could_not_be_asked() {
 #[test]
 fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_kind() {
     let reasons = |s: &Install, pull: &str, invoke: &str| {
-        let page = s.call(&["kind", "local.openapi-3.1.r3"], 0);
+        let page = s.call(&["kind", "local.openapi-3.1.r4"], 0);
         assert!(
             text(&page.stdout).ends_with(&format!(
                 "\nJOB      PROVIDER   REASON\npull     built in   {pull}\ninvoke   built in   {invoke}\n"
@@ -516,7 +547,7 @@ fn the_only_provider_to_answer_is_not_said_to_be_the_only_one_that_supports_the_
             "{}",
             text(&page.stdout)
         );
-        let report = s.json(&["kind", "local.openapi-3.1.r3"]);
+        let report = s.json(&["kind", "local.openapi-3.1.r4"]);
         for job in [0, 1] {
             assert_eq!(report["jobs"][job]["provider"], "built-in");
             assert_eq!(report["jobs"][job]["reason"], "only-supporter");
@@ -550,7 +581,7 @@ fn describe_writes_the_builtin_interface_or_one_local_files_commands() {
     let binding = &doc["bindings"]["describeInterface"];
     assert_eq!(binding["operation"], "describeInterface");
     assert_eq!(binding["data"]["command"], "describe");
-    assert_eq!(doc["sources"]["ob"]["kind"], "local.usage-7.7.r1");
+    assert_eq!(doc["sources"]["ob"]["kind"], "local.usage-7.7.r2");
 
     // A command named describe in a file belongs to that file.
     let file = "source file.json";
@@ -559,7 +590,7 @@ fn describe_writes_the_builtin_interface_or_one_local_files_commands() {
         "operations": {"describe": {}},
         "bindings": {"read": {"operation": "describe", "source": "cmd",
                               "data": {"command": "list"}}},
-        "sources": {"cmd": {"kind": "local.usage-7.7.r1",
+        "sources": {"cmd": {"kind": "local.usage-7.7.r2",
                             "data": {"document": "bin \"ob\"\ncmd \"list\"\n"}}}
     })
     .to_string();
@@ -812,10 +843,9 @@ fn admission_uses_keys_and_provider_aliases_and_both_schema_directions() {
 fn a_delegate_may_also_offer_a_command_line_tool() {
     let api: Value = serde_json::from_str(&callable(job_contract::pull())).unwrap();
     // A graph can run programs too.
-    let tool = json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"notes\""}});
+    let tool = json!({"kind": "local.usage-7.7.r2", "data": {"document": "bin \"notes\""}});
     let graphs = json!({"kind": "local.operation-graph.r1"});
-    let steps =
-        json!({"nodes": {"step": "step"}, "edges": [["$input", "step"], ["step", "$output"]]});
+    let steps = json!({"nodes": {"step": {"operation": "step"}}, "edges": [["$input", "step"], ["step", "$output"]]});
     // An MCP server can be a program, so none counts, also not one at an address.
     let server = json!({"server": {"url": "http://127.0.0.1:9/mcp"}, "revisions": ["2025-11-25"]});
     let server = json!({"kind": MCP_KIND, "data": server});
@@ -955,13 +985,13 @@ fn reports_carry_every_warning_about_a_registration() {
     let all = [ignored.clone(), skipped.clone(), unasked.clone()];
     assert_eq!(found(&["delegate", "list"], 0), all[..2]);
     assert_eq!(found(&["kind"], 0), all);
-    assert_eq!(found(&["kind", "local.openapi-3.1.r3"], 0), all);
+    assert_eq!(found(&["kind", "local.openapi-3.1.r4"], 0), all);
     assert_eq!(found(&["source", "pull", "doc", "--check"], 4), all);
     assert_eq!(found(&["source", "pull", "doc", "--dry-run"], 4), all);
     let document =
         r#"{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}}"#;
     let add = ["source", "add", "doc", "t", "--kind"];
-    let add = [&add[..], &["local.openapi-3.1.r3", "--data", document]].concat();
+    let add = [&add[..], &["local.openapi-3.1.r4", "--data", document]].concat();
     let add = [&add[..], &["--dry-run"]].concat();
     // Built-in support outranks the delegate, which is not asked.
     assert_eq!(found(&add, 0), all[..2]);
@@ -975,7 +1005,7 @@ fn reports_carry_every_warning_about_a_registration() {
     let record = fs::read_to_string(&rank).unwrap();
     fs::write(&rank, record.replacen("{}}", "{\"pull\":\"1\"}}", 1)).unwrap();
     assert_eq!(
-        found(&["kind", "local.openapi-3.1.r3"], 0)[2],
+        found(&["kind", "local.openapi-3.1.r4"], 0)[2],
         format!("{unasked}; it might have ranked above the provider chosen")
     );
     // Every other command that chose a provider says who served in its
@@ -985,10 +1015,10 @@ fn reports_carry_every_warning_about_a_registration() {
         all[2] = format!("{unasked}; using built-in support for {what}");
         all
     };
-    assert_eq!(found(&add, 0), instead("local.openapi-3.1.r3"));
+    assert_eq!(found(&add, 0), instead("local.openapi-3.1.r4"));
     s.file(
         "api.obi.json",
-        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{"api":{{"kind":"local.openapi-3.1.r3","data":{document}}}}}}}"#),
+        format!(r#"{{"openbindings":"0.2.0","operations":{{}},"sources":{{"api":{{"kind":"local.openapi-3.1.r4","data":{document}}}}}}}"#),
     );
     let pull = ["source", "pull", "api.obi.json", "--check"];
     assert_eq!(found(&pull, 0), instead("pull"));
@@ -1712,7 +1742,7 @@ fn exact_preferences_sort_and_unknown_support_stays_distinct() {
     }
     // Parse as exact JSON: this report includes a finite number outside
     // binary64. ob kind <kind> lists every candidate in rank order.
-    let out = s.call(&["kind", "local.openapi-3.1.r3", "-F", "json"], 0);
+    let out = s.call(&["kind", "local.openapi-3.1.r4", "-F", "json"], 0);
     let value = openbindings::JsonValue::parse(out.stdout).unwrap();
     let pull = value.at("/jobs/0").unwrap();
     let order: Vec<_> = pull
@@ -1953,7 +1983,7 @@ fn one_damaged_record_is_skipped_with_a_warning_and_its_id_never_reused() {
     // Every listing and every assembly of the installed kinds goes on.
     for args in [
         vec!["delegate", "list", "-F", "json"],
-        vec!["kind", "local.openapi-3.1.r3"],
+        vec!["kind", "local.openapi-3.1.r4"],
         vec!["kind"],
     ] {
         let out = s.call(&args, 0);
@@ -2001,7 +2031,7 @@ fn framed_elsewhere() -> Value {
 /// It says what the delegate pages say, in their words (choice 74).
 const REACH: &str = "hint: registering calls nothing; ob reaches a delegate only through bindings of a kind it invokes built in, which ob kind lists\n";
 /// A delegate OBI with every operation bound through the built-in OpenAPI
-/// 3.1 kind, which takes one input value per call.
+/// 3.1 kind, which cannot carry a two-way invocation frame stream.
 fn bound_through_openapi(contract: &str) -> Value {
     let mut doc: Value = serde_json::from_str(contract).unwrap();
     let ok = json!({"responses": {"200": {"description": "ok"}}});
@@ -2061,7 +2091,7 @@ fn invoke_registration_needs_a_binding_that_can_carry_frames() {
     let s = Install::new();
     let frames = "openbindings.binding-invoker.invokeBinding exchanges a stream of frames, \
          but the binding ob would call it through";
-    let one_input = "uses local.openapi-3.1.r3, which takes one input value per call; \
+    let one_input = "uses local.openapi-3.1.r4, which carries no such stream; \
          nothing was registered (ERR_DELEGATE)";
     // The binding already uses a kind ob invokes built in, and none carries
     // frames, so no step follows: no hint (S6).
@@ -2582,7 +2612,7 @@ fn a_check_or_pull_a_delegate_fails_names_the_cause() {
 #[test]
 #[ignore = "requires permission to bind a loopback socket"]
 fn an_add_names_the_delegate_that_does_not_check_the_kind() {
-    const UNCHECKED: &str = r#"[{"kind":"local.openapi-3.1.r3","supports":["openbindings.source-puller.pullSource"]},{"kind":"mini.text@1","supports":["openbindings.source-puller.pullSource"]}]"#;
+    const UNCHECKED: &str = r#"[{"kind":"local.openapi-3.1.r4","supports":["openbindings.source-puller.pullSource"]},{"kind":"mini.text@1","supports":["openbindings.source-puller.pullSource"]}]"#;
     let unchecked: Reply = |path| match path {
         "/listKinds" => (200, UNCHECKED),
         _ => (500, r#"{"message":"not asked"}"#),
@@ -2591,7 +2621,7 @@ fn an_add_names_the_delegate_that_does_not_check_the_kind() {
         "/listKinds" => (200, UNCHECKED),
         "/describeKind" => (
             200,
-            r#"{"kind":"local.openapi-3.1.r3","description":"Pulls.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
+            r#"{"kind":"local.openapi-3.1.r4","description":"Pulls.","supports":["openbindings.source-puller.pullSource"],"pull":{"description":"Reads.","executes":false}}"#,
         ),
         _ => (500, r#"{"message":"not asked"}"#),
     };
@@ -2606,8 +2636,8 @@ fn an_add_names_the_delegate_that_does_not_check_the_kind() {
     for (reply, kind, hint) in [
         (
             openapi,
-            "local.openapi-3.1.r3",
-            "ob kind local.openapi-3.1.r3 shows why",
+            "local.openapi-3.1.r4",
+            "ob kind local.openapi-3.1.r4 shows why",
         ),
         (
             text_kind,
@@ -2844,7 +2874,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     assert_eq!(
         text(&r.stdout),
         "doc.obi.json:1:151: mini.text@1: binding data, checked by delegate d_0001: 5 is not a string (at /bindings/o.t/data)\n\
-         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision 424df1a)\n"
+         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision ca72aff)\n"
     );
     s.file(
         "doc.obi.json",
@@ -2853,7 +2883,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     let r = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
     assert_eq!(
         text(&r.stdout),
-        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision 424df1a)\n"
+        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; delegate d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision ca72aff)\n"
     );
 }
 
@@ -3028,15 +3058,15 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
         |path| match path {
             "/listKinds" => (
                 200,
-                r#"[{"kind":"local.openapi-3.1.r3","supports":["openbindings.source-puller.pullSource"]}]"#,
+                r#"[{"kind":"local.openapi-3.1.r4","supports":["openbindings.source-puller.pullSource"]}]"#,
             ),
             _ => (500, r#"{"message":"boom"}"#),
         },
         text_puller,
     );
-    let kind = s.call(&["kind", "local.openapi-3.1.r3"], 0);
+    let kind = s.call(&["kind", "local.openapi-3.1.r4"], 0);
     assert!(
-        text(&kind.stdout).starts_with("local.openapi-3.1.r3 (built in, preview)\n")
+        text(&kind.stdout).starts_with("local.openapi-3.1.r4 (built in, preview)\n")
             && text(&kind.stdout).contains("\npull     built in"),
         "{}",
         text(&kind.stdout)
@@ -3365,12 +3395,12 @@ fn a_delegate_that_cannot_decide_support_for_the_kinds_used_is_not_asked() {
     let s = seeded(&doc);
     s.file(
         "api.obi.json",
-        r##"{"openbindings":"0.2.0","operations":{"get":{}},"sources":{"api":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"A","version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],"paths":{"/get":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"get.api":{"operation":"get","source":"api","data":{"path":"/get","method":"get"}}}}"##,
+        r##"{"openbindings":"0.2.0","operations":{"get":{}},"sources":{"api":{"kind":"local.openapi-3.1.r4","data":{"document":{"openapi":"3.1.0","info":{"title":"A","version":"1"},"servers":[{"url":"http://127.0.0.1:9"}],"paths":{"/get":{"get":{"responses":{"200":{"description":"ok"}}}}}}}}},"bindings":{"get.api":{"operation":"get","source":"api","data":{"path":"/get","method":"get"}}}}"##,
     );
     let run = |args: &[&str]| {
         s.command(args).output().unwrap();
     };
-    // Built-in support serves local.openapi-3.1.r3 for invoke and wins at the
+    // Built-in support serves local.openapi-3.1.r4 for invoke and wins at the
     // delegate's preference, 0, whatever the delegate would answer. (ob kind
     // <kind> asks every delegate: it lists every candidate.)
     for args in [
@@ -3463,14 +3493,15 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         text(&list.stdout),
         format!(
             "KIND                       SUPPORTS               PROVIDER\n\
-         local.openapi-3.2.r4       check, pull, invoke    built in (preview)\n\
-         local.openapi-3.1.r3       check, pull, invoke    built in (preview)\n\
-         local.openapi-3.0.r3       check, pull, invoke    built in (preview)\n\
-         local.openapi-2.0.r3       check, pull, invoke    built in (preview)\n\
-         local.usage-7.7.r1         check, invoke          built in (preview)\n\
+         local.openapi-3.2.r5       check, pull, invoke    built in (preview)\n\
+         local.openapi-3.1.r4       check, pull, invoke    built in (preview)\n\
+         local.openapi-3.0.r4       check, pull, invoke    built in (preview)\n\
+         local.openapi-2.0.r4       check, pull, invoke    built in (preview)\n\
+         local.usage-7.7.r2         check, invoke          built in (preview)\n\
          {mcp:<27}check, pull, invoke    built in (preview)\n\
          local.operation-graph.r1   invoke                 built in (preview)\n\
          {literal:<27}check, invoke          built in (preview)\n\
+         local.jsonata.r2           check, invoke          built in (preview)\n\
          mini.none@1                -                      delegate d_0001\n"
         )
     );
@@ -3485,7 +3516,11 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         assert!(text(&out.stdout).lines().all(|line| !line.ends_with(' ')));
     }
     // JSON says it as an empty array, as ever.
-    let delegate = &s.json(&["kind"])["kinds"][8];
+    let inventory = s.json(&["kind"]);
+    let rows = inventory["kinds"].as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[8]["kind"], "local.jsonata.r2");
+    let delegate = &rows[9];
     assert_eq!(delegate["kind"], "mini.none@1");
     assert_eq!(delegate["supports"], json!([]));
     assert_eq!(s.json(&["kind", "mini.none@1"])["supports"], json!([]));
@@ -3975,13 +4010,13 @@ fn all_per_user_state_is_in_the_profile_on_windows() {
     let add = ["delegate", "add", "d.obi.json", "--job", "pull"];
     let done = run(&add, None);
     assert_eq!(done.0, 0, "{done:?}");
-    let register = ["runtime", "register", "acme", "d.obi.json"];
-    let done = run(&register, None);
+    let shortcut = ["shortcut", "add", "acme", "d.obi.json"];
+    let done = run(&shortcut, None);
     assert_eq!(done.0, 0, "{done:?}");
     let base = appdata.join("ob");
     assert!(base.join(r"delegates\d_0001.obi").is_file());
     let user = access_lists::user();
-    for part in ["", "delegates", "interfaces"] {
+    for part in ["", "delegates", "shortcuts"] {
         let alone = [
             "True".to_owned(),
             format!("Allow {user} FullControl ContainerInherit, ObjectInherit"),
@@ -4319,12 +4354,12 @@ impl ByWindows {
     fn records(&self) -> Vec<PathBuf> {
         (fs::read_dir(self.contexts()).unwrap())
             .map(|entry| entry.unwrap().path())
-            .filter(|path| !path.ends_with(".lock"))
+            .filter(|path| path.is_file() && path.file_name().is_some_and(|name| name.len() == 64))
             .collect()
     }
-    /// Registers the document, stores a login for it as `store` does, changes
-    /// its file by `change`, and removes the interface. Nothing of it stays.
-    fn goes_with_its_interface(
+    /// An identical document under a different name has its own sign-in.
+    /// Removing that record works even if it can no longer be decrypted.
+    fn can_be_removed_separately(
         &self,
         store: impl Fn(&[&str]),
         change: impl Fn(Vec<u8>) -> Vec<u8>,
@@ -4335,8 +4370,9 @@ impl ByWindows {
             text(&out.stderr).to_owned()
         };
         let before = self.records();
-        does(&["runtime", "register", "acme", "d.obi.json"]);
-        store(&["context", "set", "interface:acme", "s0", "@login.json"]);
+        let contents: Vec<_> = before.iter().map(|path| fs::read(path).unwrap()).collect();
+        fs::copy(self.0.0.join("d.obi.json"), self.0.0.join("copy.obi.json")).unwrap();
+        store(&["context", "set", "copy.obi.json", "s0", "@login.json"]);
         let mut new = self.records();
         new.retain(|record| !before.contains(record));
         assert_eq!(new.len(), 1, "{new:?}");
@@ -4345,16 +4381,19 @@ impl ByWindows {
         let changed = change(stored.clone());
         fs::write(&new[0], &changed).unwrap();
         let said = self
-            .ob(&["context", "list", "interface:acme"])
+            .ob(&["context", "list", "copy.obi.json"])
             .output()
             .unwrap();
         let shut = text(&said.stderr).contains("Windows does not decrypt");
         assert_eq!(shut, changed != stored, "{said:?}");
         assert_eq!(
-            does(&["runtime", "remove", "acme"]),
-            "removed interface acme and the context stored for it\n"
+            does(&["context", "remove", "copy.obi.json", "s0"]),
+            "removed the context stored for copy.obi.json s0\n"
         );
         assert_eq!(self.records(), before);
+        for (file, bytes) in before.iter().zip(contents) {
+            assert_eq!(fs::read(file).unwrap(), bytes);
+        }
     }
     /// The record in a file, as .NET opens it: ob adds no secret of its own.
     fn opened(&self, record: &std::path::Path) -> Vec<u8> {
@@ -4438,20 +4477,19 @@ fn windows_encrypts_a_stored_login_for_its_user() {
     }
 }
 
-/// A registered interface can go with the login that Windows encrypted for it, also
-/// where Windows does not decrypt that. A plain file from before is encrypted by the
-/// next write.
+/// A sign-in can be cleared even if Windows cannot decrypt it.
+/// A previously plain record is encrypted on its next write.
 #[cfg(windows)]
 #[test]
-fn what_windows_encrypted_goes_with_its_interface() {
+fn what_windows_encrypted_can_be_removed_separately() {
     let (s, _) = ByWindows::new(1);
     assert!(s.set("s0").status().unwrap().success());
     let sets = |args: &[&str]| {
         let out = s.ob(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
     };
-    s.goes_with_its_interface(sets, |stored| stored);
-    s.goes_with_its_interface(sets, |mut stored| {
+    s.can_be_removed_separately(sets, |stored| stored);
+    s.can_be_removed_separately(sets, |mut stored| {
         *stored.last_mut().unwrap() ^= 1;
         stored
     });
@@ -4470,12 +4508,12 @@ fn what_windows_encrypted_goes_with_its_interface() {
         sets(args);
         assert_eq!(s.records().iter().filter(|it| has(it)).count(), 0);
     };
-    s.goes_with_its_interface(plain_before, |stored| stored);
+    s.can_be_removed_separately(plain_before, |stored| stored);
 }
 
 /// The very same record, encrypted for another account of this machine. ob says
-/// that Windows does not decrypt it and how to remove it, and leaves it there. In
-/// the place of what is stored for a registered interface, it goes with that.
+/// that Windows does not decrypt it and how to remove it, and leaves it there.
+/// Removing another file’s unreadable login leaves the first intact.
 #[cfg(windows)]
 #[test]
 #[ignore = "runs a task as the system's own account, which only an administrator can"]
@@ -4523,7 +4561,7 @@ Move-Item \"$PSScriptRoot\\sealed.part\" \"$PSScriptRoot\\sealed\"
     }
     assert!(fs::read(&record).unwrap() == others);
     let sets = |args: &[&str]| assert!(s.ob(args).status().unwrap().success());
-    s.goes_with_its_interface(sets, |_| others.clone());
+    s.can_be_removed_separately(sets, |_| others.clone());
     assert!(fs::read(&record).unwrap() == others);
     // It was the encryption alone.
     fs::write(&record, own).unwrap();
@@ -4553,9 +4591,9 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
     );
     let set = ["context", "set", "d.obi.json", "api", "-"];
     s.input(&set, br#"{"token":"secret"}"#, 0);
-    s.call(&["runtime", "register", "acme", "d.obi.json"], 0);
+    s.call(&["shortcut", "add", "acme", "d.obi.json"], 0);
     let user = user();
-    for store in ["delegates", "contexts", "interfaces"] {
+    for store in ["delegates", "contexts", "shortcuts"] {
         let dir = config.join(store);
         let parts = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
         let parts: Vec<_> = std::iter::once(dir.clone()).chain(parts).collect();
@@ -4605,8 +4643,8 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
     powershell(&repair, &contexts);
     s.call(&["context", "list"], 0);
 
-    // One record of the other stores, which is shared or a folder. The rest of
-    // a store stays in use, so a list only warns.
+    // A single damaged context record leaves the rest readable. Shortcuts
+    // share a single file, so ob cannot list or follow them until repaired.
     let record_in = |store: &str| {
         let parts = fs::read_dir(config.join(store)).unwrap();
         parts
@@ -4617,24 +4655,21 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
             })
             .unwrap()
     };
-    for (store, list, used) in [
+    for (store, list, used, code) in [
         (
             "contexts",
-            ["context", "list"],
+            &["context", "list"][..],
             &["context", "list", "d.obi.json", "api"][..],
+            0,
         ),
-        (
-            "interfaces",
-            ["runtime", "list"],
-            &["show", "interface:acme"],
-        ),
+        ("shortcuts", &["list"][..], &["show", "acme"][..], 2),
     ] {
         let record = record_in(store);
         let path = record.display();
         icacls(&record, &["/grant", &format!("{EVERYONE}:(R)")]);
         let repair =
             format!("icacls {path} /inheritance:r /remove:g '{EVERYONE}' /grant:r '*{user}:F'");
-        let said = s.call(&list, 0);
+        let said = s.call(list, code);
         let said = text(&said.stderr);
         assert!(
             said.contains(&format!("{path} is open to other users")),
@@ -4642,11 +4677,10 @@ fn windows_store_parts_are_the_users_alone_and_one_that_shares_is_refused() {
         );
         assert!(said.contains(&repair), "{said}");
         let said = s.command(used).output().unwrap();
-        let code = if store == "contexts" { 0 } else { 2 };
         assert_eq!(said.status.code(), Some(code), "{said:?}");
         assert!(text(&said.stderr).contains(&repair), "{said:?}");
         powershell(&repair, &record);
-        assert_eq!(text(&s.call(&list, 0).stderr), "");
+        assert_eq!(text(&s.call(list, 0).stderr), "");
         assert_eq!(text(&s.call(used, 0).stderr), "");
     }
     let record = record_in("contexts");
@@ -5211,8 +5245,6 @@ fn the_output_topic_names_where_the_report_schemas_are() {
             "delegate.json",
             "fmt.json",
             "get.json",
-            "interface-list.json",
-            "interface.json",
             "invoke-note.json",
             "kind.json",
             "list.json",

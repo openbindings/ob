@@ -29,23 +29,6 @@ use std::{
 
 pub(crate) struct Local;
 
-/// The program file of a source whose tool is this ob: one that ob ships and
-/// nobody has changed since. The tool of any other source is found as programs
-/// are. `document` is how the call names the document that has it.
-pub(crate) fn itself(document: &str, source: &openbindings::Source) -> Option<PathBuf> {
-    let ships = crate::install::interfaces::is_run_by_ob(document, source);
-    ships.then(inside::file).flatten()
-}
-
-/// Names the program file of a tool that is this ob. A file that the caller
-/// names is the tool.
-fn settle(mut run: Run) -> Run {
-    if run.tool.program.is_none() {
-        run.tool.program = service::itself();
-    }
-    run
-}
-
 fn process<A>(allow: A) -> Process<A> {
     Process {
         path: env::var_os("PATH").unwrap_or_default(),
@@ -128,7 +111,7 @@ impl Local {
         let begins =
             move || -> Box<dyn FnOnce()> { Box::new(kinds::server_starting(called.clone())) };
         let delivery = delivery(&starting, begins);
-        let talk = delivery.program.talk(settle(run), added, limits).await;
+        let talk = delivery.program.talk(run, added, limits).await;
         let talk = ended(talk, &starting)?;
         let (tell, gone) = tokio::sync::oneshot::channel();
         let hurry = talk.ending.hurry();
@@ -152,7 +135,7 @@ impl Local {
 
 impl kinds::Programs for Local {
     fn place(&self, run: &Run) -> Result<(PathBuf, PathBuf), NotStarted> {
-        process(()).place(&settle(run.clone()))
+        process(()).place(&run.clone())
     }
     fn delivery(&self, run: &Run, file: &Path, folder: &Path) -> Result<(), String> {
         inside::code(&Start::of(run, file, folder)).map(drop)
@@ -162,9 +145,7 @@ impl kinds::Programs for Local {
 impl Deliver for Local {
     async fn deliver(&self, run: Run, limits: &Limits) -> Result<Outcome, NotStarted> {
         let starting = Starting::default();
-        let run = delivery(&starting, is_the_call)
-            .deliver(settle(run), limits)
-            .await;
+        let run = delivery(&starting, is_the_call).deliver(run, limits).await;
         ended(run, &starting)
     }
 }
@@ -178,7 +159,7 @@ impl Stream for Local {
     ) -> Result<Outcome, NotStarted> {
         let starting = Starting::default();
         let run = delivery(&starting, is_the_call)
-            .stream(settle(run), limits, take)
+            .stream(run, limits, take)
             .await;
         ended(run, &starting)
     }
@@ -564,7 +545,9 @@ impl Runs {
         let part = |part: &Part| match part {
             Part::Fixed(text) => json!(text),
             Part::Member(name) => json!({"member": name}),
-            Part::Expression(text) => json!({"expression": text}),
+            Part::Flag { flag, member } => json!({"flag": flag, "member": member}),
+            Part::WholeFlag(flag) => json!({"flag": flag, "input": true}),
+            Part::WithStdin(text) => json!({"withStdin": text}),
             Part::Input => json!({"input": true}),
         };
         match self {
@@ -603,14 +586,21 @@ pub(crate) fn tell_added(run: &mut Value, added: Option<&kinds::Added>) {
 /// What a person sees before the first step of a graph that the OBI that `about`
 /// names has: everything that its steps, each with its operation, run here. As in
 /// [`shown`], this says where something is left out.
-pub(crate) fn steps_shown(about: &str, steps: &BTreeMap<String, Runs>, asks: bool) -> String {
-    steps_within(output::error_columns(), about, steps, asks)
+/// `often` names the steps that can run more than once.
+pub(crate) fn steps_shown(
+    about: &str,
+    steps: &BTreeMap<String, Runs>,
+    often: Option<&str>,
+    asks: bool,
+) -> String {
+    steps_within(output::error_columns(), about, steps, often, asks)
 }
 /// The same in rows of at most `width` columns, if that is known.
 fn steps_within(
     width: Option<usize>,
     about: &str,
     steps: &BTreeMap<String, Runs>,
+    often: Option<&str>,
     asks: bool,
 ) -> String {
     let mut shown = format!("{about} runs programs on this computer:");
@@ -663,6 +653,9 @@ fn steps_within(
         shown.push_str(
             "\nWhat stands in < > depends on what the step gets, often from an earlier step, so ob cannot show it yet.",
         );
+    }
+    if let Some(often) = often {
+        shown.push_str(&format!("\nNote: {}.", text::visible(often)));
     }
     if let Some(width) = width {
         shown = fitted(&shown, width);
@@ -749,7 +742,16 @@ fn piece(part: &Part) -> (String, bool) {
         Part::Input => return ("<what the step gets>".into(), false),
         Part::Fixed(text) => (text, None),
         Part::Member(name) => (name, Some("")),
-        Part::Expression(text) => (text, Some("what this makes of what the step gets: ")),
+        Part::Flag { flag, member } => {
+            let (flag, flag_cut) = quoted_name(flag);
+            let (member, member_cut) = quoted_name(member);
+            return (
+                format!("<flag {flag} from {member}>"),
+                flag_cut || member_cut,
+            );
+        }
+        Part::WholeFlag(name) => (name, Some("whole input for flag ")),
+        Part::WithStdin(text) => (text, Some("with standard input: ")),
     };
     let first = first(text, WORD);
     let shown = match before {
@@ -802,6 +804,22 @@ fn bytes(count: usize) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_flag_depends_on_its_member() {
+        let shown = |member: &str| {
+            piece(&Part::Flag {
+                flag: "apply".into(),
+                member: member.into(),
+            })
+        };
+        assert_eq!(
+            shown("choice"),
+            (r#"<flag "apply" from "choice">"#.into(), false)
+        );
+        assert!(!shown("left\nright").0.contains('\n'));
+        assert!(shown(&"λ".repeat(WORD + 1)).1);
+    }
+
     /// What the question for a graph shows of one step.
     fn asked(width: Option<usize>, word: &str, names: &[String], value: &str) -> String {
         let runs = Runs::Program(kinds::Outlined {
@@ -818,7 +836,7 @@ mod tests {
             },
         });
         let steps = BTreeMap::from([("tell".into(), runs)]);
-        steps_within(width, "the OBI", &steps, true)
+        steps_within(width, "the OBI", &steps, None, true)
     }
 
     /// What the question for one program shows.
@@ -903,5 +921,110 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The text shown by a real program question is always untrusted.
+    fn preview(words: &[String], body: &str) -> String {
+        let start = Start {
+            name: "notes",
+            file: Path::new("notes"),
+            words,
+            input: Some(body.as_bytes()),
+            folder: Path::new("here"),
+            environment: None,
+            talks: None,
+        };
+        shown(
+            "the OBI",
+            &start,
+            true,
+            "--preflight shows everything and runs nothing.",
+        )
+    }
+    #[test]
+    fn command_and_input_disclosures_are_bounded_and_escaped() {
+        let dangerous = format!("\u{1b}[2Jgone\n{}", "x".repeat(5000));
+        let report = preview(&[dangerous], "");
+        assert!(!report.contains('\u{1b}') && !report.contains(&"x".repeat(5000)));
+        assert!(report.contains("[5009 bytes in all]"), "{report}");
+        let ask = |title: &str, body: &str| {
+            let report = preview(&["add".into(), title.into()], body);
+            let detail = report.split_once(" of input").unwrap().1.to_string();
+            (format!("{report}\n"), format!("{detail}\n"))
+        };
+        let left_out = |what: &str| {
+            format!("{what} not shown in full. --preflight shows everything and runs nothing.\n")
+        };
+
+        let (_, shown) = ask("a", "cd /\nrm -r notes\u{1b}[8m\n\nRun it? no\n");
+        let whole = ":\n  | cd /\n  | rm -r notes\\u001b[8m\n  | \n  | Run it? no\n";
+        assert_eq!(shown, whole);
+
+        let many = "true\n".repeat(11);
+        let (_, shown) = ask("a", &many);
+        let ten = "  | true\n".repeat(10);
+        assert_eq!(shown, format!(":\n{ten}{}", left_out("The input is")));
+        let (_, shown) = ask("a", &"x".repeat(601));
+        let first = "x".repeat(600);
+        assert_eq!(
+            shown,
+            format!(":\n  | {first}\n{}", left_out("The input is"))
+        );
+
+        let long = format!("{}; rm -r notes", "x".repeat(300));
+        let (all, shown) = ask(&long, "b");
+        assert!(all.contains("...[313 bytes in all]\n"), "{all}");
+        assert_eq!(shown, format!(":\n  | b\n{}", left_out("The words are")));
+        let (all, _) = ask(&long, &many);
+        assert!(
+            all.contains(&left_out("The words and the input are")),
+            "{all}"
+        );
+
+        // Many short words are cut too.
+
+        let line = preview(&vec!["t".into(); WORDS + 1], "");
+        assert!(line.contains(" more]\n"), "{line}");
+        assert!(
+            line.contains(left_out("The words are").trim_end()),
+            "{line}"
+        );
+    }
+    #[test]
+    fn a_wrapped_disclosure_distinguishes_untrusted_lines() {
+        let fake = "Run it? [y/N] y ok";
+        let title = format!("{}{fake}", "\u{4f60}\u{597d} x ".repeat(12));
+        let body = format!("{}{fake}\n\u{2060}{}", "word\t".repeat(9), "y".repeat(150));
+        let question = fitted(&preview(&[title], &body), 40);
+        let (words, input) = question.split_once("of input:\n").unwrap();
+        for (n, row) in words.lines().enumerate() {
+            assert!(n == 0 || row.starts_with("  "), "{row:?} in {question}");
+        }
+        assert!(input.lines().count() > 6, "{question}");
+        for row in input.lines() {
+            assert!(row.starts_with("  | "), "{row:?} in {question}");
+        }
+        for row in question.lines() {
+            let wide = |c: char| {
+                if c == '\t' {
+                    8
+                } else {
+                    1 + usize::from(!c.is_ascii())
+                }
+            };
+            assert!(row.chars().map(wide).sum::<usize>() <= 40, "{row:?}");
+        }
+        assert!(input.contains("\\u2060yyy"), "{question}");
+        // Nothing is lost: the text is there in all its rows.
+        let whole = body.replace('\n', "").replace('\u{2060}', "\\u2060");
+        let mut rest = &*whole;
+        for row in input.lines() {
+            let is_row = |text: &str| format!("  | {text}") == row;
+            let mut ends = (0..=rest.len()).rev();
+            let end = ends.find(|&end| rest.get(..end).is_some_and(is_row));
+            let end = end.unwrap_or_else(|| panic!("{row:?} does not go on with {rest:?}"));
+            rest = &rest[end..];
+        }
+        assert_eq!(rest, "", "{question}");
     }
 }

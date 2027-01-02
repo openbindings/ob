@@ -255,6 +255,7 @@ mod tests {
             stdin: None,
             folder: folder.path(),
             environment: None,
+            nesting: None,
             mark: None,
         };
         drop(Running::start(&program, &limits).unwrap());

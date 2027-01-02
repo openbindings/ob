@@ -222,3 +222,61 @@ get:
         assert_eq!(stored, fs::read(file("obi")).unwrap());
     }
 }
+
+#[test]
+fn servers_in_an_extension_are_data_but_a_custom_operation_can_set_a_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ob"))
+            .current_dir(dir.path())
+            .env("OB_CONFIG_DIR", file("config"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let entry = json!({
+        "openapi": "3.2.0", "info": {"title":"Notes","version":"1"},
+        "paths": {"/notes":{"$ref":"notes.json"}}
+    });
+    let servers = json!([{"url":"https://outside.invalid"}]);
+    let get = json!({"responses":{"204":{"description":"Done"}}});
+    fs::write(file("entry.json"), entry.to_string()).unwrap();
+    assert!(run(&["init", "obi"]).status.success());
+    let add = [
+        "source",
+        "add",
+        "obi",
+        "s",
+        "--from",
+        "entry.json",
+        "--location",
+        "https://entry.invalid/entry.json",
+        "--resource",
+        "notes.json=notes.json",
+        "--replace",
+    ];
+    let item = json!({"get":get, "x-note":{"servers":servers}});
+    fs::write(file("notes.json"), item.to_string()).unwrap();
+    let imported = run(&add);
+    assert!(imported.status.success(), "{imported:?}");
+    let stored = fs::read(file("obi")).unwrap();
+    let doc: Value = serde_json::from_slice(&stored).unwrap();
+    let root = &doc["sources"]["s"]["data"]["document"];
+    let target = root["paths"]["/notes"]["$ref"].as_str().unwrap();
+    assert_eq!(root.pointer(&target[1..]).unwrap(), &item);
+    let with_server = json!({"servers":servers,"responses":get["responses"]});
+    for changed in [
+        json!({"get":get,"servers":servers}),
+        json!({"get":with_server}),
+        json!({"query":with_server}),
+        json!({"additionalOperations":{"x-note":with_server}}),
+        json!({"additionalOperations":{"servers":with_server}}),
+    ] {
+        fs::write(file("notes.json"), changed.to_string()).unwrap();
+        let denied = run(&add);
+        assert_eq!(denied.status.code(), Some(3), "{denied:?}");
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("server declaration"));
+        assert_eq!(stored, fs::read(file("obi")).unwrap());
+    }
+}

@@ -100,10 +100,9 @@ async fn a_tool_that_is_allowed_answers_until_its_input_ends() {
     assert_eq!(fs::read(record.path().join("starts")).unwrap(), b".");
 }
 
-/// The added variables come beside those of the run, and none takes the place of the
-/// mark by which a tool knows how deep it runs.
+/// Even a name used for inherited nesting can be supplied to the child.
 #[tokio::test(flavor = "current_thread")]
-async fn a_tool_gets_the_added_variables_and_the_mark() {
+async fn a_tool_gets_the_added_variables_including_the_callers_depth_value() {
     let record = tempfile::tempdir().unwrap();
     let allowed = async |_: &Start<'_>| -> Result<(), String> { Ok(()) };
     let talk = talk(run(record.path(), &["tell"]), allowed).await.unwrap();
@@ -115,7 +114,7 @@ async fn a_tool_gets_the_added_variables_and_the_mark() {
         ("OB_A", "own"),
         ("OB_B", "added"),
         ("OB_C", "in sight"),
-        (DEPTH, "1"),
+        (DEPTH, "7"),
     ] {
         assert!(saw.contains(&format!("({name:?}, {value:?})")), "{saw}");
     }

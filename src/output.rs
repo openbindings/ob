@@ -6,8 +6,135 @@ use std::{
     fmt,
     io::{self, IsTerminal, Write},
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
 };
+
+/// The process's own streams while ob makes a call, each written by a thread of its own.
+/// A write waits for as long as nobody reads. On the thread of the call it would keep the
+/// deadline and the signals waiting with it.
+struct Lanes {
+    stdout: Lane,
+    /// A terminal is always read, and what a person is asked there comes before the answer.
+    stderr: Option<Lane>,
+}
+static LANES: OnceLock<Lanes> = OnceLock::new();
+/// How many parts of a call's output are not all written.
+static UNDELIVERED: AtomicUsize = AtomicUsize::new(0);
+pub(crate) fn undelivered() -> bool {
+    UNDELIVERED.load(Ordering::Acquire) > 0
+}
+/// When ob stops waiting for them.
+static UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+struct Lane {
+    work: mpsc::Sender<(Vec<u8>, Written)>,
+    /// Something was given to it that nobody waited for.
+    owes: AtomicBool,
+}
+type Written = Box<dyn FnOnce(io::Result<()>) + Send>;
+impl Lane {
+    fn new(mut to: impl Write + Send + 'static) -> io::Result<Self> {
+        let (work, given) = mpsc::channel::<(Vec<u8>, Written)>();
+        let write = move || {
+            for (bytes, written) in given {
+                written(to.write_all(&bytes).and_then(|()| to.flush()));
+            }
+        };
+        let thread = std::thread::Builder::new().name("ob write".into());
+        let owes = AtomicBool::new(false);
+        thread.spawn(write).map(|_| Self { work, owes })
+    }
+    fn begin(&self, bytes: Vec<u8>, written: impl FnOnce(io::Result<()>) + Send + 'static) {
+        // Its thread ends with the process.
+        let _ = self.work.send((bytes, Box::new(written)));
+    }
+    /// `done` comes from the thread, which goes on where nobody waits any more.
+    async fn write(&self, bytes: Vec<u8>, done: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        let (tell, written) = tokio::sync::oneshot::channel();
+        self.begin(bytes, |it| {
+            if it.is_ok() {
+                done();
+            }
+            drop(tell.send(it));
+        });
+        written.await.unwrap_or_else(|_| Err(unread()))
+    }
+    /// The same after the call.
+    fn write_now(&self, bytes: Vec<u8>) -> io::Result<()> {
+        let (tell, written) = mpsc::channel();
+        self.begin(bytes, move |it| drop(tell.send(it)));
+        loop {
+            let until = *UNTIL.lock().unwrap_or_else(PoisonError::into_inner);
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            // What can be written at once still is where no time is left.
+            let wait = left.map_or(LAST_WORDS, |left| {
+                left.clamp(Duration::from_millis(100), LAST_WORDS)
+            });
+            match written.recv_timeout(wait) {
+                Ok(written) => return written,
+                Err(mpsc::RecvTimeoutError::Timeout) if left != Some(Duration::ZERO) => {
+                    // After a signal that ended the call, another one ends ob only now.
+                    #[cfg(unix)]
+                    crate::signals::give_back();
+                }
+                Err(_) => return Err(unread()),
+            }
+        }
+    }
+}
+fn unread() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "nobody reads it")
+}
+/// Where the threads write.
+struct Queued {
+    lane: &'static Lane,
+    waits: bool,
+}
+impl Write for Queued {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.waits {
+            true => self.lane.write_now(bytes.into())?,
+            false => {
+                self.lane.begin(bytes.into(), drop);
+                self.lane.owes.store(true, Ordering::Release);
+            }
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.lane.write_now(Vec::new())
+    }
+}
+
+/// Gives the process's own streams their threads, for a call.
+pub(crate) fn begin_call() -> io::Result<()> {
+    if LANES.get().is_none() {
+        let own = !io::stderr().is_terminal();
+        let _ = LANES.set(Lanes {
+            stdout: Lane::new(io::stdout())?,
+            stderr: own.then(|| Lane::new(io::stderr())).transpose()?,
+        });
+    }
+    Ok(())
+}
+/// After a call: what is still to be written has at least a second, and time until `end`.
+/// Without an end ob waits for whoever reads, and a signal ends that.
+pub(crate) fn end_call(end: Option<Instant>) {
+    let until = end.map(|end| end.max(Instant::now() + LAST_WORDS));
+    *UNTIL.lock().unwrap_or_else(PoisonError::into_inner) = until;
+}
+const LAST_WORDS: Duration = Duration::from_secs(1);
+/// Waits for what the process said on standard error.
+pub(crate) fn said() {
+    if let Some(stderr) = LANES.get().and_then(|lanes| lanes.stderr.as_ref()) {
+        let _ = stderr.write_now(Vec::new());
+    }
+}
 
 /// Standard output, as every command writes it: what it cannot write is
 /// [`Unwritten`], told apart from any other failure of the run. A line is
@@ -23,10 +150,29 @@ pub(crate) fn stdout() -> Stdout {
 }
 impl Stdout {
     pub(crate) fn process() -> Self {
-        Self {
-            to: Box::new(io::stdout().lock()),
-            process: true,
+        let to: Box<dyn Write> = match LANES.get() {
+            Some(Lanes { stdout: lane, .. }) => Box::new(Queued { lane, waits: true }),
+            None => Box::new(io::stdout().lock()),
+        };
+        Self { to, process: true }
+    }
+    /// Writes a part of a call's output after what the run said before it. Whoever waits
+    /// for this can stop waiting.
+    pub(crate) async fn deliver(&mut self, part: Vec<u8>) -> io::Result<()> {
+        let Some(lanes) = LANES.get().filter(|_| self.process) else {
+            return self.write_all(&part).and_then(|()| self.flush());
+        };
+        UNDELIVERED.fetch_add(1, Ordering::AcqRel);
+        if let Some(stderr) = &lanes.stderr
+            && stderr.owes.swap(false, Ordering::AcqRel)
+        {
+            let _ = stderr.write(Vec::new(), || ()).await;
         }
+        let done = || {
+            UNDELIVERED.fetch_sub(1, Ordering::AcqRel);
+        };
+        let written = lanes.stdout.write(part, done).await;
+        written.map_err(|cause| self.unwritten(cause))
     }
     /// The standard output a caller gives a run ([`Run::given`]).
     pub(crate) fn given(to: impl Write + 'static) -> Self {
@@ -81,9 +227,12 @@ pub(crate) fn unless_gone(written: io::Result<()>) -> io::Result<()> {
     }
 }
 /// Writes what a run that is over left unwritten, unless it has met the
-/// failure already.
+/// failure already. Whoever ends the process has to come by here, since what a call said
+/// on standard error may still be on its way.
 pub(crate) fn finish() -> io::Result<()> {
-    if UNWRITTEN.load(Ordering::Relaxed) {
+    said();
+    // A call waited for each write of its output, or was ended while it did.
+    if UNWRITTEN.load(Ordering::Relaxed) || LANES.get().is_some() {
         return Ok(());
     }
     Stdout::process().flush()
@@ -138,7 +287,10 @@ pub(crate) fn stderr() -> Stderr {
 }
 impl Stderr {
     pub(crate) fn process() -> Self {
-        Self(Box::new(io::stderr().lock()))
+        match LANES.get().and_then(|lanes| lanes.stderr.as_ref()) {
+            Some(lane) => Self(Box::new(Queued { lane, waits: false })),
+            None => Self(Box::new(io::stderr().lock())),
+        }
     }
     /// The standard error a caller gives a run ([`Run::given`]).
     pub(crate) fn given(to: impl Write + 'static) -> Self {
@@ -288,11 +440,9 @@ impl Warning {
             capped: false,
         }
     }
+    #[cfg(test)]
     pub(crate) fn message(&self) -> &str {
         &self.message
-    }
-    pub(crate) fn own_hints(&self) -> &[String] {
-        &self.hints
     }
     /// The same warning of a part of the run, which `part` names.
     pub(crate) fn of(mut self, part: &str) -> Self {

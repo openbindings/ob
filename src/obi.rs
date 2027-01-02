@@ -4,7 +4,7 @@
 //! any other URL as given.
 use crate::{
     exit::Status,
-    install::interfaces::{self, Origin, is_interface},
+    install::interfaces::{self, Origin},
     json::Json,
     network,
     output::Warnings,
@@ -30,8 +30,7 @@ pub(crate) struct Loaded {
     /// --at), where its text lies there: its places are the file's
     /// ([`Loaded::place`]).
     pub(crate) within: Option<crate::findings::Within>,
-    /// Where the document came from, for one read from a URL and for a
-    /// registered interface's ([interfaces::origin]).
+    /// Where the document came from, when read from an address.
     pub(crate) origin: Option<Origin>,
     /// What handed it out, where it was read from an address now.
     pub(crate) by: Option<crate::network::address::HandedOut>,
@@ -230,11 +229,7 @@ impl Problem {
 
 /// The name findings and reports use for an argument (spine, R7).
 pub(crate) fn name(argument: &str) -> &str {
-    if argument == "-" {
-        "<stdin>"
-    } else {
-        interfaces::called(argument)
-    }
+    if argument == "-" { "<stdin>" } else { argument }
 }
 
 /// Admitted source bytes are retained even when the declared version is refused.
@@ -263,13 +258,12 @@ impl Versioned {
 }
 
 /// A document argument that is no URL, read without fetching, for the run of
-/// this thread: a path, `-`, or a registered interface.
+/// this thread: a path or `-`.
 pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
     local_for(argument, &Run::here())
 }
 
-/// [`local`] for a command that takes its streams and folder from `run`. A
-/// registered interface's document keeps where it came from.
+/// [`local`] for a command that takes its streams and folder from `run`.
 fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
     let (bytes, origin) = local_bytes(argument, run)?;
     Ok(match interfaces::validated(argument) {
@@ -286,19 +280,13 @@ fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
     })
 }
 
-/// Whether an argument names a document that ob reads and never writes: a
-/// URL, or a registered interface, which only registering it again changes.
+/// Whether an argument names a document that ob reads from an address.
 pub(crate) fn read_only(argument: &str) -> bool {
-    is_url(argument) || is_interface(argument)
+    is_url(argument)
 }
 
-/// The bytes of such an argument, and where a registered interface's came from,
-/// both from one read: its name may lead to another registration at the next.
+/// Read local bytes once. A file can change between reads.
 pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<Origin>), Problem> {
-    if is_interface(argument) {
-        let (bytes, origin) = interfaces::document(argument)?;
-        return Ok((bytes, Some(origin)));
-    }
     if let Some(read) = interfaces::of_a_file(argument) {
         return Ok((read?, None));
     }
@@ -311,6 +299,30 @@ pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<
         Ok(bytes) => Ok((bytes, None)),
         Err(error) => Err(unreadable(argument, &error)),
     }
+}
+
+/// The path from the root that opens the same file as `given` does now. A link in
+/// it stays a link, so the shortcut follows it as the path does. `..` goes with the
+/// folder before it, as a person reads it, but stays after a link: the system goes
+/// from where the link leads, which can be somewhere else.
+pub(crate) fn whole(given: &std::path::Path) -> io::Result<std::path::PathBuf> {
+    use std::{
+        fs,
+        path::{Component, PathBuf},
+    };
+    let mut path = PathBuf::new();
+    for part in std::path::absolute(given)?.components() {
+        if part != Component::ParentDir {
+            path.push(part);
+        } else if path.parent().is_some() {
+            let folder = path.file_name().is_some()
+                && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+            if !(folder && path.pop()) {
+                path.push(part);
+            }
+        }
+    }
+    Ok(path)
 }
 
 /// The bytes of a file that is the first of ob's words. A pipe or a device is not
@@ -340,6 +352,34 @@ pub(crate) fn at_hand(path: &std::path::Path) -> Result<Vec<u8>, NotAtHand> {
         true => Err(NotAtHand::TooLarge),
         false => Ok(bytes),
     }
+}
+/// Whether every process here finds the same file at a path, whose content is on
+/// this computer. A pipe is none, and neither is a name such as `/dev/stdin`, which
+/// leads each process to a file of its own, also through a link.
+pub(crate) fn is_plain_file(path: &std::path::Path) -> bool {
+    if !seen(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    // As many links as a system follows.
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        let folder = match path.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder,
+            _ => std::path::Path::new("."),
+        };
+        let Ok(folder) = folder.canonicalize() else {
+            return false;
+        };
+        if cfg!(unix) && ["/dev", "/proc"].iter().any(|own| folder.starts_with(own)) {
+            return false;
+        }
+        match std::fs::read_link(&path) {
+            Ok(to) => path = folder.join(to),
+            // It is no link.
+            Err(_) => return true,
+        }
+    }
+    false
 }
 /// Why [at_hand] or [folder_at_hand] looked at nothing.
 #[derive(Debug)]
@@ -469,7 +509,7 @@ static WORDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 /// Notes that a person gave the address as the shortcut `word`. The address can hold
 /// a secret that they did not type now, so ob names the word in its place. Where a
 /// file has that name, a command would read the file, so there it is a placeholder.
-pub(crate) fn given_as(address: &str, word: &str) {
+fn given_as(address: &str, word: &str) {
     let named = if is_here(word) { "<url>" } else { word };
     let mut words = WORDS.lock().unwrap_or_else(PoisonError::into_inner);
     // Context is stored under the address in one spelling, so that is noted too.
@@ -482,6 +522,30 @@ pub(crate) fn word(argument: &str) -> Option<String> {
     let words = WORDS.lock().unwrap_or_else(PoisonError::into_inner);
     words.get(argument).cloned()
 }
+/// What the shortcuts that a person gave to this process stand for, with each word.
+static SHORTCUTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Notes that a person gave `target` as the shortcut `word`.
+pub(crate) fn given_by_shortcut(target: &str, word: &str) {
+    if is_url(target) {
+        given_as(target, word);
+    }
+    // The words of a command that runs inside this process are its caller's, and it
+    // asks nobody.
+    if !Run::here().is_process() {
+        return;
+    }
+    let mut shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
+    shortcuts.insert(target.to_owned(), word.to_owned());
+}
+/// What the shortcut stands for that a person gave this document as. Whoever types a
+/// key for it sees where it is. A path or an address that was typed says so itself.
+pub(crate) fn behind_shortcut(argument: &str) -> Option<String> {
+    let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let word = shortcuts.get(argument)?;
+    Some(format!("{word} stands for {}", label(argument)))
+}
+
 /// Whether a command that reads the word reads something of that name here. A link
 /// that leads nowhere counts, and so does what ob may not look at: else ob would read
 /// or change another file than the one that seems to be meant.
@@ -773,6 +837,48 @@ pub(crate) fn reason(error: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_inside_this_process_gives_no_shortcut_to_its_questions() {
+        let target = "/a/folder/of/no/other/test.json";
+        Run::silent().within(|| given_by_shortcut(target, "shop"));
+        assert_eq!(behind_shortcut(target), None);
+        given_by_shortcut(target, "shop");
+        let told = format!("shop stands for {target}");
+        assert_eq!(behind_shortcut(target), Some(told));
+    }
+
+    #[test]
+    fn a_plain_file_is_the_same_for_every_process() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        std::fs::write(at("file"), "text").unwrap();
+        std::fs::create_dir(at("sub")).unwrap();
+        assert!(is_plain_file(&at("file")));
+        assert!(is_plain_file(&at("sub/../file")));
+        for name in ["sub", "none", "file/none"] {
+            assert!(!is_plain_file(&at(name)), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::{fd::AsRawFd, unix::fs::symlink};
+            symlink("../file", at("sub/link")).unwrap();
+            symlink(at("sub/link"), at("second")).unwrap();
+            assert!(is_plain_file(&at("second")));
+            symlink("circle", at("circle")).unwrap();
+            assert!(!is_plain_file(&at("circle")));
+            // A file by a number of this process, which is another one elsewhere.
+            let open = std::fs::File::open(at("file")).unwrap();
+            let own = std::path::PathBuf::from(format!("/dev/fd/{}", open.as_raw_fd()));
+            assert!(std::fs::metadata(&own).unwrap().is_file());
+            symlink(&own, at("own")).unwrap();
+            symlink("/dev/fd", at("numbers")).unwrap();
+            let number = format!("numbers/{}", open.as_raw_fd());
+            for path in [own, at("own"), at(&number)] {
+                assert!(!is_plain_file(&path), "{}", path.display());
+            }
+        }
+    }
 
     #[cfg(windows)]
     #[test]

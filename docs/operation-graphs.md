@@ -2,7 +2,11 @@
 
 An operation of an OpenBindings interface document (OBI) can be a graph of
 other operations of that document. `ob` then calls them and hands on their
-values. Whoever calls the operation sees no difference.
+values. Callers can inspect each operation and its binding. Check the extra
+permissions and data paths before substituting a graph. In the example,
+a direct call to `readDocument` returns the full document. A call to
+`sortSizes` returns every sorted line. Permission to see a list of names or
+ten results does not imply permission to call those helpers directly.
 
 The kind is `local.operation-graph.r1` and is a preview. Like any binding, a
 graph can be replaced by another binding of the same operation.
@@ -14,13 +18,16 @@ The practice files include two OBIs whose main operation is a graph. They use
 puts `ob` on your `PATH`.
 
 Put the path of the practice files in the first line. They are in `docs/examples`
-of the checkout, or in `examples/cli` of a folder with a built `ob`.
+of the checkout, or in `examples/cli` of a folder with a built `ob`. The last line
+keeps what `ob` stores in this folder, away from your own settings, until you close
+the terminal.
 
 ```sh
 export EXAMPLES=/path/to/ob/docs/examples
 mkdir -p "$HOME/ob-graphs"
 cp "$EXAMPLES/outline.obi.json" "$EXAMPLES/folder.obi.json" "$HOME/ob-graphs/"
 cd "$HOME/ob-graphs"
+export OB_CONFIG_DIR="$PWD/config"
 ```
 
 `outline.obi.json` is a macro for one person. Its operation `outline` asks `ob`
@@ -31,7 +38,7 @@ itself for the operations of an OBI, and then `sort` puts them in order:
   "operation": "outline",
   "source": "graphs",
   "data": {
-    "nodes": { "read": "operationsOf", "sort": "inOrder" },
+    "nodes": { "read": { "operation": "operationsOf" }, "sort": { "operation": "inOrder" } },
     "edges": [["$input", "read"], ["read", "sort"], ["sort", "$output"]]
   }
 }
@@ -40,32 +47,29 @@ itself for the operations of an OBI, and then `sort` puts them in order:
 ```console
 $ ob invoke outline.obi.json outline --input '{"file":"folder.obi.json"}'
 using binding outline.graph
-["largest","rank","sizes"]
+["largest","rank","sizes","sortSizes","takeLargest"]
 ```
 
-Registered, it is a command like any other:
+You can also name the file first and give the operation its input as an option.
 
 ```console
-$ ob runtime register macros outline.obi.json --at my
-interface:macros
-registered macros from /home/sam/ob-graphs/outline.obi.json; it calls itself "My macros"; its commands are below ob my
-$ ob my outline --file folder.obi.json
+$ ob outline.obi.json outline --file folder.obi.json
 using binding outline.graph
-["largest","rank","sizes"]
+["largest","rank","sizes","sortSizes","takeLargest"]
 ```
-
-`ob runtime remove macros` takes the command away again.
 
 `folder.obi.json` gives the ten largest files and folders in a folder, itself
-included. `--preflight` shows what a call would run, and runs nothing:
+included. Inspect the programs without running them.
 
-```console
-$ ob invoke folder.obi.json largest --input '{"folder":"."}' --preflight
-{"binding":"largest.graph","source":"graphs","challenge":null,"programs":[{"environment":null,"file":"/usr/bin/sort","folder":"/home/sam/ob-graphs","operation":"rank","stdin":{"expression":"{'flags': {'r': true, 'n': true}, 'stdin': $}"},"words":[{"expression":"{'flags': {'r': true, 'n': true}, 'stdin': $}"}]},{"environment":null,"file":"/usr/bin/du","folder":"/home/sam/ob-graphs","operation":"sizes","stdin":null,"words":["-a","-k",{"member":"folder"}]}]}
-```
-
-A word in quotes is the same in every call. One like `{"member":"folder"}` or
-`{"expression":"..."}` depends on what the step gets, so nobody can know it yet.
+Run `ob invoke folder.obi.json largest --input '{"folder":"."}' --preflight`.
+Look for `du` in the `sizes` step and `sort` in `sortSizes`, inside `rank`.
+The latter uses fixed options and takes the whole listing on standard input.
+The calculation `takeLargest` reads the sorted text. Review those names and
+the resolved programs before the call. A word such as `{"member":"folder"}`
+depends on a value the step will receive.
+A piece like `{"flag":"apply","member":"choice"}` names the flag that
+`choice` controls. It can contribute no words, one word such as
+`--apply=now`, or several words, depending on the flag and the value.
 `"environment":null` means all of `ob`'s environment variables.
 
 Without it, the call gives what you have there:
@@ -80,19 +84,32 @@ The source has the kind and no `data`. The binding's `data` has these members:
 
 | Member | What it holds |
 | --- | --- |
-| `nodes` | The steps. Each name leads to the key of an operation of the document |
+| `nodes` | The steps. Each name leads to an object whose `operation` is the key of an operation in this document. The optional `inputValueDistribution` sets [which values belong in a call](#where-branches-meet) |
 | `edges` | Where values go, as pairs of names. `$input` is what the caller gives, and `$output` is what the caller gets |
-| `each` | Optional. `true` runs the graph [once for each value](#several-values) |
 
-A step gets exactly the value that the step before it gave. If the two do not
-fit, put the change in a binding's `input` or `output`, not in the graph. A command
-or an HTTP call that needs nothing of the value has `{}` for its `input`, or a map
-with constants alone. One such call takes all that a step before it gives, objects or
-not. A direct call takes only an object there. `ob source pull` writes `{}` for every
-OpenAPI operation without an input. A graph
-holds no conditions and cannot name a binding: each step uses the one binding of
-its operation that `ob` can call. If it passes over another one, it says so before the
-first step, and in `--preflight`.
+A node always names an operation, including when an implementation is
+injected. The graph does not choose the supplier. For a step written as
+a bare string in an older preview file, put the operation key in an object,
+as in `"read": { "operation": "operationsOf" }`.
+
+An edge carries a value unchanged. Put any conversion in the binding.
+In OpenAPI and Usage a map that looks up a member requires an object
+when you supply a value. Optional lookups and OpenAPI rest slots count.
+An empty map or one with constants alone can ignore any admitted value.
+Member names must still be unique throughout the value.
+
+**Migration from earlier previews.** A step with `input: {}` can now
+start on `false`, `null` or an array. This includes maps written by
+`ob source pull` for OpenAPI operations without input. An independent
+step can act once for each occurrence. A later failure leaves earlier
+effects in place.
+
+If a rebuild requires an affirmative acknowledgment, put a separate
+operation before it. For a boolean input, the standalone JSONata expression
+`$ = true ? {} : $error("Acknowledgment required")` produces one object
+only on true. An empty request map alone accepts both booleans. A successful
+call without output supplies no acknowledgment. When `ob` passes over another binding for an operation, it
+says so before the first step and in `--preflight`.
 
 Every step must be reachable from `$input`. Nothing has to come after a step, and
 no edge has to lead to `$output`. A step whose answer nobody uses is called all the
@@ -108,11 +125,10 @@ that no step starts one. While a step needs a context, `programs` is left out.
 
 An operation that gives nothing ends its branch: what comes after it is not
 called. `null` and `[]` are values and do not end it. That is how a graph decides.
-A binding can do it with an `output` expression:
-
-```json
-"output": "digest != current ? $"
-```
+A separate operation can filter one input with the standalone expression
+`digest != current ? $`. To test each item separately, choose independent
+delivery on that receiving operation. Check for later failure even after
+the first item passes.
 
 `ob` can warn when a step's answer had content but the step gave no value.
 A filter can leave everything out by design. A wrong name can do the same,
@@ -122,35 +138,92 @@ which steps run.
 Guard a step that changes something with an operation that gives a value only for
 a clear yes.
 
-### Several values
+### Where branches meet
 
-A step whose binding takes one value cannot follow one that can give several, such
-as a program that is read by line or an OpenAPI 3.2 operation that declares only a
-stream. `ob` refuses such a graph before its first
-step. To call a step for each value, write an operation of its own with
-`"each": true`, and call that:
+By default, all values from one call go into one call of the receiving step.
+Values from different calls go into separate calls, even if the same edge
+carries them. This is `"inputValueDistribution": "corresponding"`. It also
+applies where branches meet. What you give the graph counts as one source
+of values, even when you give it several.
+
+Mind this in front of a step that changes something. If `small` and `large` both let a
+refund through, this pays twice, and the call ends well:
 
 ```json
-"payEach.graph": {
-  "operation": "payEach",
-  "source": "graphs",
-  "data": {
-    "nodes": { "pay": "pay" },
-    "edges": [["$input", "pay"], ["pay", "$output"]],
-    "each": true
-  }
+"nodes": {
+  "small": { "operation": "keepSmall" },
+  "large": { "operation": "keepLarge" },
+  "pay": { "operation": "pay" }
+},
+"edges": [
+  ["$input", "small"], ["$input", "large"], ["small", "pay"], ["large", "pay"],
+  ["pay", "$output"]
+]
+```
+
+If all values belong into one call, say so at the step:
+
+```json
+"pay": { "operation": "pay", "inputValueDistribution": "shared" }
+```
+
+Then there is one call at most. If its binding takes one value and two come, the graph
+fails there, and nothing is paid. A step that takes several values gets all of them,
+in no fixed order between the branches. It cannot tell from where a value came, so the
+values have to say it themselves.
+
+Before the first step, and in `--preflight`, `ob` names each step that can run more than
+once. It gives a bound when it can.
+
+No kind that comes with `ob` takes several values in one call yet, except a graph and a
+binding that uses nothing of its input. So a step that needs the values of two branches
+together needs a kind that you installed.
+
+### Several values
+
+Suppose `watch` gives a stream of events and `notify` takes one event. The
+default would send the stream into a single call of `notify`, which cannot
+take it. Where the kind says this in advance, `ob` refuses the graph before
+its first step. To send a notification for every event, set
+`inputValueDistribution` on the **receiving step**.
+
+```json
+{
+  "nodes": {
+    "watch": { "operation": "watch" },
+    "notify": { "operation": "notify", "inputValueDistribution": "independent" }
+  },
+  "edges": [["$input", "watch"], ["watch", "notify"], ["notify", "$output"]]
 }
 ```
 
-Its runs go one after another, and begin while the values still come. After a run
-that fails, no other begins. Without any input value there is no run, and the call
-ends well without a word about it.
+Two equal events still give two calls. An array is one value. A notification
+can go out while the stream is open, even if the stream later fails.
 
-Both `each` and the rule that a step is otherwise called at most once can still
-change before the kind is published.
+If the caller finishes without sending a value, an independent reminder step
+sends no reminders. A caller-only step that clears a cache once can use the
+default or `shared`. It runs once without a value, even if it has already
+opened while waiting. With any incoming edge from another step, a delivery
+is required. A silent filter cannot trigger a call just by finishing.
+Apply this rule again inside each nested graph. A direct no-input call
+still invokes the operation. Neither `null` nor `[]` means no input.
 
-No kind that comes with `ob` takes several values in one call yet. So two
-branches cannot come together in one step that needs both of their values.
+For a receiving call that is already taking input, the distribution also
+determines when its input can end. All values due to it must reach it first.
+
+- `independent` can finish the input after delivering its one value.
+- `corresponding` waits for the call that gave those values to succeed.
+- `shared` waits for all contributing calls to succeed and for there to be
+  no more calls that can contribute.
+
+For `$input`, what counts is that the caller has finished giving input
+successfully. A pause in the stream does not end it.
+
+**Earlier preview files.** `ob` refuses the old `each` member even when it
+is false. Review the effects of every step before changing a file that
+used it. Setting `independent` on a step only separates calls to that step.
+To repeat the entire operation in order, have the caller invoke it again
+after the previous call succeeds.
 
 ### When a kind does not say how many
 
@@ -161,8 +234,8 @@ a tool that you installed for another kind has no way to say it. JSON errors und
 description does not list. Set `responseMedia` in the binding's data to say which type
 the call reads. `ob` does not refuse such a graph. It holds the values back:
 
-- A step begins only once every step before it has ended well, and then gets all the
-  values that came. What you give the graph yourself reaches a first step at once.
+- For a step whose input behavior is unknown, `ob` gathers the values for a
+  call before dispatch. An `independent` call has its input after one delivery.
 - What a step gives reaches the next steps only once its call has ended well. You get
   it at once if nothing comes after that step but the output.
 
@@ -172,9 +245,20 @@ them too.
 
 ## What you can rely on
 
-- **A step begins only when everything before it has ended well.** A program can
-  write its answer and then fail, and no step begins on such a word. Only `each`
-  begins earlier.
+- **A step can act before its producer finishes.** In particular, an
+  `independent` step can start with the first value of a stream. A step
+  that can take a live stream can also start before its input closes.
+  A command with one optional argument may still take at most one value.
+  For example, if its whole-value placement always supplies that argument, two
+  values cannot fit. A lookup that can leave the argument out has a different
+  effect. The runner uses what the selected binding establishes. An unknown
+  limit can emerge after another step has acted. Check the call report
+  before trying again.
+
+  When several values form one complete request or command, the receiving
+  step waits for its incoming edges. A failure on another incoming edge
+  can still prevent the request or launch. This wait does not cross the
+  boundary of an independent call.
 - **Nothing is repeated** after a failure, a lost answer or a deadline. Only a
   request that a service rejected for its sign-in can be sent again, with a
   renewed one. That happens at most once in a call, and not after the graph has
@@ -183,35 +267,33 @@ them too.
   graph that leads back to itself ends the call before its first step. A missing
   sign-in is named last, once nothing else is in the way.
 - **Several values for a step that takes one can show only during the run,** for
-  example where two edges lead to it. A branch may give no value, so `ob` cannot
-  refuse such a graph beforehand. If both bring one, everything before that step
+  example where two edges lead to a `shared` step. A branch may give no value, so `ob`
+  cannot refuse such a graph beforehand. If both bring one, everything before that step
   has acted, and only then the graph fails. `ob validate --kinds` warns where two
   edges lead to such a step, but does not find every case.
-- **One version for the whole run.** An update of a registered interface reaches
-  the next call. After a removal, no further step begins.
+- **One document for the whole run.** Each step uses the interface the graph
+  read when it started. The next call reads the file again.
 - **Each step uses its own sign-in,** the one that is stored for its source with
-  `ob context set`. `--context` is refused for a graph. If an OBI at a URL has
-  changed what this graph or one of its steps does since you gave a sign-in, `ob`
-  asks before the first step. That includes steps that send no sign-in, because one
-  step can decide what the next one sends (`ob help sign-ins`).
+  `ob context set`. `--context` is refused for a graph. If a file or an OBI at a
+  URL has changed what this graph or one of its steps does since you gave a sign-in,
+  `ob` asks before the first step. That includes steps that send no sign-in, because
+  one step can decide what the next one sends (`ob help sign-ins`).
 - **Nothing private from an address.** From an address `ob` starts no program and
-  calls nothing on this computer or in a private network. If a step would, by a
-  program or by the address in its URL, `ob` refuses the graph before the first
-  step. A name that leads to such an address shows only when `ob` connects: then
-  that step ends the graph, and earlier steps may have acted (`ob help programs`).
-- **`ob` asks once.** For an OBI registered from a URL, it shows every program before the
-  first step, with the words, folder, environment and input that the document
-  fixes, and says what depends on earlier steps. The yes holds for these files and
-  this call. A step that would start any other file is refused.
+  calls nothing on this computer or in a private network, except the host and port
+  that served it. If a step would, by a program, by the address in its URL or by a
+  name that leads to such an address, `ob` refuses the graph before the first step.
+  `ob` looks up each name once for that, for 5 seconds in all, and judges the
+  address again when it connects. So a step can still end the graph after earlier
+  ones have acted: where a name gave no answer or leads elsewhere by then, after a
+  redirect, where the server comes from the value of another step, or where the name
+  of the server that renews a stored sign-in leads inside (`ob help programs`).
 
 ## When something fails
 
 The first failure ends the graph. Steps that are at work may take up to 30 more
 seconds to end, because a payment that is on its way is better finished than cut
 off. Input that breaks off, for example with a line that is no JSON, ends the graph
-in the same way. If the graph that you called has [`each`](#several-values), its run
-at work then goes on to its end, however long it takes, and no other one begins. A
-graph with `each` inside another one has the 30 seconds.
+in the same way. No new call starts once `ob` sees the stop.
 
 Ctrl-C and `--timeout` stop everything at once. A graph ends with `ERR_CANCELLED`
 then, also if it had only waited so far. If a step had waited for a sign-in, the end
@@ -225,7 +307,7 @@ says so, and whether that step had sent anything.
 | had no effect | It was refused, or is known not to have done anything |
 | may have acted | It failed or was stopped, and nobody knows how far it got |
 
-With `each`, a step can end differently from one run to the next. Then `ob` counts:
+A step that runs more than once can end differently each time. Then `ob` counts:
 `step "pay" completed 2 times and may have acted once`.
 
 The exit status is 3 only if nothing was done. As soon as one step completed or
@@ -241,7 +323,7 @@ members, of which `cause` is always there:
 
 | Member | What it holds |
 | --- | --- |
-| `cause` | Why the graph ended. `graph`: the document or the graph is not valid. `supplier`: a step has no binding that `ob` can use. `loop`: a graph is inside itself. `several`: several values for a step that takes one. `call`: a step did not end well. `notTaken`: a step left a value unread. `input`: the input broke off. `cancelled`: somebody cancelled, or the graph around this one ended. `host`: `ob` did not let a step begin, for example because the registered interface was removed meanwhile, or one of its limits was reached |
+| `cause` | Why the graph ended. `graph`: the document or the graph is not valid. `supplier`: a step has no binding that `ob` can use. `loop`: a graph is inside itself. `several`: several values for a step that takes one. `call`: a step did not end well. `notTaken`: a step left a value unread. `input`: the input broke off. `cancelled`: somebody cancelled, or the graph around this one ended. `host`: `ob` did not let a step begin, for example because one of its limits was reached |
 | `node` | The step, if one is concerned |
 | `outcome` | With `call`: `refused`, `contextRequired` or `failed` |
 | `identifier` | The error code of the step, if it had one |
@@ -249,7 +331,6 @@ members, of which `cause` is always there:
 | `needs` | What the step needs before it can be called. `nodes` leads to the step, from the outside in, and `description` is what its call said |
 | `askedAgain` | The steps that asked their service a second time, after it had rejected a sign-in. One in a graph inside this one is written like `order/pay`, unless that graph has its own report here |
 | `calls` | For each step that was called, how often it `completed`, had `noEffect` or `mayHaveActed`. A step that is not named was not called |
-| `finishedRuns` | With `each`: how many runs ended well |
 | `within` | The graphs inside this one that were still at work, each with its `node` and `report` |
 | `message` | A text for people. Its words can change |
 
@@ -291,14 +372,15 @@ shows a program that is still at work. Then decide whether to call again.
 
 ## Limits
 
-A graph can have 1,000 steps, with those of the graphs inside it, and 8 graphs
-inside one another. At most 16 steps are at work at a time, those of the graphs
-inside it included. If a step starts an `ob` of its own and that one runs a graph,
-that graph has half as many, but never fewer than 2. These numbers are fixed. A
-graph that needs more at once is refused before its first step.
-
-`ob` cannot choose yet who carries out a dependency, so a step that names one is
-refused.
+A graph can have 1,000 steps, with those of the graphs inside it, and 8 graphs inside
+one another. At most 16 steps are at work at a time, those of the graphs inside it
+included. If a step starts an `ob` of its own and that one runs a graph, that graph
+has half as many, but never fewer than 2. These numbers are fixed. A graph that needs
+more at once is refused before its first step. That can happen where many branches
+with steps that take several values, or with graphs inside, lead to the same step, or
+where many graphs stand side by side in a graph that another step follows. Let fewer
+branches lead there, have fewer graphs side by side, or make several graphs of it and
+call one after another. If a step's own `ob` is refused, call that graph directly.
 
 `ob` looks at a graph for at most 2 minutes. If it has not been through all of it by
 then, the call is refused, and no step has begun. If your own `--timeout` passes
@@ -309,6 +391,12 @@ output, can have 256 MiB in all. They are counted as JSON, and a value that wait
 front of two steps counts twice. If there would be more, the graph ends as after a
 failure, and the report names the step. It names none if the values wait for the
 reader of the output.
+
+One run of a graph can make 10,000 calls. Those of the graphs inside it count too, and
+so does the call of such a graph itself. An `independent` step can reach this
+limit on a long stream. Repeatedly joining branches can also multiply calls.
+The graph ends as after a failure, before the call that would exceed the
+limit, and the report names the step.
 
 A graph may run for 24 hours. Then `ob` ends it, also if it only hands on a feed
 that never ends, such as a live log. `--timeout` sets another limit for the whole
@@ -324,8 +412,7 @@ An operation that is no graph has no such limit.
 These are decisions of `ob`, and not of the kind. Another program that runs the same
 graph can decide otherwise:
 
-- An update of a registered interface lets a run go on with the version it began
-  with. A removal lets no further step begin.
+- A run uses the document it started with.
 - A limit ends the whole run, and not only what waits in it.
 - A step whose service rejected its sign-in is asked once more if `ob` has another.
 - `--context` is refused for a graph. Each step uses what is stored for its source.
@@ -333,6 +420,7 @@ graph can decide otherwise:
   operation, the graph is refused, also if the document prefers one of them.
 - The look at a graph may take 2 minutes, the whole run 24 hours, and steps at work
   get 30 seconds to end after another one failed.
+- One run can make 10,000 calls.
 - At most 64 values or 1 MiB wait in front of a step, unless it must have them all
   before it begins. Then whoever gives them waits.
   A larger value waits there alone. All values that wait can have 256 MiB.

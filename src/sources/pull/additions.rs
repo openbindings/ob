@@ -468,7 +468,7 @@ fn prefixed_add(
     let mut new = Vec::new();
     let mut options = String::new();
     if arg(m, "prefix").is_some() {
-        options.push_str(&format!(" --prefix {}", text::shell(prefix)));
+        options.push_str(&crate::sources::prefix_option(prefix));
     }
     for typed in many(m, "add") {
         options.push_str(&format!(" --add {}", text::shell(typed)));

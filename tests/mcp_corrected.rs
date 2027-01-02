@@ -26,6 +26,7 @@ const CHECK: &str = "ob source pull shop.obi.json shop --check";
 #[derive(Clone, Copy, PartialEq)]
 enum Server {
     Answers,
+    HiddenExtra,
     /// These three get the call with its field.
     EndsTheConnection,
     GivesBareStatus,
@@ -43,7 +44,7 @@ use Server::*;
 fn call(more: Value, server: Server) -> (End, Vec<String>) {
     call_of("shop.obi.json", more, server)
 }
-/// The same, of `interface:shop` too, which is registered from that file.
+/// The same through the shortcut to that file.
 fn call_of(document: &str, more: Value, server: Server) -> (End, Vec<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -92,6 +93,12 @@ fn call_of(document: &str, more: Value, server: Server) -> (End, Vec<String>) {
                     answer["result"] = json!({"resultType": "complete", "ttlMs": 0,
                         "cacheScope": "private", "tools": [{"name": "sell",
                         "inputSchema": {"type": "object", "properties": {"region": region}}}]});
+                    if server == HiddenExtra {
+                        answer["result"]["tools"][0]["outputSchema"] = json!({
+                            "type": "object", "properties": {"count": {"type": "integer"}},
+                            "required": ["count"], "additionalProperties": false
+                        });
+                    }
                 }
                 _ if !head.contains("\r\nmcp-param-region: eu\r\n") => {
                     status = "400 Bad Request";
@@ -101,6 +108,11 @@ fn call_of(document: &str, more: Value, server: Server) -> (End, Vec<String>) {
                 _ if server == GivesBareStatus => status = "500 Internal Server Error",
                 _ if server == GivesAnotherError => {
                     answer["error"] = json!({"code": -32603, "message": "sold out"});
+                }
+                _ if server == HiddenExtra => {
+                    answer["result"] = json!({"resultType": "complete",
+                        "content": [{"type": "text", "text": "sold"}],
+                        "structuredContent": {"count": 1, "extra": "PRIVATE"}});
                 }
                 _ if server == Answers => {
                     answer["result"] = json!({"resultType": "complete",
@@ -132,8 +144,8 @@ fn call_of(document: &str, more: Value, server: Server) -> (End, Vec<String>) {
         "bindings": {"sell.shop": {"operation": "sell", "source": "shop", "data": data}}
     });
     desk.write("shop.obi.json", &interface.to_string());
-    if document == "interface:shop" {
-        desk.done(&["runtime", "register", "shop", "shop.obi.json"]);
+    if document == "orders" {
+        desk.done(&["shortcut", "add", "orders", "shop.obi.json"]);
     }
     let input = r#"{"region":"eu"}"#;
     let end = desk.run(&["invoke", document, "sell", "--input", input]);
@@ -142,17 +154,22 @@ fn call_of(document: &str, more: Value, server: Server) -> (End, Vec<String>) {
 }
 const SENT: [&str; 4] = ["server/discover", "tools/call", "tools/list", "tools/call"];
 
-/// Only a file can keep the fields. A pull can write no registered interface.
+/// Both spellings reach the same editable file and support the same correction.
 #[test]
 fn a_corrected_call_succeeds_and_ob_says_what_to_do() {
-    for (document, can_be_pulled) in [("shop.obi.json", true), ("interface:shop", false)] {
+    for document in ["shop.obi.json", "orders"] {
         let (end, methods) = call_of(document, json!({}), Answers);
         assert_eq!(methods, SENT, "{end:?}");
         assert_eq!((end.code, &*end.out), (Some(0), "\"sold\"\n"), "{end:?}");
         assert!(end.err.contains(REFUSAL), "{end:?}");
         assert!(end.err.contains(SECOND), "{end:?}");
-        assert_eq!(end.err.contains(CHECK), can_be_pulled, "{end:?}");
-        assert_eq!(end.err.contains("source pull"), can_be_pulled, "{end:?}");
+        assert!(
+            end.err.contains(CHECK)
+                || end.err.contains("ob source pull orders shop --check")
+                || end.err.contains("/shop.obi.json shop --check"),
+            "{end:?}"
+        );
+        assert!(end.err.contains("source pull"), "{end:?}");
     }
 }
 
@@ -239,4 +256,16 @@ fn gives_first(end: &End, reason: &str, earlier: &str) {
     let reason = end.err.find(reason);
     assert!(reason.is_some(), "{end:?}");
     assert!(reason < end.err.find(earlier), "{end:?}");
+}
+
+/// The selected integer is valid, but the result of this tool violates its declaration.
+/// A reported success may have effects. A schema failure never warrants another call.
+#[test]
+fn a_corrected_call_checks_the_entire_structured_success_before_projection() {
+    let (end, methods) = call(json!({"output": {"member": "count"}}), HiddenExtra);
+    assert_eq!(methods, SENT, "{end:?}");
+    assert_eq!((end.code, &*end.out), (Some(1), ""), "{end:?}");
+    assert!(end.err.contains("does not satisfy"), "{end:?}");
+    assert!(end.err.contains("may have taken effect"), "{end:?}");
+    assert!(!end.err.contains("PRIVATE"), "{end:?}");
 }

@@ -587,8 +587,8 @@ fn usage_errors_are_obs_own_lines() {
         // ob's options follow the command, so one typed before it is not
         // called unknown.
         (
-            vec!["--no-input", "runtime", "update", "tasks"],
-            "error: --no-input is given before the command that takes it\nhint: options follow the command: ob runtime update --no-input ...\n",
+            vec!["--no-input", "invoke", "tasks.obi.json", "read"],
+            "error: --no-input is given before the command that takes it\nhint: options follow the command: ob invoke --no-input ...\n",
         ),
         (
             vec!["-F", "json", "show", "tasks.obi.json"],
@@ -902,7 +902,7 @@ fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
     let path = dir.path();
     let document = serde_json::json!({
         "openbindings":"0.2.0", "operations":{}, "sources":{
-            "api":{"kind":"local.openapi-3.1.r3","data":{"document":{
+            "api":{"kind":"local.openapi-3.1.r4","data":{"document":{
                 "openapi":"3.1.0", "info":{"title":"Fixture","version":"1"},
                 "paths":{"/hello":{"get":{"operationId":"hello","responses":{
                     "200":{"description":"OK","content":{"application/json":{
@@ -925,7 +925,7 @@ fn the_exit_codes_topic_says_a_bare_pull_can_write_before_exiting_four() {
     assert_eq!(status, Some(0));
     let prose = topic.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        prose.contains("4 no verdict: a check could not decide, or a pull skipped a source or stopped comparing and may have written changes"),
+        prose.contains("4 no verdict: a check could not decide, or a pull skipped a source, stopped comparing or left callback uses for review. A pull may have saved other changes. Inspect the file before retrying."),
         "{topic}"
     );
 }
@@ -1259,7 +1259,7 @@ fn only_the_runs_warnings_write_a_warning_line() {
     for (path, code) in code() {
         let [line, word] = ["\"warning:", "\"warning\""].map(|it| code.matches(it).count());
         // Once the word is the name of one of MCP's log levels, and writes no line.
-        if path == *"crates/mcp/src/request.rs" {
+        if path == *"crates/mcp-protocol/src/request.rs" {
             assert_eq!((line, word), (0, 1), "{}", path.display());
             continue;
         }

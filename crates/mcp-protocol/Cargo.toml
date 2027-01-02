@@ -1,0 +1,17 @@
+# The sources are copies, with their digests in crates/mcp-copies.sha256. This file is ob's.
+[package]
+name = "mcp-protocol"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Native Model Context Protocol sessions, server tools and stdio"
+publish = false
+
+[features]
+default = ["native"]
+native = []
+
+[dependencies]
+exact-json-value = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+serde_json = "1.0.157"

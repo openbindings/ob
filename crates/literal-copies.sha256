@@ -1,4 +1,4 @@
 # The source of the crate openbindings-json-literal. The OpenBindings project develops it
 # outside this repository and has not published it, so this is a copy. Do not change it here:
 # tests/copies.rs compares it with its SHA-256 below.
-b5de8f0af19622c03548cdbe97383a4bdd162f1bed6dc42827909bbc0e7def04  crates/literal/src/lib.rs
+b13f5e917325745afb88b441e9f42fb5ecf1e37c6a5f72b7630e09725acbabfc  crates/literal/src/lib.rs

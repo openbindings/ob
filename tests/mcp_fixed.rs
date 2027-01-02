@@ -43,7 +43,7 @@ for line in sys.stdin:
 "#;
 const CONTEXT: &str = r#"{"token":"made-up-token"}"#;
 const TOKEN: &str = "made-up-token";
-const TELL: [&str; 5] = ["invoke", "interface:shop", "tell", "--input", "{}"];
+const TELL: [&str; 5] = ["invoke", "shop.obi.json", "tell", "--input", "{}"];
 
 /// A desk with that program.
 fn desk() -> Desk {
@@ -129,13 +129,31 @@ impl Server {
     }
 }
 
-/// Updates `interface:shop` as ob says it.
-fn updates(desk: &Desk) {
-    let update = ["runtime", "update", "shop"];
-    let review = desk.run(&update).err;
-    let digest = review.split_once("--accept ").expect(&review).1;
-    let digest = digest.split_whitespace().next().unwrap();
-    desk.done(&[&update[..], &["--accept", digest]].concat());
+/// No form of confirmation can authorize starting an address's program.
+fn save(desk: &Desk, server: &Server, operation: &str) {
+    let before = desk.log();
+    let address = server.address();
+    for arg in ["--yes", "--preflight"] {
+        let end = desk.run(&["invoke", &address, operation, "--input", "{}", arg]);
+        assert_eq!((end.code, &*end.out), (Some(3), ""), "{end:?}");
+        assert!(
+            end.err.contains("from an address ob starts no program"),
+            "{end:?}"
+        );
+        assert!(!end.err.contains(TOKEN));
+        assert_eq!(desk.log(), before);
+    }
+    desk.done(&["get", &address, "shop.obi.json"]);
+}
+fn fixed(desk: &Desk, expected: &str) {
+    let before = desk.log();
+    let look = desk.done(&[&TELL[..], &["--preflight"]].concat());
+    let value: Value = serde_json::from_str(&look).unwrap();
+    assert_eq!(
+        value["run"]["fixedVariables"]["NOTES_LEVEL"], expected,
+        "{look}"
+    );
+    assert_eq!(desk.log(), before);
 }
 fn shows(end: &End, part: &str) -> bool {
     end.err.contains(part)
@@ -153,20 +171,14 @@ fn asks(desk: &Desk, args: &[&str], part: &str) {
     assert_eq!(desk.log(), before, "{end:?}");
 }
 
-/// Before the start of a program from somebody else, a person sees each fixed variable with its
-/// value, and of the others the name. A look has the same.
+/// A look shows fixed variables with their values and private variables by name.
 #[test]
 fn a_fixed_variable_is_shown_with_its_value_before_a_program_starts() {
     let desk = desk();
     let env = json!({"NOTES_TOKEN": "token", "NOTES_LEVEL": {"value": "--require ./more.js"}});
     let server = Server::new(program(env));
-    desk.done(&["runtime", "register", "shop", &server.address()]);
+    save(&desk, &server, "tell");
     let call = [&TELL[..], &["--context", "@context.json"]].concat();
-    asks(
-        &desk,
-        &call,
-        "and values from context for \"NOTES_TOKEN\"\n  and with these, which the source sets: 'NOTES_LEVEL=--require ./more.js'\n",
-    );
     let look = desk.done(&[&call[..], &["--preflight"]].concat());
     assert!(!look.contains(TOKEN), "{look}");
     let run = &serde_json::from_str::<Value>(&look).unwrap()["run"];
@@ -186,16 +198,18 @@ fn a_fixed_variable_of_a_step_is_shown_before_the_first() {
     document["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
     document["operations"]["all"] = json!({});
     document["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs",
-        "data": {"nodes": {"tell": "tell"}, "edges": [["$input", "tell"], ["tell", "$output"]]}});
+        "data": {"nodes": {"tell": {"operation": "tell"}}, "edges": [["$input", "tell"], ["tell", "$output"]]}});
     let server = Server::new(document);
-    desk.done(&["runtime", "register", "shop", &server.address()]);
-    let call = ["invoke", "interface:shop", "all", "--input", "{}"];
-    let set = "\n    and with these, which the source sets: NOTES_LEVEL=loud";
-    asks(&desk, &call, set);
+    save(&desk, &server, "all");
+    let call = ["invoke", "shop.obi.json", "all", "--input", "{}"];
     let look = desk.done(&[&call[..], &["--preflight"]].concat());
     let programs = &serde_json::from_str::<Value>(&look).unwrap()["programs"];
     let fixed = json!({"NOTES_LEVEL": "loud"});
     assert_eq!(programs[0]["fixedVariables"], fixed, "{look}");
+    // What was shown is what starts.
+    assert!(desk.log().is_empty());
+    desk.done(&[&call[..], &["--yes"]].concat());
+    assert_eq!(desk.log(), ["loud, none, none"]);
 }
 
 /// ob asks before each pull, and shows the name that the document has then.
@@ -222,12 +236,12 @@ fn each_question_shows_the_fixed_value_of_now() {
     let quiet = program(json!({"NOTES_LEVEL": {"value": "quiet"}}));
     let loud = program(json!({"NOTES_LEVEL": {"value": "loud"}}));
     let (desk, server) = (desk(), Server::new(quiet.clone()));
-    desk.done(&["runtime", "register", "shop", &server.address()]);
-    asks(&desk, &TELL, "the source sets: NOTES_LEVEL=quiet\n");
+    save(&desk, &server, "tell");
+    fixed(&desk, "quiet");
     desk.done(&[&TELL[..], &["--yes"]].concat());
     *server.hands_out.lock().unwrap() = loud.clone();
-    updates(&desk);
-    asks(&desk, &TELL, "the source sets: NOTES_LEVEL=loud\n");
+    desk.done(&["get", &server.address(), "shop.obi.json", "--force"]);
+    fixed(&desk, "loud");
     assert_eq!(desk.log(), ["quiet, none, none"]);
 
     // It asks before each pull, also for a file of the person's own.
@@ -247,12 +261,12 @@ fn a_stored_value_does_not_go_on_to_a_program_with_another_fixed_value() {
     let source =
         |level: &str| program(json!({"NOTES_TOKEN": "token", "NOTES_LEVEL": {"value": level}}));
     let (desk, server) = (desk(), Server::new(source("quiet")));
-    desk.done(&["runtime", "register", "shop", &server.address()]);
-    desk.done(&["context", "set", "interface:shop", "notes", "@context.json"]);
+    save(&desk, &server, "tell");
+    desk.done(&["context", "set", "shop.obi.json", "notes", "@context.json"]);
     let call = [&TELL[..], &["--yes"]].concat();
     assert_eq!(desk.done(&call), "\"quiet, made-up-token, none\"\n");
     *server.hands_out.lock().unwrap() = source("loud");
-    updates(&desk);
+    desk.done(&["get", &server.address(), "shop.obi.json", "--force"]);
     let end = desk.run(&call);
     assert_eq!((end.code, &*end.out), (Some(3), ""), "{end:?}");
     assert!(shows(&end, "(CONTEXT_REQUIRED)"), "{end:?}");

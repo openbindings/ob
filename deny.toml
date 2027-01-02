@@ -31,7 +31,7 @@ required-git-spec = "rev"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     "https://github.com/openbindings/openapi",
-    "https://github.com/openbindings/openapi-client",
+    "https://github.com/endpin/sightread-openapi",
     "https://github.com/openbindings/sdk",
     "https://github.com/jdx/usage",
 ]

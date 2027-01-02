@@ -1222,7 +1222,7 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     j.file("copy.obi.json", j.obi().to_string());
     j.file("context.json", &ctx);
     let notice = format!(
-        "sending POST to {}, the description's server. No context is stored or given for source kiln in this document.",
+        "about to send POST to {}, the description's server. No context is stored or given for source kiln in this document.",
         declared.url
     );
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
@@ -1234,7 +1234,7 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     assert!(
         !j.run(&["invoke", "copy.obi.json", "read"], 0)
             .err
-            .contains("sending GET")
+            .contains("about to send GET")
     );
     for args in [
         vec![DOC, "write"],
@@ -1244,13 +1244,13 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
         assert!(
             !j.run(&[&["invoke"][..], &args].concat(), 0)
                 .err
-                .contains("sending POST")
+                .contains("about to send POST")
         );
     }
     assert!(
         !j.run(&["invoke", "copy.obi.json", "write", "--preflight"], 0)
             .err
-            .contains("sending POST")
+            .contains("about to send POST")
     );
     std::fs::rename(j.path(DOC), j.path("moved.obi.json")).unwrap();
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
@@ -1273,19 +1273,26 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     let one_current = j.run(&["invoke", "copy.obi.json", "write"], 0);
     one_current.says(&[&format!("Context for this entry is stored for {DOC}.")]);
     let mut changed = j.obi();
+    // A change to reader-facing metadata leaves the server choice in force.
     changed["sources"]["kiln"]["data"]["document"]["info"]["version"] = json!("2");
+    j.file(DOC, changed.to_string());
+    chosen.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
+    assert!(!call(&j, "write", &[], 0).err.contains("about to send POST"));
+    // A different kind cannot inherit the stored destination.
+    changed["sources"]["kiln"]["kind"] = json!("local.openapi-3.0.r4");
+    changed["sources"]["kiln"]["data"]["document"]["openapi"] = json!("3.0.4");
     j.file(DOC, changed.to_string());
     declared.expect(Wire::new("POST", "/items", "*/*"), Reply::new(204, ""));
     let changed = call(&j, "write", &[], 0);
     changed.says(&[&format!(
-        "using binding write.kiln\nsending POST to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
+        "using binding write.kiln\nabout to send POST to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
         declared.url
     )]);
     assert!(!changed.err.contains("No context is stored"));
     // A read says so too: its answer may come from a server the caller no
     // longer meant. The copy's read above, with nothing stored, says nothing.
     let stale = format!(
-        "sending GET to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
+        "about to send GET to {}, the description's server. The context stored for source kiln was for an earlier version of this source entry and is not used.",
         declared.url
     );
     for args in [&[][..], &["-Fjson"]] {
@@ -1301,11 +1308,11 @@ fn an_unsafe_call_names_its_destination_when_stored_context_does_not_apply() {
     assert!(
         !call(&j, "read", &["--preflight"], 0)
             .err
-            .contains("sending")
+            .contains("about to send")
     );
     j.input(&["context", "set", DOC, "kiln", "-"], Some(&ctx), 0);
     chosen.expect(Wire::new("GET", "/items", "*/*"), Reply::new(204, ""));
-    assert!(!call(&j, "read", &[], 0).err.contains("sending"));
+    assert!(!call(&j, "read", &[], 0).err.contains("about to send"));
     j.finish();
 }
 
@@ -1579,7 +1586,7 @@ fn move_and_refresh_context() {
         let record = fs::read_dir(&records)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .find(|p| p.file_name().unwrap() != ".lock")
+            .find(|p| p.is_file() && p.file_name().unwrap() != ".lock")
             .unwrap();
         assert_eq!(
             fs::metadata(&records).unwrap().permissions().mode() & 0o777,
@@ -1650,6 +1657,23 @@ fn move_and_refresh_context() {
     assert_eq!(
         record["context"]["credentials"][&host.url]["token"],
         json!({"masked":true})
+    );
+    // The replacement omitted the old description location. Keeping the
+    // credential does not give it for a changed call, even at the same host.
+    assert!(j.obi()["sources"]["kiln"]["data"].get("location").is_none());
+    call(&j, "seal", &[], 3).says(&[
+        "the call was not sent (ERR_REFUSED)",
+        "GET /seal",
+        "its source is not what it was",
+    ]);
+    host.expect(wire(), Reply::new(204, ""));
+    j.terminal(
+        &["invoke", DOC, "seal"],
+        &[(
+            "Send it, and remember this call for the sign-in? [y/N] ",
+            "y",
+        )],
+        0,
     );
     host.expect(wire(), Reply::new(204, ""));
     call(&j, "seal", &[], 0);
@@ -1744,9 +1768,9 @@ fn a_query_key_that_cannot_be_sent_has_one_useful_step() {
     };
     once(&add(&j, &spec).err);
     let mut doc = j.obi();
-    for name in ["odd", "taken"] {
-        assert!(doc["operations"].get(name).is_none(), "{name}");
-    }
+    assert!(doc["operations"].get("odd").is_some());
+    assert_eq!(doc["bindings"]["odd.kiln"]["operation"], "odd");
+    assert!(doc["operations"].get("taken").is_none());
     once(&j.run(&["source", "pull", DOC, "--check"], 0).err);
     let check = j.run(&["source", "pull", DOC, "--check", "-Fjson"], 0);
     once(&check.err);
@@ -1754,31 +1778,90 @@ fn a_query_key_that_cannot_be_sent_has_one_useful_step() {
     let omitted = report["sources"][0]["report"]["omitted"]
         .as_array()
         .unwrap();
-    assert_eq!(omitted.len(), 2);
-    assert!(
-        omitted
-            .iter()
-            .all(|entry| entry["details"]["remedy"] == remedy)
-    );
+    assert_eq!(omitted.len(), 1);
+    assert_eq!(omitted[0]["item"], "operations/taken");
+    assert_eq!(omitted[0]["details"]["remedy"], remedy);
 
-    for (name, path) in [("odd", "/odd"), ("taken", "/taken?key=fixed")] {
-        doc["operations"][name] = json!({});
-        doc["bindings"][format!("{name}.kiln")] =
-            json!({"operation":name,"source":"kiln","data":{"path":path,"method":"get"}});
-    }
+    doc["operations"]["taken"] = json!({});
+    doc["bindings"]["taken.kiln"] = json!({"operation":"taken","source":"kiln","data":{"path":"/taken?key=fixed","method":"get"}});
     j.file(DOC, doc.to_string());
-    for name in ["odd", "taken"] {
-        for flags in [&[][..], &["--frames"], &["-Fjson"]] {
-            let refused = call(&j, name, flags, 3);
-            once(&refused.err);
-            if flags == ["-Fjson"] {
-                let report: Value =
-                    serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
-                assert_eq!(report["hints"], json!([hint]));
-                assert_eq!(report["diagnostic"]["remedy"], remedy);
+    for flags in [&[][..], &["--frames"], &["-Fjson"]] {
+        let refused = call(&j, "taken", flags, 3);
+        once(&refused.err);
+        let missing = call(&j, "odd", flags, 3);
+        assert!(!missing.err.contains(hint));
+        assert!(missing.err.contains("ob context set"));
+        if flags == ["-Fjson"] {
+            let report: Value = serde_json::from_str(refused.err.lines().last().unwrap()).unwrap();
+            assert_eq!(report["hints"], json!([hint]));
+            assert_eq!(report["diagnostic"]["remedy"], remedy);
+            let needed: Value = serde_json::from_str(missing.err.lines().last().unwrap()).unwrap();
+            assert_eq!(needed["code"], "CONTEXT_REQUIRED");
+        } else if flags == ["--frames"] {
+            for (out, code) in [
+                (&refused.out, "ERR_REFUSED"),
+                (&missing.out, "CONTEXT_REQUIRED"),
+            ] {
+                let frame: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+                assert_eq!(frame["kind"], "error");
+                assert_eq!(frame["error"]["code"], code);
             }
+        } else {
+            assert!(missing.err.contains("needs more context for kiln"));
         }
     }
+    j.finish();
+}
+
+#[test]
+#[ignore = "requires loopback for the query key on the wire"]
+fn a_query_key_with_a_space_is_encoded_once() {
+    let mut j = Journey::new("query key with a space", 1);
+    j.protect(&[QUERY]);
+    let host = &j.servers[0];
+    let mut spec = api("3.1.0", &host.url, json!({"/odd":{"get":empty("odd")}}));
+    spec["components"] =
+        json!({"securitySchemes":{"odd":{"type":"apiKey","in":"query","name":"api key"}}});
+    spec["paths"]["/odd"]["get"]["security"] = json!([{"odd":[]}]);
+    add(&j, &spec);
+    call(&j, "odd", &[], 3);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&host.url):{"odd":QUERY}}}).to_string()),
+        0,
+    );
+    host.expect(
+        Wire::new("GET", format!("/odd?api%20key={QUERY}"), "*/*"),
+        Reply::new(204, ""),
+    );
+    call(&j, "odd", &[], 0);
+    j.finish();
+}
+
+/// OA31-098. The same fixed pair as in the refusal case now supplies a parameter.
+#[test]
+#[ignore = "requires loopback for the fixed pair on the wire"]
+fn a_query_key_supplied_by_a_parameter_keeps_the_held_credential_off_the_wire() {
+    let mut j = Journey::new("fixed query supplies a declared parameter", 1);
+    j.protect(&[QUERY]);
+    let host = &j.servers[0];
+    let path = "/provided?key=fixed";
+    let mut operation = empty("provided");
+    operation["parameters"] = json!([{
+        "in":"query","name":"key","required":true,"schema":{"type":"string"}
+    }]);
+    operation["security"] = json!([{"provided":[]}]);
+    let mut spec = api("3.1.0", &host.url, json!({(path):{"get":operation}}));
+    spec["components"] =
+        json!({"securitySchemes":{"provided":{"type":"apiKey","in":"query","name":"key"}}});
+    add(&j, &spec);
+    j.input(
+        &["context", "set", DOC, "kiln", "-"],
+        Some(&json!({"credentials":{(&host.url):{"provided":QUERY}}}).to_string()),
+        0,
+    );
+    host.expect(Wire::new("GET", path, "*/*"), Reply::new(204, ""));
+    call(&j, "provided", &[], 0);
     j.finish();
 }
 
@@ -4112,8 +4195,8 @@ fn a_key_in_the_place_of_a_login_name_is_never_shown() {
     let mut spec = api("3.1.2", &host.url, paths);
     spec["components"] = json!({"securitySchemes":{"one":key("X-One"),"two":key("X-Two")}});
     add(&j, &spec);
-    j.run(&["runtime", "register", "kilns", DOC, "--at", "kilns"], 0);
-    let interface = "interface:kilns";
+    j.run(&["shortcut", "add", "kilns", DOC], 0);
+    let interface = "kilns";
     let all = [&[][..], &["-Fjson"]];
     let counted = "holds 1 name this operation has no usable login for";
     for (count, chosen) in [json!([stray]), json!(["one", stray])].iter().enumerate() {
@@ -4165,12 +4248,15 @@ fn a_key_in_the_place_of_a_login_name_is_never_shown() {
                 "--keep-context",
                 "--dry-run",
             ];
-            j.run(&[&replace[..], format].concat(), 0);
-            let review = j.run(
-                &[&["runtime", "update", "kilns", "next.obi"], format].concat(),
-                3,
-            );
-            review.says(&["a login that you chose and the API description does not declare"]);
+            let before = j.obi();
+            let review = j.run(&[&replace[..], format].concat(), 0);
+            assert_eq!(j.obi(), before);
+            assert!(!review.out.is_empty());
+            if format.is_empty() {
+                review.says(&["would replace source kiln"]);
+            } else {
+                let _: serde_json::Value = serde_json::from_str(&review.out).unwrap();
+            }
         }
     }
     // A name that the description has is still shown.

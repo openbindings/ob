@@ -4,12 +4,11 @@ Use this crate to turn each operation in an OpenBindings interface document
 (OBI) into a command. It handles two sides of the same command line.
 
 - **Describe the commands.** Produce an OBI with a Usage file and a
-  `local.usage-7.7.r1` binding for each command.
+  `local.usage-7.7.r2` binding for each command.
 - **Read a command line.** Identify the operation and its input, and supply
   the information needed for help and completion.
 
-Each part works independently. The CLI uses this crate for `ob runtime expose`
-and `ob runtime describe`.
+The CLI uses the first to describe a file with `ob describe tasks.obi.json` and the second to read commands such as `ob tasks.obi.json list-tasks`. Each works independently.
 
 ```rust
 use ob_expose::{Exposure, Input, Mount, Read};

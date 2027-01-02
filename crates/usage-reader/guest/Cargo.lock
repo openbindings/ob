@@ -84,15 +84,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ob-usage-guest"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "usage-lib",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -252,6 +243,15 @@ dependencies = [
  "unicode-width",
  "usage-argv",
  "winnow",
+]
+
+[[package]]
+name = "usage-plan-guest"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "usage-lib",
 ]
 
 [[package]]

@@ -45,20 +45,12 @@ fn read(file: &[u8]) -> Result<Cli, Refusal> {
     edition(text, &document)?;
     includes(&document, "")?;
     let (spec, unknown) = unknown::read(text, &document)?;
-    if spec.bin.is_empty() {
-        let message = "this file does not name its program: bin is missing";
-        return Err(Refusal::new(Class::NotValid, message));
-    }
-    if spec.bin.contains(['/', '\\']) {
-        let bin = &spec.bin;
-        let message = format!("bin is {bin}, and it must be a program name without a path");
-        return Err(Refusal::new(Class::NotValid, message));
-    }
     let mut repeated = HashSet::new();
     find_repeated(&document, &mut Vec::new(), &mut repeated);
     let mut reader = Reader {
         spec: &spec,
         notes: unknown.notes,
+        materialized: unknown.materialized,
         repeated,
         settings: settings(&document),
         commands: Vec::new(),
@@ -79,11 +71,11 @@ fn at_line(text: &str, at: usize, reason: &str) -> String {
 
 fn not_usage(reason: &dyn std::fmt::Display) -> Refusal {
     let message = format!("document is not a Usage file: {reason}");
-    Refusal::new(Class::NotValid, message)
+    Refusal::new(Class::Invalid, message)
 }
 
 fn excluded<T>(message: impl Into<String>) -> Result<T, Refusal> {
-    Err(Refusal::new(Class::Excluded, message))
+    Err(Refusal::new(Class::UnsupportedFeature, message))
 }
 
 /// Refuse a file for a later Usage than 7.7.0. Usage itself only logs a warning.
@@ -106,8 +98,8 @@ fn edition(text: &str, document: &KdlDocument) -> Result<(), Refusal> {
             parts.pop();
         }
         if parts > vec![7, 7] {
-            let message = format!("this file needs Usage {least}, and this kind reads 7.7.0");
-            return Err(Refusal::new(Class::NotValid, message));
+            let message = format!("this file needs Usage {least}, and this reader supports 7.7.0");
+            return Err(Refusal::new(Class::Invalid, message));
         }
     }
     Ok(())
@@ -171,6 +163,7 @@ struct Reader<'a> {
     /// The names of the settings and the flags they name.
     settings: Vec<(&'a str, Vec<&'a str>)>,
     notes: Vec<Note>,
+    materialized: HashSet<Vec<String>>,
     repeated: HashSet<Vec<String>>,
     commands: Vec<Command>,
 }
@@ -203,7 +196,7 @@ impl<'a> Reader<'a> {
             aliases: [&command.aliases[..], &command.hidden_aliases].concat(),
             refusal: self.command_refusal(chain, path).err(),
             mount: !command.mounts.is_empty(),
-            declared_flags: command.flags.len(),
+            declared_flags: self.declared(command, path),
             flags,
             args: command.args.iter().map(arg).collect(),
             outputs: outputs.collect(),
@@ -235,7 +228,7 @@ impl<'a> Reader<'a> {
 
     fn command_refusal(&self, chain: &[&SpecCommand], path: &[String]) -> Result<(), Refusal> {
         let (typed, command) = (self.typed(path), chain[path.len()]);
-        let unusable = |message| Err(Refusal::new(Class::Unusable, message));
+        let unusable = |message| Err(Refusal::new(Class::Unresolved, message));
         let mut declared = (1..=path.len()).map(|end| &path[..end]);
         if let Some(twice) = declared.find(|path| self.repeated.contains(*path)) {
             let twice = twice.join(" ");
@@ -312,6 +305,10 @@ impl<'a> Reader<'a> {
         Some(&note.reason)
     }
 
+    fn declared(&self, command: &SpecCommand, path: &[String]) -> usize {
+        command.flags.len() - usize::from(self.materialized.contains(path))
+    }
+
     /// The flags of the last command of `chain`, then the `global` ones above that no nearer
     /// flag replaces. Usage's library would merge a nearer flag into the `global` one, and
     /// Usage's text says that the nearer declaration is the one that counts.
@@ -319,14 +316,15 @@ impl<'a> Reader<'a> {
         let mut flags: Vec<Flag> = Vec::new();
         let mut nearer = HashSet::new();
         for end in (0..=path.len()).rev() {
-            let here = || chain[end].flags.iter().map(|f| (flag_name(f), f));
+            let n = self.declared(chain[end], &path[..end]);
+            let here = || chain[end].flags[..n].iter().map(|f| (flag_name(f), f));
             for (name, f) in here().filter(|(name, _)| !nearer.contains(name)) {
                 if end < path.len() && !f.global {
                     continue;
                 }
                 let mut flag = self.flag(f);
                 match self.noted(&path[..end], &Part::Flag(name)) {
-                    Some(reason) if reason.class == Class::Unusable => {
+                    Some(reason) if reason.class == Class::Unresolved => {
                         flag.unclear = Some(reason.says.clone());
                     }
                     Some(reason) => flag.refusal = Some(changes(reason, &self.typed(path))),
@@ -341,7 +339,7 @@ impl<'a> Reader<'a> {
 
     fn flag(&self, f: &SpecFlag) -> Flag {
         let spells = |word: &&str| match word.strip_prefix("--") {
-            _ if f.negate.as_deref() == Some(word) => true,
+            _ if f.name == *word || f.negate.as_deref() == Some(word) => true,
             Some(long) => f.long.iter().any(|l| l == long),
             None => word.strip_prefix('-').is_some_and(|short| {
                 let mut letters = f.short.iter();
@@ -353,17 +351,27 @@ impl<'a> Reader<'a> {
         let name = flag_name(f);
         let left_out = |what: &str| {
             let message = format!("flags.{name} {what} not supported");
-            Some(Refusal::new(Class::Excluded, message))
+            Some(Refusal::new(Class::UnsupportedFeature, message))
         };
         let several = |a: &SpecArg| a.var || a.value_names.len() > 1;
+        // What a number alone does not say of a flag that counts.
+        let beside = [
+            (f.arg.is_some(), "a value"),
+            (f.negate.is_some(), "negate"),
+            (f.action != SpecFlagAction::Set, "action"),
+        ];
+        let beside = beside.iter().find(|(there, _)| f.count && *there);
         Flag {
-            refusal: if f.count {
-                left_out("counts how often it is given: count is")
-            } else if f.var && f.arg.is_none() {
+            label: f.name.clone(),
+            refusal: if let Some((_, what)) = beside {
+                left_out(&format!(
+                    "counts how often it is given: count beside {what} is"
+                ))
+            } else if f.var && f.arg.is_none() && !f.count {
                 left_out("can be given several times without a value: that is")
-            } else if f.value_optional {
+            } else if f.long.is_empty() && f.value_optional {
                 left_out("can be given with or without a value: value_optional is")
-            } else if f.default_missing.is_some() {
+            } else if f.long.is_empty() && f.default_missing.is_some() {
                 left_out("can be given with or without a value: default_missing is")
             } else if f.arg.as_ref().is_some_and(several) {
                 left_out("takes several words at once: that is")
@@ -377,18 +385,15 @@ impl<'a> Reader<'a> {
             negate: f.negate.clone(),
             unclear: None,
             global: f.global,
-            required: f.required
-                && f.required_if.is_empty()
-                && f.required_if_eq.is_empty()
-                && f.required_if_eq_all.is_empty()
-                && f.required_unless.is_empty()
-                && f.required_unless_all.is_empty(),
+            required: f.required,
             var: f.var,
+            count: f.count,
             arg: f.arg.as_ref().map(|a| Arg {
                 refusal: None,
                 ..arg(a)
             }),
             require_equals: f.require_equals,
+            optional_value: f.value_optional || f.default_missing.is_some(),
             bool_value: f.bool_value,
             default: f.default.clone(),
             default_if: !f.default_if.is_empty(),
@@ -415,23 +420,16 @@ fn flag_name(f: &SpecFlag) -> String {
 fn arg(a: &SpecArg) -> Arg {
     let left_out = |what: &str| {
         let message = format!("args.{} {what} is not supported", a.name);
-        Some(Refusal::new(Class::Excluded, message))
+        Some(Refusal::new(Class::UnsupportedFeature, message))
     };
     Arg {
         name: a.name.clone(),
         refusal: if a.sigil.is_some() {
             left_out("is marked by a prefix: sigil")
-        } else if a.double_dash == SpecDoubleDashChoices::Preserve {
-            left_out("keeps -- as a value: double_dash=\"preserve\"")
         } else {
             None
         },
-        required: a.required
-            && a.required_if.is_empty()
-            && a.required_if_eq.is_empty()
-            && a.required_if_eq_all.is_empty()
-            && a.required_unless.is_empty()
-            && a.required_unless_all.is_empty(),
+        required: a.required,
         var: a.var,
         var_max: a.var_max,
         delimiter: a.delimiter,

@@ -1,13 +1,15 @@
-//! What a sign-in stored for an OBI at a URL was given for. Whoever publishes the
-//! OBI can change what a name calls after a person gave the sign-in. So ob keeps a
-//! note beside it: what each name called through each binding. Before a call sends
-//! the sign-in, ob compares that call, and asks if it is another or a new one.
+//! What a sign-in stored for an OBI in a file or at a URL was given for. Whoever
+//! publishes the OBI can change what a name calls after a person gave the sign-in,
+//! and so can whoever changes the file: a person, a program, ob get or Git. So ob
+//! keeps a note beside it: what each name called through each binding. Before a
+//! call sends the sign-in, ob compares that call, and asks if it is another or a
+//! new one.
 //!
 //! Where a source has only an address, the note does not see what changes behind
 //! that address.
-use super::{Error, Result, Warnings, copyable, invoke, obi, quoted, store, text};
+use super::{Error, Result, Warnings, context, copyable, invoke, obi, quoted, store, text};
 use crate::{
-    install::interfaces,
+    install::review,
     installed_kinds,
     kinds::Provider,
     output::{self, Warning},
@@ -33,6 +35,10 @@ pub(super) struct Covered {
     source: String,
     /// The digest of the source's entry, as in its record.
     entry: Option<String>,
+    /// The act that gave the sign-in, as in its record. The note says nothing of
+    /// another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    given: Option<String>,
     /// What each key and alias called, by the keys of the bindings. All bindings
     /// are there, since a step of a graph that sends no sign-in can still say what
     /// one that does is for.
@@ -42,13 +48,20 @@ pub(super) struct Covered {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Noted {
     kind: String,
-    /// The digest of the kind and the data of its source, which can be large.
+    /// The digest of the kind and the data of its source, which can be large. For
+    /// a file, of what the data says of this call, where the kind can tell that:
+    /// the source of a file changes with any edit, and one at a URL has a record
+    /// for exactly what it was.
     source: String,
     /// The members that a call can depend on, as one JSON object.
     binding: String,
+    /// It was so before a sign-in was given that is noted here too, and is not any
+    /// more. So it only tells what was before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    past: bool,
 }
 impl Noted {
-    fn of(document: JsonRef<'_>, binding: JsonRef<'_>) -> Self {
+    fn of(document: JsonRef<'_>, binding: JsonRef<'_>, is_file: bool) -> Self {
         let kept = (binding.members().into_iter().flatten()).filter_map(|member| {
             let name = member.name.as_str()?.into_owned();
             // The operation can have another key. Which binding a call uses is
@@ -65,18 +78,26 @@ impl Noted {
         let source = source.and_then(|(all, key)| all.get(&key));
         let kind = source.and_then(|it| it.get("kind")?.as_str());
         let kind = kind.unwrap_or_default().into_owned();
+        let data = source.and_then(|it| it.get("data"));
+        let said = || {
+            let (data, binding) = data.zip(binding.get("data"))?;
+            let builtins = installed_kinds::builtins();
+            builtins.for_invoke(&kind)?.said(data, binding)
+        };
+        let said = is_file.then(said).flatten();
         Self {
-            source: super::entry::digest(&kind, source.and_then(|it| it.get("data"))),
+            source: super::entry::digest(&kind, said.as_ref().map(JsonValue::view).or(data)),
             kind,
             binding: format!("{{{}}}", kept.join(",")),
+            past: false,
         }
     }
     /// The one that a call uses.
-    fn of_call(document: JsonRef<'_>, call: &Called) -> Self {
+    fn of_call(document: JsonRef<'_>, call: &Called, is_file: bool) -> Self {
         let binding = document
             .get("bindings")
             .and_then(|all| all.get(&call.binding));
-        binding.map_or_else(Self::default, |binding| Self::of(document, binding))
+        binding.map_or_else(Self::default, |it| Self::of(document, it, is_file))
     }
     fn json(&self) -> Option<JsonValue> {
         JsonValue::parse(&self.binding).ok()
@@ -106,17 +127,19 @@ impl Noted {
 }
 
 impl Covered {
-    pub fn empty(key: &store::Key) -> Self {
+    pub fn empty(key: &store::Key, given: Option<&str>) -> Self {
         Self {
             version: RecordVersion,
             document: key.document.clone(),
             source: key.source.clone(),
             entry: key.entry().map(str::to_owned),
+            given: given.map(str::to_owned),
             calls: BTreeMap::new(),
         }
     }
     /// Every call of a document as it is.
-    fn of(document: JsonRef<'_>, key: &store::Key) -> Self {
+    fn of(document: JsonRef<'_>, key: &store::Key, given: Option<&str>) -> Self {
+        let is_file = !obi::is_url(&key.document);
         let all = |part: &str| {
             let members = document.get(part).and_then(JsonRef::members);
             (members.into_iter().flatten())
@@ -127,10 +150,10 @@ impl Covered {
             let operation = binding.get("operation").and_then(JsonRef::as_str);
             if let Some(operation) = operation {
                 let of = of.entry(operation.into_owned()).or_default();
-                of.insert(key, Noted::of(document, binding));
+                of.insert(key, Noted::of(document, binding, is_file));
             }
         }
-        let mut note = Self::empty(key);
+        let mut note = Self::empty(key, given);
         for (key, operation) in all("operations") {
             let called = of.remove(&key).unwrap_or_default();
             let aliases = operation.get("aliases").and_then(JsonRef::elements);
@@ -146,9 +169,29 @@ impl Covered {
         let note: Self = serde_json::from_slice(bytes).ok()?;
         (note.document == key.document && note.source == key.source).then_some(note)
     }
-    /// Whether it is for the source as it is now.
-    pub fn is_for(&self, key: &store::Key) -> bool {
-        self.entry.is_some() && self.entry.as_deref() == key.entry()
+    /// Whether it is for the sign-in that this act gave.
+    pub fn is_of(&self, given: Option<&str>) -> bool {
+        self.given.as_deref() == given
+    }
+    /// The same for a file with another path, whose source is this one.
+    pub fn moved_to(mut self, key: &store::Key) -> Self {
+        self.document.clone_from(&key.document);
+        self.source.clone_from(&key.source);
+        self.entry = key.entry().map(str::to_owned);
+        self
+    }
+    /// For another sign-in beside the one that it was for. Neither was given for
+    /// all that the other one was, so what is not as in `now` counts for none.
+    fn shared_with(mut self, now: &Self) -> Self {
+        for (name, bindings) in &mut self.calls {
+            let is = now.calls.get(name);
+            for (binding, was) in bindings {
+                let is = is.and_then(|all| all.get(binding));
+                was.past |= !is.is_some_and(|is| was.is(is));
+            }
+        }
+        self.given.clone_from(&now.given);
+        self
     }
     /// Its bytes, or why there is no room for them.
     pub fn bytes(&self) -> Result<Vec<u8>> {
@@ -177,14 +220,17 @@ impl Covered {
             return Some(Before::default());
         };
         let was = before.get(&call.binding);
-        (!was.is_some_and(|was| was.is(now))).then(|| Before::of(was, before))
+        match was.filter(|was| was.is(now)) {
+            None => Some(Before::of(was, before)),
+            Some(was) => was.past.then(Before::default),
+        }
     }
     /// The calls of `now` that are noted here and are not what they were, in words.
     /// Names that call the same through the same binding are told together.
     fn changes(&self, now: &Self) -> Vec<Words> {
-        // If the source has changed, no call has the same one, and that alone
-        // does not make it another call.
-        let as_before = self.entry == now.entry;
+        // If the source at a URL has changed, no call has the same one, and that
+        // alone does not make it another call.
+        let as_before = !obi::is_url(&self.document) || self.entry == now.entry;
         let same = |was: &Noted, is: &Noted| match as_before {
             true => was.is(is),
             false => was.kind == is.kind && was.is_same_binding(is),
@@ -260,7 +306,7 @@ impl Noted {
             return (said, false);
         };
         let was = was.as_ref().map(JsonValue::view);
-        let told = interfaces::binding_told(was, is.view(), (named, same_name));
+        let told = review::binding_told(was, is.view(), (named, same_name));
         let has = told.has.join("; ");
         if was.is_none() && !has.is_empty() {
             let with = if words.is_some() { ", with" } else { " has" };
@@ -323,39 +369,99 @@ pub(super) fn may_sign_in(
     held.is_none_or(|held| held.unread || held.passed || !held.given.is_empty())
 }
 
+/// All that is stored and may be a sign-in: the operation if it is for one alone,
+/// the place, and the value, as JSON.
+type SignIns = Vec<(Option<String>, String, JsonValue)>;
+fn sign_ins(key: &store::Key, (context, choices): (&Context, &store::Choices)) -> SignIns {
+    let Some((kind, data)) = key.kind_and_data() else {
+        return vec![];
+    };
+    let builtins = installed_kinds::builtins();
+    let provider = builtins.for_invoke(kind);
+    let all = (choices.iter())
+        .map(|(operation, own)| (Some(operation), own))
+        .chain([(None, context)]);
+    let mut found = vec![];
+    for (operation, context) in all {
+        if !may_sign_in(provider, context, data) {
+            continue;
+        }
+        let held = provider.and_then(|it| it.held(context.value().value().view(), data));
+        let places: Vec<_> = match held.filter(|held| !held.unread && !held.passed) {
+            Some(held) => held.given.into_iter().map(|one| one.at).collect(),
+            // Any part of it can be one.
+            None => (context::members(context).into_iter())
+                .map(|(name, _)| format!("/{}", super::challenge::token(&name)))
+                .collect(),
+        };
+        for at in places {
+            if let Some(value) = context.value().value().at(&at) {
+                found.push((operation.cloned(), at, value.to_owned()));
+            }
+        }
+    }
+    found
+}
+/// Whether each of these is also there.
+fn is_among(one: &(Option<String>, String, JsonValue), all: &SignIns) -> bool {
+    all.iter().any(|other| {
+        (&one.0, &one.1) == (&other.0, &other.1)
+            && super::carry::same(Some(one.2.view()), Some(other.2.view()))
+    })
+}
+/// Whether storing `next` where `had` was gives a sign-in that was not there.
+pub(super) fn gives(
+    key: &store::Key,
+    had: Option<&store::Found>,
+    next: (&Context, &store::Choices),
+) -> bool {
+    let had = had.map_or_else(Vec::new, |had| sign_ins(key, (&had.context, &had.choices)));
+    (sign_ins(key, next).iter()).any(|one| !is_among(one, &had))
+}
+
+/// What a person has stored for a source.
+pub(super) struct Given<'a> {
+    pub had: Option<&'a store::Found>,
+    pub now: &'a store::Found,
+    /// All of it is given now, also what is as it was.
+    pub whole: bool,
+}
 /// Notes what a sign-in that was just stored for `key` is given for: all of the
-/// document as it is now. Where one was there before, and only something was added
-/// to it, the note of that one stays, so that no change since goes unseen. Gives
-/// what to say of it.
+/// document as it is now. Where another one stays beside it, only what was noted
+/// for that one and is as it was, so that no change since goes unseen. Gives what
+/// to say of it. The caller holds the lock of the store.
 pub(super) fn note(
     store: &store::Store,
     key: &store::Key,
-    provider: Option<&Provider>,
-    (document, data): (JsonRef<'_>, Option<JsonRef<'_>>),
-    (given, stored): (&Context, &store::Stored),
-    whole: bool,
-    warnings: &Warnings,
-) -> Option<String> {
-    let had = stored.had.as_ref().filter(|_| !whole).is_some_and(|had| {
-        (had.choices.values().chain([&had.context]))
-            .any(|context| may_sign_in(provider, context, data))
-    });
-    if had || !obi::is_url(&key.document) {
-        return None;
+    document: JsonRef<'_>,
+    Given { had, now, whole }: &Given<'_>,
+) -> Result<Option<String>> {
+    let of = |found: &store::Found| sign_ins(key, (&found.context, &found.choices));
+    let (had_all, all) = (had.map_or_else(Vec::new, of), of(now));
+    let is_new = all.iter().any(|one| !is_among(one, &had_all));
+    if all.is_empty() || !whole && !is_new {
+        return Ok(None);
     }
-    let (before, now) = (store.noted(key), Covered::of(document, key));
-    if let Err(why) = store.cover(key, &now) {
-        warnings.warn(unnoted(&key.source, &why.message));
-        return None;
+    let stays = !whole && all.iter().any(|one| is_among(one, &had_all));
+    let now = Covered::of(document, key, now.given.as_deref());
+    if stays {
+        let of_had = had.and_then(|had| store.covered(key, had.given.as_deref()));
+        if let Some(note) = of_had {
+            store.cover(key, &note.shared_with(&now))?;
+        }
+        return Ok(None);
     }
-    if !may_sign_in(provider, given, data) {
-        return None;
+    let before = store.noted(key);
+    store.cover(key, &now)?;
+    let changes = before.map_or_else(Vec::new, |before| before.changes(&now));
+    // Whoever has the file can read it, so only what may be unexpected is told.
+    if changes.is_empty() && !obi::is_url(&key.document) {
+        return Ok(None);
     }
     let mut said = format!(
         "this sign-in counts for {} as it is now",
-        obi::label(&key.document)
+        named(&key.document)
     );
-    let changes = before.map_or_else(Vec::new, |before| before.changes(&now));
     if !changes.is_empty() {
         said.push_str(". These calls are not what they were for the one before:");
         let mut any_cut = false;
@@ -367,10 +473,20 @@ pub(super) fn note(
             said.push_str(&format!("\n  and {} more", text::grouped(more)));
         }
         if any_cut {
-            said.push_str(&format!("\n{}", read_whole(&key.document)));
+            said.push_str(&format!("\n{}", read_whole(&typed(&key.document))));
         }
     }
-    Some(said)
+    Ok(Some(said))
+}
+/// The document of a key as a person gives it.
+fn typed(document: &str) -> std::borrow::Cow<'_, str> {
+    match obi::is_url(document) {
+        true => document.into(),
+        false => context::as_typed(document),
+    }
+}
+fn named(document: &str) -> String {
+    obi::label(&typed(document)).into_owned()
 }
 
 /// Whether a call through `binding` with `context` would send something of
@@ -486,13 +602,9 @@ impl Guard {
         Ok(())
     }
     fn ways_out(&self, cut: bool) -> Vec<String> {
-        let doc = copyable(&self.doc);
         let whole = cut.then(|| read_whole(&self.doc));
         let others = [
             format!("make the call at a terminal without --no-input, and ob asks. {HINT}"),
-            format!(
-                "ob runtime register <name> {doc} keeps the OBI as it is now, and a sign-in stored for interface:<name> goes out without this question"
-            ),
             "--context @FILE gives a sign-in for one call, which ob sends without this question. See ob help sign-ins"
                 .into(),
         ];
@@ -503,13 +615,17 @@ impl Guard {
     /// its steps are compared.
     fn open(&self, store: &store::Store, calls: &Calls) -> Option<Open> {
         let document = self.document.value();
+        let is_file = (calls.sends.iter()).any(|one| !obi::is_url(&one.key.document));
         let sends: BTreeSet<_> = calls.sends.iter().map(|one| &one.call).collect();
         let others: BTreeSet<_> = calls.others.iter().collect();
         let all: Vec<_> = (sends.iter().chain(&others))
-            .map(|call| ((*call).clone(), Noted::of_call(document, call)))
+            .map(|call| ((*call).clone(), Noted::of_call(document, call, is_file)))
             .collect();
         let notes: BTreeMap<_, _> = (calls.sends.iter())
-            .map(|one| (&one.key.source, store.covered(&one.key)))
+            .map(|one| {
+                let note = store.covered(&one.key, one.found.given.as_deref());
+                (&one.key.source, note)
+            })
             .collect();
         let (mut lines, mut known, mut sources) = (vec![], vec![], BTreeSet::new());
         let (mut graph_is_open, mut any_cut) = (false, false);
@@ -577,9 +693,15 @@ impl Guard {
     }
 }
 /// How to read all of a call that is too long to show, and make that very call.
-/// A second look at the URL would not do: its server can answer that with
+/// A second look at a URL would not do: its server can answer that with
 /// something else.
 fn read_whole(doc: &str) -> String {
+    if !obi::is_url(doc) {
+        return format!(
+            "not all of the call is shown. Read it whole in {} before you agree",
+            obi::label(doc)
+        );
+    }
     format!(
         "not all of the call is shown. To read it whole, save the OBI with ob get {} saved.obi.json, and read and call that file, since the server can answer the next request with another one. The file needs a sign-in of its own: ob context set saved.obi.json <source> @FILE",
         copyable(doc)
@@ -588,7 +710,7 @@ fn read_whole(doc: &str) -> String {
 /// What `--yes` is not for.
 const HINT: &str = "--yes does not answer this";
 
-fn unnoted(source: &str, why: &str) -> Warning {
+pub(super) fn unnoted(source: &str, why: &str) -> Warning {
     Warning::new(format!(
         "ob could not note what the sign-in for source {} was given for, so it asks before a call sends it: {why}",
         text::visible(source)

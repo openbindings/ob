@@ -61,34 +61,61 @@
         "type": "object",
         "description": "One note"
       }
+    },
+    "writeNote": {
+      "input": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "What the note is about"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels for the note"
+          },
+          "body": {
+            "type": "string",
+            "description": "The note itself"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "string"
+      }
+    },
+    "readNoteID": {
+      "input": {
+        "type": "string"
+      },
+      "output": {
+        "type": "string",
+        "description": "The name of the new note"
+      }
     }
   },
   "sources": {
     "cli": {
-      "kind": "local.usage-7.7.r1",
+      "kind": "local.usage-7.7.r2",
       "data": {
         "document": "name \"notes\"\nbin \"notes\"\ncmd \"add\" help=\"Add a note\" {\n  arg \"<title>\"\n  flag \"--tag <tag>\" var=#true help=\"A label. Repeat it for more\"\n}\ncmd \"find\" help=\"Find notes by a word of the title\" {\n  arg \"<word>\"\n  flag \"--limit <count>\" help=\"Stop after this many\"\n  flag \"--format <format>\"\n  output \"text\" default=#true\n  output \"json\" framing=\"json\"\n  select \"--format\"\n  exit_code 1 \"no title has the word\"\n  exit_code 3 \"the notebook is damaged\"\n}\ncmd \"export\" help=\"Print every note, one line of JSON for each\" {\n  output \"lines\" framing=\"jsonl\" default=#true\n  exit_code 3 \"the notebook is damaged\"\n}\n"
       }
+    },
+    "graphs": {
+      "kind": "local.operation-graph.r1"
+    },
+    "expressions": {
+      "kind": "local.jsonata.r2"
     }
   },
   "bindings": {
-    "addNote.cli": {
-      "operation": "addNote",
-      "source": "cli",
-      "data": {
-        "command": "add",
-        "input": {
-          "args": {
-            "title": "title"
-          },
-          "flags": {
-            "tag": "tags"
-          },
-          "stdin": "body"
-        },
-        "output": "$trim($)"
-      }
-    },
     "findNotes.cli": {
       "operation": "findNotes",
       "source": "cli",
@@ -115,6 +142,55 @@
       "source": "cli",
       "data": {
         "command": "export"
+      }
+    },
+    "writeNote.cli": {
+      "operation": "writeNote",
+      "source": "cli",
+      "data": {
+        "command": "add",
+        "input": {
+          "args": {
+            "title": "title"
+          },
+          "flags": {
+            "tag": "tags"
+          },
+          "stdin": "body"
+        }
+      }
+    },
+    "readNoteID.calculation": {
+      "operation": "readNoteID",
+      "source": "expressions",
+      "data": "$trim($)"
+    },
+    "addNote.graph": {
+      "operation": "addNote",
+      "source": "graphs",
+      "data": {
+        "nodes": {
+          "run": {
+            "operation": "writeNote"
+          },
+          "read": {
+            "operation": "readNoteID"
+          }
+        },
+        "edges": [
+          [
+            "$input",
+            "run"
+          ],
+          [
+            "run",
+            "read"
+          ],
+          [
+            "read",
+            "$output"
+          ]
+        ]
       }
     }
   }

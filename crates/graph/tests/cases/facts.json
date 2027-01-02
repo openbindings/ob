@@ -14,7 +14,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "pay": {"operation": "pay"}}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -53,7 +53,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "pay": {"operation": "pay"}}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -92,7 +92,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "pay": {"operation": "pay"}}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -134,7 +134,7 @@
   {
    "id": "input-that-is-not-used",
    "about": "`restart` uses no input. Its call gets no value, and what comes is no reason to fail.",
-   "rules": ["OG-023", "OG-029", "OG-030", "OG-052"],
+   "rules": ["OG-023", "OG-027", "OG-029", "OG-030", "OG-052"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -142,7 +142,7 @@
      "operations": {"main": {}, "restart": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"restart": "restart"}, "edges": [["$input", "restart"], ["restart", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"restart": {"operation": "restart"}}, "edges": [["$input", "restart"], ["restart", "$output"]]}},
       "restart": {"operation": "restart", "source": "remote", "data": "restart"}
      }
     }
@@ -183,7 +183,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "restart": "restart"}, "edges": [["$input", "check"], ["check", "restart"], ["restart", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "restart": {"operation": "restart"}}, "edges": [["$input", "check"], ["check", "restart"], ["restart", "$output"]]}
       },
       "check": {"operation": "check", "source": "local", "data": "check"},
       "restart": {"operation": "restart", "source": "remote", "data": "restart"}
@@ -240,7 +240,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "pay": {"operation": "pay"}}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}

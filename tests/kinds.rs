@@ -15,11 +15,11 @@ mod warnings;
 const KIND: &str = KIND_31;
 const GRAPH: &str = "local.operation-graph.r1";
 const HEAD: &str = "KIND                       SUPPORTS               PROVIDER
-local.openapi-3.2.r4       check, pull, invoke    built in (preview)
-local.openapi-3.1.r3       check, pull, invoke    built in (preview)
-local.openapi-3.0.r3       check, pull, invoke    built in (preview)
-local.openapi-2.0.r3       check, pull, invoke    built in (preview)
-local.usage-7.7.r1         check, invoke          built in (preview)
+local.openapi-3.2.r5       check, pull, invoke    built in (preview)
+local.openapi-3.1.r4       check, pull, invoke    built in (preview)
+local.openapi-3.0.r4       check, pull, invoke    built in (preview)
+local.openapi-2.0.r4       check, pull, invoke    built in (preview)
+local.usage-7.7.r2         check, invoke          built in (preview)
 ";
 const GRAPH_ROW: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
 /// What ob has built in, as ob lists it.
@@ -27,7 +27,8 @@ fn listed() -> String {
     let (mcp, literal) = (kinds::MCP_KIND, kinds::LITERAL_KIND);
     format!(
         "{HEAD}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH_ROW}\
-         {literal:<27}check, invoke          built in (preview)\n"
+         {literal:<27}check, invoke          built in (preview)\n\
+         local.jsonata.r2           check, invoke          built in (preview)\n"
     )
 }
 const DESCRIPTION: &str = include_str!("fixtures/kinds/tasks.openapi.json");
@@ -81,12 +82,12 @@ fn j27_description_and_j29_builtin_table() {
         ("example.grpc@1", ""),
         ("example.mcp@1", ""),
         (
-            "Local.openapi-3.1.r3",
-            "hint: did you mean local.openapi-3.1.r3?\nhint: did you mean local.openapi-3.0.r3?\nhint: did you mean local.openapi-3.2.r4?\nhint: did you mean local.openapi-2.0.r3?\n",
+            "Local.openapi-3.1.r4",
+            "hint: did you mean local.openapi-3.1.r4?\nhint: did you mean local.openapi-3.0.r4?\nhint: did you mean local.openapi-3.2.r5?\nhint: did you mean local.openapi-2.0.r4?\n",
         ),
         (
             "openapi",
-            "hint: did you mean local.openapi-3.2.r4?\nhint: did you mean local.openapi-3.1.r3?\nhint: did you mean local.openapi-3.0.r3?\nhint: did you mean local.openapi-2.0.r3?\n",
+            "hint: did you mean local.openapi-3.2.r5?\nhint: did you mean local.openapi-3.1.r4?\nhint: did you mean local.openapi-3.0.r4?\nhint: did you mean local.openapi-2.0.r4?\n",
         ),
     ] {
         // A definite no is the report, with no error line (S1, S13).
@@ -211,7 +212,7 @@ paths:
             ("op1.httpApi", "method", "no GET operation at /tasks/{id}"),
         ] {
             let expected = format!(
-                ": local.openapi-3.1.r3: binding data: the embedded OpenAPI document has {message} (at /bindings/{binding}/data/{member})"
+                ": local.openapi-3.1.r4: binding data: the embedded OpenAPI document has {message} (at /bindings/{binding}/data/{member})"
             );
             assert!(
                 report
@@ -291,7 +292,7 @@ fn binding_checks_warn_when_no_input_can_be_what_the_target_takes() {
     assert_eq!(
         String::from_utf8(result.stderr).unwrap(),
         format!(
-            "warning: tasks.obi.json: binding op.httpApi's {}\nhint: correct the binding input mapping or the operation input schema. ob kind local.openapi-3.1.r3 shows the input mapping\n",
+            "warning: tasks.obi.json: binding op.httpApi's {}\nhint: correct the binding input mapping or the operation input schema. ob kind local.openapi-3.1.r4 shows the input mapping\n",
             &warning["the ".len()..]
         )
     );
@@ -335,8 +336,8 @@ fn kind_data_failures_name_the_expected_form() {
         String::from_utf8(result.stderr).unwrap()
     };
     let (head, hint) = (
-        "error: local.openapi-3.1.r3: source data does not satisfy the kind's schema\n",
-        "hint: ob kind local.openapi-3.1.r3 shows the source-data schema\n",
+        "error: local.openapi-3.1.r4: source data does not satisfy the kind's schema\n",
+        "hint: ob kind local.openapi-3.1.r4 shows the source-data schema\n",
     );
     let failed = source(r#"{"url":"https://api.example.com/openapi.json"}"#);
     assert!(
@@ -351,7 +352,7 @@ fn kind_data_failures_name_the_expected_form() {
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     let report = String::from_utf8(result.stdout).unwrap();
     assert!(
-        report.contains(": local.openapi-3.1.r3: binding data: ")
+        report.contains(": local.openapi-3.1.r4: binding data: ")
             && report.contains("(at /bindings/op0.httpApi/data/method)"),
         "{report}"
     );
@@ -383,10 +384,11 @@ fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
         KIND_31,
         KIND_30,
         KIND_20,
-        "local.usage-7.7.r1",
+        "local.usage-7.7.r2",
         kinds::MCP_KIND,
         GRAPH,
         kinds::LITERAL_KIND,
+        kinds::JSONATA_KIND,
     ] {
         let description = out(&["kind", kind]);
         assert!(description.starts_with(&format!("{kind} (built in, preview)\n")));
@@ -394,9 +396,9 @@ fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
         assert_eq!(report["preview"], true);
     }
     // The list marks them as their descriptions do, in text and in JSON.
-    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 8);
+    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 9);
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
-    for row in 0..8 {
+    for row in 0..9 {
         assert_eq!(list["kinds"][row]["preview"], true);
     }
     // A definite no carries its fact in JSON too, as validate's does, and
@@ -419,7 +421,7 @@ fn kind_describe_teaches_the_input_and_output_mapping() {
     for said in [
         "The operation's input is the native HTTP request {path, query, header, cookie, body}, or a member map in the binding names the input member that fills each slot.",
         "failure: JSON Which final non-2xx responses become output values.",
-        "output: JSON How a final 2xx response becomes the output value.",
+        "output: JSON Select a location or receipt on successful or explicitly admitted replies.",
     ] {
         assert!(words.contains(said), "{said}: {text}");
     }
@@ -497,10 +499,11 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
             row(KIND_31, &support),
             row(KIND_30, &support),
             row(KIND_20, &support),
-            row("local.usage-7.7.r1", &[INVOKE_BINDING, CHECK_SOURCE]),
+            row("local.usage-7.7.r2", &[INVOKE_BINDING, CHECK_SOURCE]),
             row(kinds::MCP_KIND, &support),
             row(GRAPH, &[INVOKE_BINDING]),
             row(kinds::LITERAL_KIND, &[INVOKE_BINDING, CHECK_SOURCE]),
+            row(kinds::JSONATA_KIND, &[INVOKE_BINDING, CHECK_SOURCE]),
         ],"unasked":[],"warnings":[]})
     );
 }

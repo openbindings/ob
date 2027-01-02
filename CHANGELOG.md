@@ -14,13 +14,24 @@ This is the canonical Rust implementation of `ob`, built on the maintained
 Rust SDK (pinned by git revision). The Go 0.2 working draft was never released
 and is not kept.
 
+The entries below include earlier drafts. For current kind names, run
+`ob kind`. See [the migration guide](docs/migrating-from-0.1.md) before
+reusing a binding. JSONata is now a standalone kind.
+
 ### Added
 
+- A sign-in that is stored for a file stays in use when the file changes. If a
+  source has other data, such as a new title in its description, `ob` compares how
+  that source uses each stored sign-in now with how it did before. It does not use
+  one that calls would send to another server or in an address, or that people get
+  at another place, and says why. Before, any change of a source asked for the
+  sign-in again. `ob help sign-ins` has the rules.
 - `ob get <address> [<file>]` saves the OBI that a service publishes, or one at
   its own address, exactly as it was served. It names the file after the address
   where no name is given, and says how many operations the document has, which
   servers they call and which programs they start, as far as the document tells.
-  An existing file stays unless `--force` is given, and a failed fetch leaves no
+  An existing file stays unless `--force` is given, and `ob` then first says what
+  changes in it, in the words of `ob merge --dry-run`. A failed fetch leaves no
   file. `-F json` gives the same as a report.
 - A file can be the first word of `ob`, and its operations are then commands:
   `ob tasks.obi.json list-tasks --status open` is the call `ob invoke
@@ -50,14 +61,11 @@ and is not kept.
   The saved OBI holds the full path of the file and reads the file again at each
   call. So it follows later edits, not a shortcut that moves, and a call fails
   when the file is gone. An address is refused. Without a file, `ob describe`
-  prints an OBI of `ob`'s own commands, without `ob context set` and those below
-  `ob runtime`. It calls nothing.
+  describes 22 of its own commands. It omits `ob context set` and calls nothing.
 - A later version of `ob` can add a command with a word that is already your
   shortcut. `ob` then runs neither (status 2), names what the shortcut stands for
   and says how to give it another word. The file path or the address still works,
-  and so does the help of the command. A command of a registered interface that
-  begins with the word `describe` stops `ob describe` in the same way, and `ob`
-  gives the `ob runtime unexpose` command that frees the word.
+  and so does the help of the command.
 - `ob list` shows the interfaces in this folder, and every shortcut with the file
   or address it stands for. `ob list <folder>` shows that folder alone. It looks at
   `.json` files, decides by the member `openbindings`, and lists one that breaks a
@@ -65,78 +73,41 @@ and is not kept.
   file that a service such as iCloud keeps online. `-F json` gives the same for programs.
 - `local.operation-graph.r1` (a preview) makes one operation out of others of the
   same document. The binding's data names the steps and the edges between them,
-  and `ob invoke` calls it like any other operation, as an exposed command does.
+  and `ob invoke` calls it like any other operation. A command generated
+  from that operation can call it too.
   Before the first step `ob` looks through every step, also those of a graph
   within the graph, and refuses the call where a sign-in is missing, a limit is
-  passed or one edge is known to bring a step more values than it takes. Other
-  cases show only during the run. `ob validate --kinds` warns where branches meet
-  in a step that takes one value. A call asks once about all programs that the
-  steps would start. Each step is called at most once and never
-  again after a failure, and the end says which steps completed and which may have
-  acted. Where a kind does not say how many values a step takes or gives, they are
+  passed or a call would receive more values than it takes. Other cases show
+  only during the run. Each node is an object naming one `operation`.
+  Bare strings and the old graph member `each` are refused.
+  A node's `inputValueDistribution` defaults to `corresponding`. Values from
+  one call go into one call of the receiving step, and those of different
+  calls go into different calls. A step that two others lead to can run
+  twice. `independent` gives each arriving value its own call, even while the
+  producer is still running. `shared` puts all values
+  into one call, and `ob validate --kinds` warns where branches meet in such a step that
+  takes one value. `ob` names the steps that can run more than once before the first
+  one. A run makes at most 10,000 calls. A call asks once about all programs that the
+  steps would start. No call is made again after a failure, and the end says which steps
+  completed and which may have acted. Where a kind does not say how many values a step takes or gives, they are
   held back until a call has ended, and `ob` names the step before the first one. A
   step whose sign-in was rejected asks at most once more, never after the graph has
-  stopped, and the end names it. With `"each": true` a graph runs once for each value, one after another. A
-  graph with a dependency as a step is refused in this version.
-- `ob runtime register`, `list`, `show` and `remove` (a preview) keep an exact
-  copy of an OBI under a name, and `interface:<name>` stands for it wherever a
-  command reads one, except in `ob describe`. It has no command until
-  `ob runtime expose` puts its operations below a path, or one operation at the
-  path itself, with options for members of its input. Without options such a
-  command calls with no input, as `ob invoke` does, and `--input '{}'` gives an
-  empty object. At a
-  terminal `ob` asks for each required option that is left out, before it calls
-  anything, unless `--no-input` is given. What is stored for an interface
-  belongs to that registration and goes with it.
-  `ob runtime update` reads the document again,
-  says what the new version changes and saves it after a yes to exactly that. It
-  compares each earlier operation and alias with what it calls now, also where two
-  operations became one.
-  The name and the commands stay. Each stored key and chosen login goes on by
-  itself, and only for the use it had: never to another server or for another
-  address to sign in at, its query included, and not where it would newly be
-  sent in an address or `ob` cannot tell. A source that is gone or has another
-  kind loses what was stored for it. `ob source add --replace --keep-context`
-  now keeps a key by the same rule, and no longer all of the record. A server
-  chosen by `server.variables` alone goes on too, and where the new version does
-  not take it the next call stops.
-  `ob runtime restore` brings back an interface that comes inside `ob`, without
-  a network. There is one, as an example: `documents`. `interface:runtime`, an
-  OBI that is part of `ob`, has operations that register, list, remove and
-  restore interfaces, give and take their commands and check a document, for `ob
-  invoke` to call. `ob runtime list`, `show`, `remove` and `unexpose` call the
-  same operations. `ob` asks before it runs a program that a document registered
-  by such a call names. Each registration has an `id` there that an update
-  leaves alone and that the same name registered again does not get. A file
-  whose name starts with `interface:` is now written `./interface:<name>`. The
-  scripts of `ob completion` complete these commands, their options and fixed
-  choices, and need not be saved again when a registered interface changes. An
-  interface that an earlier 0.2 preview registered is unknown to this `ob`:
-  remove it with that preview's own `ob runtime remove`, which also deletes the
-  sign-ins stored for it, and register it here, since `ob context remove` cannot
-  reach those sign-ins.
-- A sign-in stored for an OBI at a URL goes out only for the calls that it was given
-  for. If the name you call is new, or its binding is new or not what it was,
+  stopped, and the end names it.
+- A sign-in stored for an OBI, in a file or at a URL, goes out only for the calls that
+  it was given for. If the name you call is new, or its binding is new or not what it was,
   `ob invoke` shows what the call does now, with all that the binding fixes, and what
   it did before, asks, and remembers the yes for this call. A value of more than 2,000
   characters is cut, and `ob` then says so and how to read it whole. Without a
   terminal it stops with status 3 before it calls anything, also with `--yes`, and
   `--preflight` says that the question would come. A graph asks before its first step,
   and compares all its steps if one of them would send a sign-in. A sign-in in
-  `--context`, a file and a registered interface are not asked about. `ob context set`
-  says that the sign-in counts for the OBI as it is now, and which calls are not what
-  they were for the sign-in before. For a sign-in that an earlier `ob` stored, `ob`
+  `--context` needs no such question. With `ob context set`
+  the sign-in counts for the OBI as it is now, and `ob` says which calls are not what
+  they were for the sign-in before. For a file, `ob` also asks where an OpenAPI
+  description in it says something else of the call that can change what is sent. An
+  answer at a terminal no longer replaces a sign-in that was stored since the call
+  began. For a sign-in that an earlier `ob` stored, `ob`
   asks once about each call. `ob help sign-ins` has the details.
-- `ob runtime describe` (a preview) prints an OBI of the commands that a
-  registered interface has in `ob`, for callers that have no more than that. It
-  names each command by the operation's exact key, says what it leaves out, and
-  calls and saves nothing.
-- A path that an interface gave up is not given to another one unasked where a
-  saved call could now reach it. `ob runtime register`, `expose` and `restore`
-  ask at a terminal, and elsewhere refuse with status 3 unless `--reuse` is
-  given. A program that calls `exposeInterface` or `restoreBundledInterface` of
-  `interface:runtime` gives `"reuse": true` instead. An interface that comes
-  back, from the same place or with the same document, is not asked about.
 - [Getting started](docs/getting-started.md) goes from a source build to a call
   to a practice API. [Moving from ob 0.1 to 0.2](docs/migrating-from-0.1.md)
   covers what 0.2 does with 0.1 files, and how to run both and go back.
@@ -148,14 +119,15 @@ and is not kept.
   would look up the name, `ob` cannot see the address and refuses. The refusal
   (status 3) names the `ob get` command that saves a file, for which `ob` makes such
   calls. A program or an address in a URL is refused before the call, and before the
-  first step of a graph. A name that leads inside is refused when `ob` connects.
+  first step of a graph. A name that leads inside is refused when `ob` connects, and
+  the names of a graph's steps are also looked up before its first step.
   `ob show` and `ob validate` warn of such calls. No option turns this off. It
   replaces the question before a program of an OBI from a URL ran. When `ob` reads a
   document, it also follows no redirect from outside to such an address. If a
   proxy would look up the destination, a redirect from outside must keep the
   same host and port. You can give the destination directly to `ob get`.
 - `ob invoke` can run a command-line tool on this computer, through the preview
-  kind `local.usage-7.7.r1`, whose source holds a Usage 7.7 file. An OBI from a
+  kind `local.usage-7.7.r2`, whose source holds a Usage 7.7 file. An OBI from a
   file or standard input runs its program without a question. From an address `ob`
   starts none. `--preflight` shows what would run. A tool that
   writes JSON Lines gives one output per line while it runs. Where the tool is
@@ -188,7 +160,7 @@ and is not kept.
   `--input`, so a wrong file name does not stop it.
 - A failed call that was answered with a status, such as 500, says that it may
   have taken effect where the JSON report says so.
-- `local.openapi-3.2.r4`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and failure mappings see a non-2xx response's complete representation. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
+- `local.openapi-3.2.r5`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and a failed exchange can follow earlier outputs. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - A binding of a Swagger 2.0, OpenAPI 3.0 or 3.1 operation can give one output value for each
   record of a JSON Lines, NDJSON or JSON text sequence response, or for each
   event of a `text/event-stream` one, as it arrives. Set `responseRecords` to
@@ -216,13 +188,15 @@ and is not kept.
   of the response are there. A service that begins to answer and then hangs keeps
   the call open. So does one that answers in full without stating a length and
   never reads the rest of the upload. `--timeout` still limits the whole call.
-- OpenAPI 3.2 accepts one value as the whole query: a JSON value, a text, an
-  array for a sequence such as JSON Lines, and anything else as Base64. ob
-  percent-encodes it once. For a value that is already encoded, set
-  `"querystringEncoded": true` in the binding. A supplied
-  value, including null, excludes fixed query pairs and query API keys.
-  An unusable explicit credential choice requires reselection or refusal.
-  Omit an optional value to leave the query available.
+- OpenAPI 3.2 lets a `querystring` parameter supply the whole query.
+  A URL-encoded form can share the query with fixed pairs and a query API
+  key under the ordinary rules for those pairs. Other supported media
+  types supply a single value. For example, `ob` percent-encodes JSON or
+  plain text once. For already encoded text, set `"querystringEncoded": true`
+  in the binding. A single value, including JSON null, leaves no room for
+  fixed pairs or query API keys. Omit an optional value to leave the query
+  available. If a chosen credential cannot be used, `ob` asks for another
+  choice or refuses the call.
 - OpenAPI 3.2 requests can send modeled Link headers and bodies, and a named
   multipart field can contain a URL form or positional `multipart/mixed` parts.
   A part without a media type gets the default for its value. A field of a
@@ -253,9 +227,10 @@ and is not kept.
   references supplied through `--resource URI=FILE`. Record the base URI
   with `--location` and supply the files again when refreshing the source.
 
-- The OpenAPI previews can run JSONata expressions for input, output and
-  failure. Kind validation and preflight check syntax. Some expressions
-  can still be declined or reach a limit when evaluated.
+- OpenAPI and Usage bindings use native placement. Embedded expressions
+  from earlier drafts are invalid. Review the binding before changing its
+  kind. Use a separate operation for computation, with its own checks,
+  permissions and possible failures.
 
 - `ob invoke` no longer checks operation inputs or outputs against schemas.
   It sends inputs in order, prints outputs without validation warnings or
@@ -275,7 +250,7 @@ and is not kept.
   binding, and a call ignores the members it does not use. `ob invoke`, also with
   `--preflight`, names those it was given in a warning, with the member that a
   misspelled one may mean.
-- Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r4`.
+- Add, pull, check and invoke OpenAPI 3.2 descriptions with `local.openapi-3.2.r5`.
 
 - Invoke reports the evaluator's reason and schema pointer when an invalid
   regular expression leaves a value undefined. Its JSON error includes the
@@ -467,7 +442,7 @@ and is not kept.
   - this installation: `ob kind [<kind>]`, which also names the provider ob
     would use for each job, and `ob delegate add`, `list` and `remove`;
   - `ob completion` for Bash, Zsh, Fish and PowerShell.
-- The built-in kinds `local.openapi-3.1.r3` and `local.openapi-3.0.r3`, for
+- The built-in kinds `local.openapi-3.1.r4` and `local.openapi-3.0.r4`, for
   OpenAPI 3.1 and 3.0 descriptions and the HTTP APIs they describe, previews
   under private names; `ob source add --from` reads a description from a
   file, standard input or a URL and adds it under the kind its edition
@@ -503,7 +478,8 @@ and is not kept.
   A binding that would be new there is refused (status 3) until you name it with
   `--attach <binding>`, once for each. One that differs from yours under the same
   key needs `--theirs` as well. `--ours` leaves both out, and `--no-bindings`
-  leaves out all bindings. `--theirs` alone allows neither. Where the operation
+  leaves out all bindings. `--theirs` alone allows only a newer version of a
+  binding, as below. Where the operation
   conflicts too, the hint has `--theirs` with each `--attach` that it needs. In
   JSON, a conflict has the keys of those bindings in `attach`.
   An operation that is new to your document brings its bindings as before. If one
@@ -514,8 +490,17 @@ and is not kept.
   not the same. The warning names the graph, the step and the operation. It also says
   when `ob` cannot read the graph. It does not look at dependencies, at graphs within
   the graph or at schemas behind a `$ref`. The merge goes on and changes neither.
-- Where both documents have a source of the same name with other content, `ob merge`
-  no longer suggests replacing yours, which could send your bindings to another
+- `ob merge FILE NEWER --theirs` takes a publisher's newer version, also where a
+  source has other data. With `--dry-run` it first shows in plain words what changes
+  for each call: the route, server, program, inputs, outputs and stored sign-in. It
+  asks for `--attach` for each binding only where the calls could go to another
+  server or program, and the refusal then has the whole command. Operations that only
+  your file has stay. With `--operation` it does not replace a source that other
+  operations use.
+- `ob merge --ours` no longer refuses a source with other data where your bindings
+  stay as they are.
+- Where both documents have a source of the same name for another service, `ob merge`
+  no longer suggests replacing yours, which could send your bindings to that
   service. It says how to rename the source in a copy of the incoming document.
 - A 401 for a document or a description asks for sign-in, also where the
   answer names no way to sign in. A 403 for a document refuses access, also where
@@ -1004,13 +989,26 @@ and is not kept.
 
 ### Fixed
 
+- `--timeout`, Ctrl-C and `SIGTERM` end `ob invoke` also while nobody reads its output,
+  as with `| less`. Before, `ob` stayed until the reader ended.
+- The error frame of `ob invoke --frames` carries what the call needs also where the
+  document has native references. Before, `CONTEXT_REQUIRED` came without it.
+- A pull names the identifier over which an offered item and the document conflict.
+- If `ob invoke --frames` cannot write `input_closed` and nothing has gone out, it says
+  that the call was not sent and exits 2.
+- `ob` says `about to send` before a request, not `sending`, and says why a binding with
+  native references cannot be called through a delegate.
+- A command that gave up on a delegate ends. Before, it still waited for the lookup of
+  the delegate's name.
 - A graph takes a series from an OpenAPI call for certain only where no other success is
-  possible: `default`, `responseRecords` and `failure` now count as the kinds say. With
-  `each`, a known value shows a conflict before the first step.
+  possible: `default`, `responseRecords` and `failure` now count as the kinds say. A
+  known input can reveal a conflict before the first step.
 - With `ob invoke --timeout`, a step of a graph waits for an answer as long as a direct call
   does. Before, `ob` gave up on it after 30 seconds.
 - A step of a graph whose MCP server never got the call counts as one without effect, also
   where the graph is stopped while the session opens. Before, it may have acted.
+- A graph begins no further step once `ob` knows that a step has failed or that the input
+  has broken off. Before, one could begin while a value still waited for a slow step.
 - A step of a graph takes a value of more than 32 MiB from an earlier step. Before, the
   graph ended with an error about an `--input` that nobody had given.
 - What `ob` says before a call about the steps of a graph, and what `ob context set`
@@ -1018,12 +1016,12 @@ and is not kept.
 - An error about a security scheme that is not well formed names the place where the
   description declares it, also in Swagger 2.0 and for a requirement that an
   operation inherits.
-- `ob` cannot send an API key in the query when its name has a character that rule
-  `OA31-098` does not allow, such as a space, or when the query in the path already has
-  that name. A pull and a call now say so, and that the service would have to offer
-  another login or another name for the key. Before, they said to correct the
-  description, although OpenAPI allows such names. In JSON, the `remedy` is now
-  `ruledLimit` with the target `OA31-098`, and no longer `description` with a place.
+- Query API key names can contain spaces. For example, `api key` travels as
+  `api%20key`. If a fixed pair in the path supplies a declared query
+  parameter of the same name as the key, the pair supplies the key too.
+  A stored credential stays out of the request. Without the matching
+  parameter, the pair conflicts with that key. The JSON remedy for the
+  collision is `ruledLimit` with the target `OA31-098`.
 - A graph stops as soon as a second value reaches a step that takes one. Before, `ob`
   could still read more input or begin another step, and could then name the wrong
   cause. A step that is already at work with all of its input is left to end.
@@ -1628,7 +1626,7 @@ and is not kept.
   malformed or that `ob` does not know.
 - An OpenAPI 3.2 description can name a login by a URI. The question for its
   credential, what `ob` says after a 401, hints about it, and what
-  `ob source add --replace`, `ob runtime update` and `ob context set` say of
+  `ob source add --replace` and `ob context set` say of
   a stored one show neither the URI's userinfo nor the values of its query.
   The lists of the logins that a call can use, of stored names that the
   operation does not declare, and `ob context list` leave out the same. Where
@@ -1664,6 +1662,12 @@ and is not kept.
 
 ### Removed
 
+- The unreleased registration preview, its runtime management interface,
+  stored copies, and commands to expose, update and restore them. Give
+  `ob` the file path or address. Use `ob shortcut add` to give it a short
+  name. Removing a shortcut leaves the file and its sign-in in place.
+  This change leaves delegate registrations alone.
+
 - `ob source pull --keep`, which earlier builds of this working draft used to
   record kept bindings and schemas. It is now a usage error, and no keep
   record makes `--check` pass. Accept a proposal with `--apply=<entry>`.
@@ -1677,12 +1681,12 @@ and is not kept.
   of that kind is one this ob does not support; `ob source add <obi> <key>
   --from <description> --replace` adds its description again under the
   kind its edition selects.
-- The preview kind `local.openapi-3.2.r3`, which earlier builds of this
-  working draft selected for OpenAPI 3.2. `local.openapi-3.2.r4` takes its
-  place, with no alias, legacy runtime or way back. A source of the retired
+- The earlier OpenAPI 3.2 previews `local.openapi-3.2.r3` and
+  `local.openapi-3.2.r4`. `local.openapi-3.2.r5` replaces them
+  both, with no alias, legacy runtime or way back. A source of a retired
   kind is one this ob does not support, and a refresh never switches it on
   its own. Review its bindings, then run `ob source add <obi> <key> --from
-  <description> --kind local.openapi-3.2.r4 --replace` and store its context
+  <description> --kind local.openapi-3.2.r5 --replace` and store its context
   again. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 
 ## 0.1.0 — 2026-04-15

@@ -1,13 +1,16 @@
 //! The cases that come with the text of the kind, unchanged, as far as reading the file and finding
 //! the command decide them. `cases/README.md` says where they are from. Every case is checked: the reader gives the refusal that the case
 //! expects, or gives none.
-use ob_usage_reader::{Class, Cli, Command, Refusal, read};
 use serde_json::Value;
 use std::path::Path;
+use usage_plan::{Class, Cli, Command, Refusal, read};
 
 /// Cases with a refusal of the file or the binding that whoever builds the words decides, with
 /// the facts that the reader gives.
-const DECIDED_LATER: [&str; 37] = [
+const DECIDED_LATER: [&str; 44] = [
+    // A process binding needs an executable name. An argv planner does not.
+    "bin-missing",
+    "bin-path",
     // The source's data, before there is a file.
     "file-absent",
     "file-location",
@@ -38,6 +41,11 @@ const DECIDED_LATER: [&str; 37] = [
     "map-unknown-flag",
     "map-unknown-member",
     // The choice of an output, which can set a flag.
+    "count-select",
+    "format-two-defaults",
+    "format-two-defaults-named",
+    "format-two-defaults-inherited",
+    "format-select-no-value",
     "format-hidden",
     "format-no-way",
     "format-none-usual",
@@ -50,16 +58,6 @@ const DECIDED_LATER: [&str; 37] = [
     // Which arguments the call gives and which it leaves out.
     "external-argument",
     "missing-positional",
-];
-
-/// Usage's own reader refuses these files as a whole, and so this one does too. The text allows
-/// two default outputs, and refuses only one output of the last file (US77-022, US77-023).
-const REFUSED_BY_USAGE: [&str; 5] = [
-    "format-two-defaults",
-    "format-two-defaults-inherited",
-    "format-two-defaults-named",
-    "format-two-defaults-other",
-    "format-select-no-value",
 ];
 
 fn cases() -> Vec<Value> {
@@ -152,13 +150,11 @@ fn every_case_has_the_refusal_it_expects_from_the_reader_or_none() {
     let messages = include_str!("cases/messages.json");
     let messages: Value = serde_json::from_str(messages).unwrap();
     let mut later = Vec::new();
+    let mut wrong = Vec::new();
     for case in &cases {
         let id = case["id"].as_str().unwrap();
         let expect = &case["expect"];
-        let class = match REFUSED_BY_USAGE.contains(&id) {
-            true => Some("notSupported"),
-            false => expect["refused"].as_str(),
-        };
+        let class = expect["refused"].as_str();
         let Some(given) = refusal(case) else {
             if matches!(class, Some("notValid" | "unusable" | "excluded")) {
                 later.push(id);
@@ -166,25 +162,46 @@ fn every_case_has_the_refusal_it_expects_from_the_reader_or_none() {
             continue;
         };
         let name = match given.class {
-            Class::NotValid => "notValid",
-            Class::Unusable => "unusable",
-            Class::Excluded => "excluded",
-            Class::NotSupported => "notSupported",
+            Class::Invalid => "notValid",
+            Class::Unresolved => "unusable",
+            Class::UnsupportedFeature => "excluded",
+            Class::ReaderLimit => "notSupported",
         };
-        assert_eq!(Some(name), class, "{id}: {given}");
+        if Some(name) != class {
+            wrong.push(format!("{id}: expected {class:?}, got {name}: {given}"));
+            continue;
+        }
         if class == Some("notSupported") {
             continue;
         }
         let (message, start) = (&messages[id]["message"], &messages[id]["messageStarts"]);
-        if let Some(message) = message.as_str() {
-            assert_eq!(given.message, message, "{id}");
+        let same = message.as_str().is_none_or(|want| given.message == want);
+        if !same
+            || !given
+                .message
+                .starts_with(start.as_str().unwrap_or_default())
+        {
+            wrong.push(format!("{id}: unexpected diagnostic: {given}"));
         }
-        let start = start.as_str().unwrap_or_default();
-        assert!(given.message.starts_with(start), "{id}: {given}");
     }
-    assert_eq!(cases.len(), 404);
+    assert_eq!(cases.len(), 517);
     let mut expected = DECIDED_LATER.to_vec();
     expected.sort_unstable();
     later.sort_unstable();
-    assert_eq!(later, expected);
+    for id in &expected {
+        if !later.contains(id) {
+            wrong.push(format!("{id}: no longer decided later"));
+        }
+    }
+    for id in later {
+        if !expected.contains(&id) {
+            wrong.push(format!("{id}: unexpected deferral"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }

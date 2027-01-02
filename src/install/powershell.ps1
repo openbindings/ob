@@ -10,7 +10,7 @@ Register-ArgumentCompleter -Native -CommandName 'ob' -ScriptBlock ({
     $positionals = $false
     $ended = $false
     $start = $cursorPosition - $wordToComplete.Length
-    # The words of files and registered interfaces, which only ob can tell: a
+    # The words of files and shortcuts, which only ob can tell: a
     # line for each, with a tab between the word and what it is. The status is 0
     # where only these can stand there.
     $before = @(foreach ($element in ($commandAst.CommandElements | Select-Object -Skip 1)) {

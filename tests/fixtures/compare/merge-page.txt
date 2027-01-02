@@ -13,17 +13,19 @@ Use --operation to copy selected operations. New operations bring their
 bindings and sources. For an operation you already have, use --attach
 with each incoming binding key you want to add or replace. Without it,
 ob refuses the attachment unless you use --ours to leave it out.
---theirs alone never authorizes it. Use --no-bindings to copy just
-operations and schemas. Dependencies stay in the original document.
+--theirs alone authorizes only a newer version of a binding you have,
+whose calls still go to the same servers or program. Use --no-bindings
+to copy just operations and schemas. Dependencies stay in the original
+document.
 
 ob leaves identical entries in place and skips operations that are
 already compatible and have the schemas the incoming operations state.
 If entries conflict, choose --ours to keep yours or --theirs to take
-the incoming entries where possible. A source with the same key and
-different data still needs an edit before the merge can proceed.
+the incoming entries where possible. That is also how to take a
+publisher's newer version of a source.
 
 Use --dry-run to see what would change. See 'ob help merging' for
-conflicts, references, aliases and reports.
+conflicts, sources, references, aliases and reports.
 
 Arguments:
   <obi>     The document to change: a path, or - for standard input
@@ -57,6 +59,10 @@ Examples:
 
   # Preview: add what is missing, keep your own where they conflict
   ob merge tasks.obi.json acme-tasks.obi.json --ours --dry-run
+
+  # See what the publisher's newer version changes, then take it
+  ob merge tasks.obi.json newer.obi.json --dry-run
+  ob merge tasks.obi.json newer.obi.json --theirs
 
   # Start a new document from a shared contract
   ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json

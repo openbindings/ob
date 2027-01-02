@@ -1,5 +1,5 @@
 //! The kind `local.operation-graph.r1`: an operation made of other operations of
-//! its document. `ob_graph` holds the rules. This file makes each step one call
+//! its document. `ob_graph` holds the rules. This file makes each invocation a call
 //! of ob invoke, inside this ob ([`ob_tool::enter`]), so that a step finds its
 //! binding, its sign-in and its program as any other call does.
 use super::{
@@ -11,19 +11,20 @@ use crate::{
     json::quoted,
     kinds::{
         self, BindingCheck, BindingExplanation, BindingProblem, BindingRemedy, CallEnd,
-        Explanation, InvocationBindingCheck, Provider, Registry,
+        Explanation, InvocationBindingCheck, Outlined, Provider, Registry,
     },
-    network::address::HandedOut,
+    network::address::{HandedOut, Lookups},
     output::Warning,
     programs::Runs,
     run::Run,
     text,
 };
 use ob_graph::{
-    Calls, Cause, Count, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Names,
-    Nest, Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look_with_input, run,
+    Calls, Cause, Count, Ending, FAILED, Found, Gives, Graph, Input, KIND, Ledger, Limits, Nest,
+    Node, Outcome, Pace, Report, Stop, Suppliers, Takes, Tells, look_with_input, run,
 };
 use ob_tool::{Code, NotStarted, Together};
+use ob_usage::Part;
 use openbindings::{Binding, ConformantDocument, JsonLimits, JsonRef, JsonValue};
 use openbindings_context::ContextChallenge;
 use openbindings_invocation::{
@@ -34,6 +35,8 @@ use openbindings_kind_description::{
     DescribeKindRequest, InvokeDescription, KindDescription, KindDescriptor, KindSummary,
 };
 use serde_json::json;
+#[cfg(test)]
+use std::path::Path;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -41,7 +44,6 @@ use std::{
     future::{Future, Ready, pending, ready},
     io::{self, Read},
     ops::ControlFlow::{self, Break, Continue},
-    path::{Path, PathBuf},
     pin::Pin,
     rc::Rc,
     sync::{
@@ -53,7 +55,7 @@ use std::{
 use tokio::sync::mpsc;
 
 const SUMMARY: &str = "An operation made of other operations of the same document.";
-const INVOKES: &str = "Calls the operations that the graph names, each step at most once, or at most once for each input value where the graph has \"each\": true. Each of them can do whatever its own binding does.";
+const INVOKES: &str = "Calls the operations that the graph names. By default the values of one call reach one call at the next step. An independent step gets a call per value. A shared step gets one call across all incoming edges. Each step can do whatever its binding does.";
 /// How long a graph may run where the caller gives no `--timeout`. It is only there
 /// so that a step that never ends holds up no other one for ever.
 const TIME: (Duration, &str) = (
@@ -66,10 +68,18 @@ const LOOK: (Duration, &str) = (
     Duration::from_secs(2 * 60),
     "ob had not looked through the whole graph after 2 minutes. No step has begun. Set another limit with --timeout, such as --timeout 10m",
 );
+/// How many values can wait for a step, and for the caller.
+const AHEAD: usize = 64;
 /// How many bytes the values of a graph can have that wait for a step or the caller.
 const SIZE: (usize, &str) = (
     256 << 20,
     "more than 256 MiB of values would wait at the same time, and ob allows no more",
+);
+/// How many calls one run of a graph can make, with those of the graphs in it.
+/// Independent receivers can reach this limit even with a single edge.
+const CALLS: (usize, &str) = (
+    10_000,
+    "it would be call number 10001 in one run of the graph, and ob allows 10000",
 );
 /// How long the steps at work may take to end after a failure.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -86,6 +96,9 @@ fn limits() -> Limits {
 
 /// What one step's call of ob invoke has of the graph that makes it.
 pub(crate) struct Step {
+    // Only for an ordinary step's planning pass. Never an argument to its program.
+    pub(super) direct_value: Option<JsonValue>,
+    pub(super) value_dependent: AtomicBool,
     /// How ob names it to a person.
     name: String,
     /// The run of the graph.
@@ -99,6 +112,7 @@ pub(crate) struct Step {
     allowed: Option<Arc<Allowed>>,
     sent: Arc<BTreeSet<Called>>,
     seen: Mutex<Option<Seen>>,
+    lookups: Arc<Lookups>,
     tells: Arc<Tells>,
     waits: OnceLock<invoke::Waiting>,
     /// Something was sent or started, or may have been.
@@ -124,12 +138,15 @@ impl Step {
         Self {
             name,
             around: Run::here(),
+            direct_value: None,
+            value_dependent: AtomicBool::default(),
             has_deadline: invoke::has_deadline(),
             document: session.document.clone(),
             handed_out: invoke::handed_out().expect("a graph runs in a call"),
             allowed: session.allowed.clone(),
             sent: session.sent.clone(),
             seen: Mutex::default(),
+            lookups: session.lookups.clone(),
             tells,
             waits: OnceLock::new(),
             acted: Arc::default(),
@@ -152,8 +169,11 @@ impl Step {
     pub(super) fn handed_out(&self) -> Option<&HandedOut> {
         self.handed_out.as_ref()
     }
-    pub(super) fn may_start(&self, file: &Path) -> bool {
-        (self.allowed.as_ref()).is_none_or(|allowed| allowed.files.contains(file))
+    pub(super) fn lookups(&self) -> &Lookups {
+        &self.lookups
+    }
+    pub(super) fn may_start(&self, start: &ob_tool::Start<'_>) -> bool {
+        (self.allowed.as_ref()).is_none_or(|allowed| allowed.has(start))
     }
     /// Whether what a kind says of the call is what it said before the first step.
     pub(super) fn may_do(&self, says: &str) -> bool {
@@ -249,7 +269,8 @@ impl Step {
 /// What a person allowed the steps of a graph, before the first one.
 #[derive(Default)]
 struct Allowed {
-    files: BTreeSet<PathBuf>,
+    /// Each as it was shown.
+    programs: Vec<Outlined>,
     says: BTreeSet<String>,
 }
 impl Allowed {
@@ -257,17 +278,44 @@ impl Allowed {
         let mut allowed = Self::default();
         for runs in runs.into_values() {
             match runs {
-                Runs::Program(it) => drop(allowed.files.insert(it.file)),
+                Runs::Program(it) => allowed.programs.push(it),
                 Runs::Says(says) => drop(allowed.says.insert(says)),
             }
         }
         allowed
     }
+    fn has(&self, start: &ob_tool::Start<'_>) -> bool {
+        self.programs.iter().any(|shown| is_of(shown, start))
+    }
+}
+/// Whether this is a start of the program that was shown. A variable can decide what a
+/// program does.
+fn is_of(shown: &Outlined, start: &ob_tool::Start<'_>) -> bool {
+    let all = shown.environment.as_ref();
+    let all = all.map(|names| names.iter().collect::<BTreeSet<_>>());
+    let gets = start.environment;
+    let gets = gets.map(|gets| gets.iter().map(|(name, _)| name).collect::<BTreeSet<_>>());
+    let talks = match (&shown.talks, start.talks) {
+        // Its words can come from the input, which nobody knew then.
+        (None, None) => true,
+        // Everything was shown but the values from context. One of them can be missing.
+        (Some(added), Some(beside)) => {
+            let mut withheld = beside.withheld.iter();
+            let words = start.words.iter().cloned().map(Part::Fixed);
+            words.eq(shown.fixed.words.iter().cloned())
+                && start.folder == shown.folder
+                && withheld.all(|(name, _)| added.from_context.contains(name))
+                && beside.shown == added.fixed
+        }
+        _ => false,
+    };
+    start.file == shown.file && gets == all && talks
 }
 
 /// What a look at a step finds, which starts and sends nothing.
 #[derive(Clone)]
 pub(super) struct Seen {
+    pub check: Option<kinds::InputCheck>,
     pub binding: String,
     /// It is a graph too, and nothing else of it was looked at.
     pub graph: bool,
@@ -283,6 +331,7 @@ impl Seen {
         Self {
             binding: binding.key().to_owned(),
             graph: true,
+            check: None,
             takes: Takes::NotSaid,
             gives: Gives::NotSaid,
             runs: None,
@@ -490,7 +539,7 @@ fn names_exist(document: &ConformantDocument, key: &str) -> Result<(), String> {
         .expect("ob asks about its own binding");
     let graph = Graph::read(binding.value().get("data"))?;
     let mut missing = graph.nodes.iter().filter_map(|node| {
-        let names = missing(document, &node.names)?;
+        let names = missing(document, &node.operation)?;
         Some(format!("node {} names {names}", quoted(&node.name)))
     });
     missing.next().map_or(Ok(()), Err)
@@ -508,10 +557,10 @@ pub(crate) fn steps(binding: &Binding) -> Option<Result<Vec<(String, String)>, S
         return None;
     }
     Some(read(binding).map(|graph| {
-        let named = graph.nodes.into_iter().filter_map(|node| match node.names {
-            Names::Operation(key) => Some((node.name, key)),
-            Names::Dependency(_) => None,
-        });
+        let named = graph
+            .nodes
+            .into_iter()
+            .map(|node| (node.name, node.operation));
         named.collect()
     }))
 }
@@ -525,13 +574,14 @@ fn source_data(binding: &Binding) -> Option<(String, String)> {
 }
 /// How many input values one call takes, as far as its kind says.
 pub(super) fn takes(provider: &Provider, binding: &Binding) -> Takes {
-    match provider.one_input_per_call() {
+    match provider.one_input_per_call(binding) {
         // Only support that comes with ob says whether it takes one.
         _ if provider.origin() != "built-in" => Takes::NotSaid,
         one => match provider.unused_input(binding) {
-            // Its call gets no value, so what a direct call could be given is no matter.
-            Some(_) => Takes::Nothing,
+            Some(kinds::Unused::Any) => Takes::Nothing,
+            Some(kinds::Unused::UniqueNames) => Takes::UniqueNames,
             None if one => Takes::One,
+            None if provider.complete_input() => Takes::Complete,
             None => Takes::NotSaid,
         },
     }
@@ -570,6 +620,24 @@ fn unsaid(nest: &Nest) -> Option<String> {
         )
     })
 }
+/// Names each step that can be called more than once.
+fn often(nest: &Nest) -> Option<String> {
+    let steps = nest.often().into_iter().map(|it| {
+        let way: Vec<_> = it.nodes.iter().map(|node| quoted(node)).collect();
+        let how = match it.most {
+            Some(most) => format!("up to {} times", most.min(CALLS.0)),
+            None => "the values decide how often".into(),
+        };
+        format!("step {} ({how})", way.join(": step "))
+    });
+    let steps: Vec<_> = steps.collect();
+    (!steps.is_empty()).then(|| {
+        format!(
+            "a step of this graph can be called more than once: {}",
+            steps.join(", ")
+        )
+    })
+}
 /// The nodes of a graph of which something is not known. A graph that one of them
 /// names is a binding of the same document, and gets its own notes.
 pub(crate) fn unknowns<'a>(
@@ -582,9 +650,7 @@ pub(crate) fn unknowns<'a>(
     };
     let document = binding.document();
     let found = graph.nodes.iter().filter_map(|node| {
-        let Names::Operation(operation) = &node.names else {
-            return None;
-        };
+        let operation = &node.operation;
         let (mut no_takes, mut no_gives) = (false, false);
         for binding in document.operation(operation)?.bindings() {
             // The one that makes the call. Another one can come first for a pull.
@@ -597,6 +663,10 @@ pub(crate) fn unknowns<'a>(
         }
         let said = match (no_takes, no_gives) {
             (false, false) => return None,
+            (true, false) if node.independent() => "Each value reaches a separate call",
+            (true, true) if node.independent() => {
+                "Each value reaches a separate call. Its output waits until that call ends"
+            }
             (true, false) => "Values from other steps wait there until those have ended",
             (false, true) => "Other steps get them only once its call has ended",
             (true, true) => {
@@ -612,24 +682,21 @@ pub(crate) fn unknowns<'a>(
 }
 /// The operations that a check has looked at, and whether each takes one value.
 pub(crate) type TakeOne = HashMap<String, bool>;
-/// Whether each binding of `names` takes one value, so that a second one ends the
+/// Whether each binding of `operation` takes one value, so that a second one ends the
 /// graph (OG-030). A graph does if a step does that its input leads to. It looks at
 /// an operation once, and into no more `levels` of graphs than ob would run.
 fn takes_one(
     document: &ConformantDocument,
-    names: &Names,
+    operation: &str,
     registry: &Registry,
     levels: usize,
     known: &mut TakeOne,
 ) -> bool {
-    let Names::Operation(operation) = names else {
-        return false;
-    };
     if let Some(one) = known.get(operation) {
         return *one;
     }
     // This also ends a circle, which cannot run.
-    known.insert(operation.clone(), false);
+    known.insert(operation.to_owned(), false);
     let bindings = document.operation(operation).map(|it| it.bindings());
     let bindings = bindings.unwrap_or_default();
     let one = !bindings.is_empty()
@@ -643,13 +710,18 @@ fn takes_one(
             let (Ok(graph), Some(levels)) = (read(binding), levels.checked_sub(1)) else {
                 return false;
             };
-            let mut first = graph.first.iter().map(|at| &graph.nodes[*at].names);
-            !graph.each && first.any(|names| takes_one(document, names, registry, levels, known))
+            let mut first = graph
+                .first
+                .iter()
+                .map(|at| &graph.nodes[*at])
+                .filter(|node| !node.independent())
+                .map(|node| &node.operation);
+            first.any(|names| takes_one(document, names, registry, levels, known))
         });
-    known.insert(operation.clone(), one);
+    known.insert(operation.to_owned(), one);
     one
 }
-/// Where branches of a graph meet in a step that takes one value. That is no error:
+/// Where branches of a graph meet in one call that takes one value. That is no error:
 /// a branch can end without a value.
 pub(crate) fn meetings<'a>(
     binding: &Binding,
@@ -673,11 +745,12 @@ pub(crate) fn meetings<'a>(
         }
     }
     let document = binding.document();
-    let found = graph.nodes.iter().filter_map(|node| {
+    let shared = graph.nodes.iter().filter(|node| node.shared());
+    let found = shared.filter_map(|node| {
         let (count, second) = led_to.get(&node.name).filter(|(count, _)| *count > 1)?;
-        takes_one(document, &node.names, registry, limits().levels, known).then(|| {
+        takes_one(document, &node.operation, registry, limits().levels, known).then(|| {
             let said = format!(
-                "{count} edges lead to step {}, which takes one value. If more than one of them brings a value, the graph fails there, after the steps before it have acted",
+                "{count} edges lead to step {}, which is shared and takes one value. If more than one of them brings a value, the graph fails there, after the steps before it have acted",
                 quoted(&node.name)
             );
             (*second, said)
@@ -686,17 +759,13 @@ pub(crate) fn meetings<'a>(
     found.collect()
 }
 /// What a node names, if the document does not have it.
-fn missing(document: &ConformantDocument, names: &Names) -> Option<String> {
-    let (has, what, key) = match names {
-        Names::Operation(key) => (document.operation(key).is_some(), "operation", key),
-        Names::Dependency(key) => {
-            let all = document.value().get("dependencies");
-            let has = all.is_some_and(|all| all.get(key).is_some());
-            (has, "dependency", key)
-        }
-    };
-    let key = quoted(key);
-    (!has).then(|| format!("{what} {key}, which the document does not have"))
+fn missing(document: &ConformantDocument, operation: &str) -> Option<String> {
+    document.operation(operation).is_none().then(|| {
+        format!(
+            "operation {}, which the document does not have",
+            quoted(operation)
+        )
+    })
 }
 
 #[derive(Default)]
@@ -748,7 +817,9 @@ impl Graphs {
             };
             session.end(ending, &report)
         })?;
-        invoke::steps_start(session.programs(), unsaid(&nest));
+        nest.check_calls(CALLS)
+            .map_err(|report| session.end(Ending::Refused, &report))?;
+        invoke::steps_start(session.programs(), unsaid(&nest), often(&nest));
         invoke::steps_send(session.calls());
         let nest = Rc::new(nest);
         let _ = session.nest.set(nest.clone());
@@ -777,18 +848,8 @@ impl Graphs {
         if asked {
             session.allowed = Some(Arc::new(Allowed::of(session.programs())));
         }
-        let input = async || {
-            // Nothing begins any more once the input has broken off, also not with a
-            // value that had come before (OG-027).
-            tokio::select! { biased;
-                said = invoke::input_breaks_off() => {
-                    let stop = Stop::said(Cause::Input, &*said.message);
-                    session.failed.borrow_mut().push((None, said));
-                    Err(stop)
-                }
-                value = input.next() => Ok(value),
-            }
-        };
+        // The runner watches Session::input_breaks_off during reads and delivery.
+        let input = async || Ok(input.next().await);
         // A caller that is gone has cancelled the call, and hears nothing of this.
         let out = async |value| match output.send(value).await {
             Ok(()) => Continue(()),
@@ -796,9 +857,11 @@ impl Graphs {
         };
         let pace = Pace {
             at_once: limits().calls,
+            ahead: AHEAD,
             patience: PATIENCE,
             time: (!invoke::has_deadline()).then_some(TIME),
             size: SIZE,
+            calls: CALLS,
         };
         #[cfg(test)]
         if let Some(begun) = env::var_os("OB_SERVICE_FIXTURE_PAUSED").filter(|it| it != "look") {
@@ -829,14 +892,26 @@ async fn in_time(
 }
 /// What became of each step that began, for a person.
 fn lines(report: &Report) -> Vec<String> {
-    let line = |(node, count): &(String, Count)| {
+    // A terminal can be much smaller than a report. Limit the work as well
+    // as the output, and do not leave a shortened path looking complete.
+    const BYTES: usize = 60 << 10;
+    const LINES: usize = 256;
+    const DEPTH: usize = 32;
+    const OMITTED: &str = "Some graph call details are omitted because the report is long.";
+    struct Summary {
+        lines: Vec<String>,
+        remaining: usize,
+        direct: usize,
+        visits: usize,
+    }
+    fn describe(count: &Count) -> String {
         let all = [
             (count.completed, "completed"),
             (count.no_effect, "had no effect"),
             (count.may_have_acted, "may have acted"),
         ];
-        // More than one only with `each`, where a run can end otherwise than others.
-        let once = all.iter().map(|(count, _)| count).sum::<usize>() == 1;
+        // One of several calls can end otherwise than others.
+        let once = all.iter().fold(0usize, |n, (c, _)| n.saturating_add(*c)) == 1;
         let said = all.iter().filter(|(count, _)| *count > 0);
         let said = said.map(|(count, how)| match count {
             _ if once => (*how).to_owned(),
@@ -844,13 +919,97 @@ fn lines(report: &Report) -> Vec<String> {
             count => format!("{how} {count} times"),
         });
         let said: Vec<_> = said.collect();
-        format!("step {} {}", quoted(node), text::series(&said, "and"))
+        text::series(&said, "and")
+    }
+    impl Summary {
+        fn push(&mut self, line: String) -> Option<()> {
+            if self.lines.len() >= LINES - 1 {
+                return None;
+            }
+            self.remaining = self.remaining.checked_sub(line.len() + 1)?;
+            self.lines.push(line);
+            Some(())
+        }
+        fn visit(&mut self, report: &Report, prefix: &str, depth: usize) -> Option<()> {
+            self.visits = self.visits.checked_sub(1)?;
+            if depth > DEPTH {
+                return None;
+            }
+            let path = |node: &str| {
+                if prefix.len() + node.len() > BYTES {
+                    return None;
+                }
+                let name = format!("{prefix}{}", quoted(node));
+                (name.len() <= BYTES).then_some(name)
+            };
+            let indent = "  ".repeat(depth);
+            for (node, count) in &report.calls {
+                let line = format!("{indent}step {} {}", path(node)?, describe(count));
+                // Top-level counts used to be shown in full. They have no
+                // repeated path prefix. Reserve the expansion budget for
+                // nested paths and auxiliary details, keeping the line and
+                // individual path bounds for every level.
+                if depth == 0 {
+                    if self.lines.len() >= LINES - 1 || line.len() + 1 > BYTES {
+                        return None;
+                    }
+                    self.direct = self.direct.checked_sub(line.len() + 1)?;
+                    self.lines.push(line);
+                } else {
+                    self.push(line)?;
+                }
+            }
+            for node in &report.asked_again {
+                let label = path(node)?;
+                if node.contains('/') {
+                    // The ledger flattens retries from completed children.
+                    // A slash is also legal in a single step's name.
+                    self.push(format!("{indent}sign-in was rejected and another attempt was made at {label} (the report may combine several paths under this name)"))?;
+                } else {
+                    self.push(format!("{indent}step {label} was asked a second time, after its sign-in was rejected"))?;
+                }
+            }
+            // A failed nested call and interrupted siblings carry separate
+            // typed reports. Supplier data can never establish these counts.
+            // Number reports for this display only. Two simultaneous calls
+            // can have the very same node path, even with no counts to show.
+            let mut nested = |name: &str, child: &Report, role: &str| {
+                let label = path(name)?;
+                let number = LINES - self.visits;
+                let mut reason = child.stop.cause.word().to_owned();
+                if let Some(node) = &child.node {
+                    if node.len() > BYTES {
+                        return None;
+                    }
+                    reason.push_str(&format!(" at step {}", quoted(node)));
+                }
+                if let Some(outcome) = child.stop.outcome {
+                    reason.push_str(&format!(", stopping call outcome {}", outcome.word()));
+                }
+                self.push(format!(
+                    "{indent}nested report {number} for step {label} ({role}, cause {reason})"
+                ))?;
+                self.visit(child, &format!("{label} / "), depth + 1)
+            };
+            if let Some(child) = &report.stop.report {
+                nested(report.node.as_deref()?, child, "stopping call")?;
+            }
+            for (node, child) in &report.within {
+                nested(node, child, "within the graph")?;
+            }
+            Some(())
+        }
+    }
+    let mut summary = Summary {
+        lines: Vec::new(),
+        remaining: BYTES - OMITTED.len() - 1,
+        direct: 128 << 10,
+        visits: LINES,
     };
-    let again = report.asked_again.iter().map(|node| {
-        let node = quoted(node);
-        format!("step {node} was asked a second time, after its sign-in was rejected")
-    });
-    report.calls.iter().map(line).chain(again).collect()
+    if summary.visit(report, "", 0).is_none() {
+        summary.lines.push(OMITTED.into());
+    }
+    summary.lines
 }
 
 /// One call of a graph.
@@ -860,7 +1019,11 @@ struct Session {
     has_context: bool,
     /// How the call names the document.
     argument: String,
-    seen: RefCell<HashMap<Names, Seen>>,
+    seen: RefCell<HashMap<String, Seen>>,
+    /// This host uses the ordinary local binding choice for an operation.
+    local: RefCell<HashMap<(String, bool), Found>>,
+    /// A graph inside another one looks up no name again.
+    lookups: Arc<Lookups>,
     /// The graph, once it was looked through.
     nest: Rc<OnceCell<Rc<Nest>>>,
     ledger: Rc<Ledger>,
@@ -931,6 +1094,8 @@ impl Session {
             has_context: request.context.is_some(),
             argument: invoke::document_argument(),
             seen: RefCell::default(),
+            local: RefCell::default(),
+            lookups: (Run::here().step()).map_or_else(Arc::default, |step| step.lookups.clone()),
             nest: Rc::default(),
             ledger: Rc::default(),
             over: Cell::default(),
@@ -979,20 +1144,16 @@ impl Session {
     /// What the operations of the steps would run on this computer.
     fn programs(&self) -> BTreeMap<String, Runs> {
         let seen = self.seen.borrow();
-        let runs = seen.iter().filter_map(|(names, seen)| match names {
-            Names::Operation(operation) => Some((operation.clone(), seen.runs.clone()?)),
-            Names::Dependency(_) => None,
-        });
+        let runs = seen
+            .iter()
+            .filter_map(|(operation, seen)| Some((operation.clone(), seen.runs.clone()?)));
         runs.collect()
     }
 
     /// Its steps, with those that would send a stored sign-in.
     fn calls(&self) -> covered::Calls {
         let mut calls = covered::Calls::default();
-        for (names, seen) in &*self.seen.borrow() {
-            let Names::Operation(operation) = names else {
-                continue;
-            };
+        for (operation, seen) in &*self.seen.borrow() {
             match &seen.sends {
                 Some(sends) => calls.sends.push(sends.clone()),
                 None => calls.others.push(Called {
@@ -1070,6 +1231,10 @@ impl Session {
                 // Nobody reads the error of a call that was cut off.
                 let nothing_done = failed.as_ref().is_some_and(|it| it.nothing_done);
                 step.not_sent.store(nothing_done, Ordering::SeqCst);
+                if failed.is_some() {
+                    // Its last value can still wait for room.
+                    step.tells.failed();
+                }
                 *end.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ended {
                     failed,
                     warnings: warnings.into_added(),
@@ -1116,10 +1281,8 @@ impl Session {
         input: &mut Input,
         mut give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Stop> {
-        let Names::Operation(operation) = &node.names else {
-            unreachable!("a look finds no supplier for a dependency");
-        };
-        let binding = self.seen.borrow()[&node.names].binding.clone();
+        let operation = &node.operation;
+        let binding = self.seen.borrow()[&node.operation].binding.clone();
         let mut options = vec![format!("--binding={binding}")];
         let (values, stdin) = mpsc::channel(1);
         let first = input.next_for_forwarding().await;
@@ -1221,14 +1384,25 @@ impl Session {
     }
 }
 impl Calls for Session {
+    fn forwards_input(&self) -> bool {
+        true
+    }
+
     async fn call(
         &self,
+        _: &str,
         node: &Node,
         outer: &str,
         input: &mut Input,
         give: impl AsyncFnMut(JsonValue) -> ControlFlow<()>,
     ) -> Result<(), Stop> {
         self.step(node, outer, input, give).await
+    }
+    async fn input_breaks_off(&self) -> Stop {
+        let said = invoke::input_breaks_off().await;
+        let stop = Stop::said(Cause::Input, &*said.message);
+        self.failed.borrow_mut().push((None, said));
+        stop
     }
 }
 /// Why a run ended, for a person, with the steps that lead there.
@@ -1257,19 +1431,94 @@ fn message(report: &Report) -> String {
 }
 
 impl Suppliers for Session {
-    async fn find(&self, names: &Names) -> Result<Found, Stop> {
-        if let Some(what) = missing(&self.document, names) {
+    fn check_known(&self, nest: &Nest) -> Result<(), Box<Report>> {
+        let Some(values) = invoke::graph_values() else {
+            return Ok(());
+        };
+        nest.check_calls(CALLS)?;
+        // Only refine the prediction while there is room to inspect
+        // the complete group. This allowance never limits invocation.
+        let mut remaining = CALLS.0;
+        let mut bytes = SIZE.0;
+        let mut checked = BTreeSet::new();
+        nest.check_caller(|node, separate| {
+            if invoke::graph_over() {
+                return None;
+            }
+            let seen = self.seen.borrow();
+            let supplier = seen.get(&node.operation)?;
+            let check = supplier.check.as_ref()?;
+            // The provider already established whether this plan uses values.
+            // A fixed plan still has to form a valid command once.
+            let fixed = matches!(supplier.takes, Takes::UniqueNames | Takes::Nothing);
+            let separate = separate && !fixed;
+            if !checked.insert((node.operation.clone(), separate)) {
+                return None;
+            }
+            let group = if fixed { &[][..] } else { values.as_ref() };
+            remaining = remaining.checked_sub(group.len().max(1))?;
+            bytes = group
+                .iter()
+                .try_fold(bytes, |left, value| left.checked_sub(value.text().len()))?;
+            let reason = check(group, separate, invoke::graph_over)?;
+            if invoke::graph_over() {
+                return None;
+            }
+            Some(match reason {
+                kinds::InputProblem::Host(why) => Stop::not_begun(why),
+                kinds::InputProblem::Refused(why) => Stop {
+                    message: Some(why),
+                    ..Stop::refused(None)
+                },
+            })
+        })
+    }
+
+    fn checks_caller_input(&self) -> bool {
+        invoke::graph_value().is_some()
+    }
+
+    async fn find_for_caller(&self, _: &str, node: &Node) -> Result<Found, Stop> {
+        self.predict(node, invoke::graph_value()).await
+    }
+
+    async fn find(&self, _: &str, node: &Node) -> Result<Found, Stop> {
+        self.predict(node, None).await
+    }
+}
+
+impl Session {
+    async fn predict(&self, node: &Node, value: Option<JsonValue>) -> Result<Found, Stop> {
+        let operation = &node.operation;
+        // One session, one immutable outer value. There are at most two
+        // views of this operation: with that exact value or without it.
+        let known = value.is_some();
+        if let Some(found) = self.local.borrow().get(&(operation.clone(), known)) {
+            return Ok(found.clone());
+        }
+        let name = format!("operation {}", quoted(operation));
+        let mut step = Step::new(name, Arc::default(), self);
+        step.direct_value = value;
+        let step = Arc::new(step);
+        let found = self.local_supplier(operation, &step).await?;
+        let mut cache = self.local.borrow_mut();
+        cache.insert((operation.clone(), known), found.clone());
+        if !step.value_dependent.load(Ordering::Relaxed) {
+            cache
+                .entry((operation.clone(), !known))
+                .or_insert_with(|| found.clone());
+        }
+        Ok(found)
+    }
+}
+impl Session {
+    async fn local_supplier(&self, operation: &str, step: &Arc<Step>) -> Result<Found, Stop> {
+        if let Some(what) = missing(&self.document, operation) {
             return Err(Stop::said(Cause::Graph, format!("it names {what}")));
         }
-        let Names::Operation(operation) = names else {
-            let why = "this version of ob has no way to choose what carries out a dependency";
-            return Err(Stop::said(Cause::Supplier, why));
-        };
-        let name = format!("operation {}", quoted(operation));
-        let step = Arc::new(Step::new(name, Arc::default(), self));
         let words = vec!["--preflight".into()];
         let nothing = async |_: &[u8]| Continue(());
-        let ended = self.invoke(operation, words, io::empty(), &step, nothing);
+        let ended = self.invoke(operation, words, io::empty(), step, nothing);
         let ended = ended.await.map_err(|why| Stop::said(Cause::Host, why))?;
         // As a call of its own says it, before anything begins.
         if let Some(line) = step.chosen.get()
@@ -1296,7 +1545,35 @@ impl Suppliers for Session {
             assert!(trouble.is_some(), "a look that ends well has seen the step");
             return Ok(Found::Binding(Takes::NotSaid, Gives::NotSaid, trouble));
         };
-        self.seen.borrow_mut().insert(names.clone(), seen.clone());
+        {
+            let mut choices = self.seen.borrow_mut();
+            if let Some(first) = choices.get(operation) {
+                // A second local prediction must not replace the supplier
+                // or the permission the first one was going to rely on.
+                let same_permission = match (&first.sends, &seen.sends) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        a.key.same_entry(&b.key) && a.call == b.call && a.found.is(&b.found)
+                    }
+                    _ => false,
+                };
+                if first.binding != seen.binding
+                    || !same_permission
+                    || first.runs.is_some()
+                    || seen.runs.is_some()
+                    || first.graph != seen.graph
+                    || first.takes != seen.takes
+                    || first.gives != seen.gives
+                {
+                    return Err(Stop::said(
+                        Cause::Host,
+                        "the binding or its stored context changed while checking this operation",
+                    ));
+                }
+            } else {
+                choices.insert(operation.to_owned(), seen.clone());
+            }
+        }
         if seen.graph {
             let binding = self.document.binding(&seen.binding);
             let graph = read(&binding.expect("it was selected"));
@@ -1417,19 +1694,23 @@ fn binding_data() -> serde_json::Value {
                 "description": "The steps, by their names.",
                 "minProperties": 1,
                 "propertyNames": {"pattern": "^[^$]"},
-                "additionalProperties": {"oneOf": [
-                    {"type": "string", "description": "The key of an operation of this document."},
-                    {
-                        "type": "object",
-                        "properties": {"dependency": {
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {
                             "type": "string",
-                            "description": "The key of a dependency of this document."
-                        }},
-                        "patternProperties": {"^x-": true},
-                        "required": ["dependency"],
-                        "additionalProperties": false
-                    }
-                ]}
+                            "minLength": 1,
+                            "description": "The key of an operation of this document."
+                        },
+                        "inputValueDistribution": {
+                            "enum": ["corresponding", "independent", "shared"],
+                            "description": "By default (corresponding), values from one call go into one call. Independent gives each value a call of its own. Shared uses one call across all incoming edges."
+                        }
+                    },
+                    "patternProperties": {"^x-": true},
+                    "required": ["operation"],
+                    "additionalProperties": false
+                }
             },
             "edges": {
                 "type": "array",
@@ -1445,10 +1726,6 @@ fn binding_data() -> serde_json::Value {
                     "items": false,
                     "minItems": 2
                 }
-            },
-            "each": {
-                "type": "boolean",
-                "description": "Whether the graph runs once for each input value, one after another. Without it, the graph runs once."
             }
         },
         "patternProperties": {"^x-": true},
@@ -1461,9 +1738,125 @@ fn binding_data() -> serde_json::Value {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovery_shows_failed_and_interrupted_graphs_by_path() {
+        let mut outer = Report::refused(Stop::of(Cause::Call));
+        let mut child = Report::refused(Stop::of(Cause::Cancelled));
+        let done = Count {
+            completed: 1,
+            no_effect: 0,
+            may_have_acted: 0,
+        };
+        child.calls.push(("receive".into(), done));
+        outer.node = Some("a/b".into());
+        outer.calls.push((
+            "a/b".into(),
+            Count {
+                completed: 0,
+                no_effect: 1,
+                may_have_acted: 2,
+            },
+        ));
+        outer.stop.report = Some(child.clone());
+        outer.within.push(("a".into(), *child));
+        outer.within[0].1.calls[0].0 = "b/receive".into();
+        outer.within[0].1.asked_again.push("line\n".into());
+        assert_eq!(
+            lines(&outer),
+            [
+                r#"step "a/b" had no effect once and may have acted 2 times"#,
+                r#"nested report 1 for step "a/b" (stopping call, cause cancelled)"#,
+                r#"  step "a/b" / "receive" completed"#,
+                r#"nested report 2 for step "a" (within the graph, cause cancelled)"#,
+                r#"  step "a" / "b/receive" completed"#,
+                r#"  step "a" / "line\n" was asked a second time, after its sign-in was rejected"#,
+            ]
+        );
+        outer.stop = Stop::of(Cause::Cancelled);
+        assert_eq!(lines(&outer)[2], r#"  step "a" / "b/receive" completed"#);
+    }
+
+    #[test]
+    fn recovery_separates_parallel_reports_at_the_same_path() {
+        let mut parent = Report::refused(Stop::of(Cause::Call));
+        let mut child = Report::refused(Stop::of(Cause::Call));
+        parent.node = Some("same".into());
+        child.calls.push((
+            "sink".into(),
+            Count {
+                completed: 1,
+                ..Count::default()
+            },
+        ));
+        parent.stop.report = Some(child);
+        let mut active = Report::refused(Stop::of(Cause::Cancelled));
+        parent.within.push(("same".into(), *active.clone()));
+        active.calls.push((
+            "sink".into(),
+            Count {
+                may_have_acted: 1,
+                ..Count::default()
+            },
+        ));
+        parent.within.push(("same".into(), *active));
+        assert_eq!(
+            lines(&parent),
+            [
+                r#"nested report 1 for step "same" (stopping call, cause call)"#,
+                r#"  step "same" / "sink" completed"#,
+                r#"nested report 2 for step "same" (within the graph, cause cancelled)"#,
+                r#"nested report 3 for step "same" (within the graph, cause cancelled)"#,
+                r#"  step "same" / "sink" may have acted"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn recovery_keeps_both_children_when_the_parent_is_cancelled() {
+        let mut parent = Report::refused(Stop::of(Cause::Cancelled));
+        let mut child = Report::refused(Stop::of(Cause::Call));
+        child.node = Some("where".to_string());
+        child.stop.outcome = Some(ob_graph::Outcome::Failed);
+        parent.within.push(("inner".into(), *child));
+        parent
+            .within
+            .push(("inner".into(), *Report::refused(Stop::of(Cause::Cancelled))));
+        parent.asked_again.push("a/b".into());
+        let shown = lines(&parent);
+        assert_eq!(shown.len(), 3);
+        assert!(shown[0].contains("may combine several paths"));
+        assert!(shown[1].contains(r#"cause call at step "where", stopping call outcome failed"#));
+        assert!(shown[2].contains("nested report 2"));
+        assert!(shown[2].contains("cause cancelled"));
+    }
+
+    #[test]
+    fn recovery_announces_omissions_for_wide_deep_and_long_reports() {
+        let empty = || Report::refused(Stop::of(Cause::Cancelled));
+        assert!(lines(&empty()).is_empty());
+        let mut r = empty();
+        r.asked_again = vec!["a".into(); 300];
+        let bounded = |r: &Report| {
+            let out = lines(r);
+            assert!(out.len() <= 256 && out.join("\n").len() <= 60 << 10);
+            assert!(out.last().unwrap().contains("omitted"));
+        };
+        bounded(&r);
+        r.asked_again = vec!["\n".repeat(60000)];
+        bounded(&r);
+        r.asked_again = vec!["a".into()];
+        for _ in 0..40 {
+            let mut parent = empty();
+            parent.within.push(("n".into(), *r));
+            r = parent;
+        }
+        bounded(&r);
+    }
+
     /// At the limit, and a millisecond over.
     #[tokio::test(start_paused = true)]
     async fn a_look_may_take_as_long_as_ob_says() {
+        assert_eq!((LOOK.0.as_secs(), TIME.0.as_secs()), (120, 86_400));
         let (limit, why) = LOOK;
         for (over, says) in [(0, "found"), (1, why)] {
             let look = async {
@@ -1473,6 +1866,118 @@ mod tests {
             let report = in_time(look, Some(LOOK)).await.unwrap_err();
             assert_eq!(report.stop.message.as_deref(), Some(says));
         }
+    }
+
+    fn pairs(names: &[&str], value: &str) -> Vec<(String, String)> {
+        let names = names.iter().map(|&name| (name.into(), value.into()));
+        names.collect()
+    }
+    /// What a person was shown of a program: one that ob talks to, unless `variables` are
+    /// all that it gets.
+    fn shown(file: &str, variables: Option<&[&str]>, fixed: &str) -> Outlined {
+        Outlined {
+            file: file.into(),
+            folder: "/".into(),
+            environment: variables.map(|names| names.iter().map(|&it| it.into()).collect()),
+            talks: variables.is_none().then(|| kinds::Added {
+                from_context: vec!["KEY".into()],
+                fixed: pairs(&["LEVEL"], fixed),
+            }),
+            fixed: ob_usage::Outline {
+                words: vec![Part::Fixed("one".into())],
+                stdin: None,
+            },
+        }
+    }
+    fn allowed(programs: Vec<Outlined>) -> Allowed {
+        Allowed {
+            programs,
+            says: BTreeSet::new(),
+        }
+    }
+    fn start<'a>(file: &'a str, words: &'a [String]) -> ob_tool::Start<'a> {
+        ob_tool::Start {
+            name: "tool",
+            file: Path::new(file),
+            words,
+            input: None,
+            folder: Path::new("/"),
+            environment: None,
+            talks: None,
+        }
+    }
+
+    /// Another file, and the same one with a variable that nobody was shown, or without
+    /// one. Its words can come from the input.
+    #[test]
+    fn a_yes_holds_for_a_file_with_its_variables() {
+        let allowed = allowed(vec![
+            shown("/a", Some(&["A", "B"]), ""),
+            shown("/b", None, "1"),
+        ]);
+        for (file, gets, may) in [
+            ("/a", Some(&["B", "A"][..]), true),
+            ("/a", Some(&["A"]), false),
+            ("/a", Some(&["A", "B", "C"]), false),
+            ("/a", None, false),
+            ("/b", Some(&["A", "B"]), false),
+            // It was shown as one that ob talks to.
+            ("/b", None, false),
+            ("/c", None, false),
+        ] {
+            let gets = gets.map(|names| pairs(names, "v"));
+            let words = ["other".to_owned()];
+            let start = ob_tool::Start {
+                environment: gets.as_deref(),
+                ..start(file, &words)
+            };
+            assert_eq!(allowed.has(&start), may, "{file} {gets:?}");
+        }
+    }
+
+    fn with<'a>(
+        withheld: &'a [(String, String)],
+        shown: &'a [(String, String)],
+    ) -> Option<ob_tool::Added<'a>> {
+        Some(ob_tool::Added { withheld, shown })
+    }
+    /// Two steps talk to the same file, and a person was shown one of them. The other one
+    /// differs in one thing alone.
+    #[test]
+    fn a_yes_to_a_program_that_ob_talks_to_holds_for_all_that_was_shown() {
+        let one = || shown("/b", None, "1");
+        let other = || shown("/b", None, "2");
+        let key = pairs(&["KEY"], "secret");
+        let level = pairs(&["LEVEL"], "2");
+        let words = ["one".to_owned()];
+        let second = ob_tool::Start {
+            talks: with(&key, &level),
+            ..start("/b", &words)
+        };
+        assert!(!allowed(vec![one()]).has(&second));
+        let both = allowed(vec![one(), other()]);
+        assert!(both.has(&second));
+
+        let path = pairs(&["PATH"], "secret");
+        for (talks, may) in [
+            // The value of KEY was not shown, and it can be missing.
+            (with(&[], &level), true),
+            (with(&path, &level), false),
+            (with(&key, &[]), false),
+            // What the source sets is not what comes from context.
+            (with(&level, &[]), false),
+            (None, false),
+        ] {
+            assert_eq!(both.has(&ob_tool::Start { talks, ..second }), may);
+        }
+        let more = ["one".to_owned(), "two".to_owned()];
+        for words in [&more[..], &[]] {
+            assert!(!both.has(&ob_tool::Start { words, ..second }));
+        }
+        let folder = Path::new("/other");
+        assert!(!both.has(&ob_tool::Start { folder, ..second }));
+        // A program that gets all of its input from the start is another one.
+        assert!(!allowed(vec![shown("/b", Some(&[]), "")]).has(&second));
     }
 }
 

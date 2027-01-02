@@ -11,11 +11,12 @@ publish = false
 # Programs over stdio. ob takes the link over two pipes from it and starts the programs itself.
 [features]
 default = ["native"]
-native = []
+native = ["mcp-protocol/native"]
 
 [dependencies]
-openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-invocation = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-kind-description = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-source-pull = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-serde_json = "1.0.157"
+openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-invocation = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-json-schema-evaluator = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-kind-description = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-source-pull = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+mcp-protocol = { path = "../mcp-protocol", default-features = false }

@@ -8,10 +8,10 @@ use super::{
 use serde_json::{Value, json};
 
 const EDITIONS: [(&str, &str); 4] = [
-    ("2.0", "local.openapi-2.0.r3"),
-    ("3.0.4", "local.openapi-3.0.r3"),
-    ("3.1.2", "local.openapi-3.1.r3"),
-    ("3.2.0", "local.openapi-3.2.r4"),
+    ("2.0", "local.openapi-2.0.r4"),
+    ("3.0.4", "local.openapi-3.0.r4"),
+    ("3.1.2", "local.openapi-3.1.r4"),
+    ("3.2.0", "local.openapi-3.2.r5"),
 ];
 
 /// The orders service in one edition's own vocabulary. The next release gives an order a

@@ -1,9 +1,9 @@
-//! The 404 cases that come with the text of the kind, unchanged, from the data
+//! The 517 cases that come with the text of the kind, unchanged, from the data
 //! of a source and a binding to the end of the call. First with a delivery that
 //! starts nothing and acts as the case says, then with real programs.
 //! `../usage-reader/tests/cases/README.md` says where they are from.
 use ob_tool::{Deliver, Limits, NotStarted, NotWhole, Outcome, Run, Status, Stream, Tail};
-use ob_usage::{Binding, Class, Refusal, document, read, second_input};
+use ob_usage::{Binding, Class, Refusal, document, read};
 use openbindings::{JsonLimits, JsonRef, JsonValue};
 use std::{
     cell::{Cell, RefCell},
@@ -12,16 +12,6 @@ use std::{
     path::{Path, PathBuf},
     sync::LazyLock,
 };
-
-/// Usage's own library refuses these files as a whole. The text allows two
-/// default outputs, and refuses only one output of the last file.
-const REFUSED_BY_USAGE: [&str; 5] = [
-    "format-two-defaults",
-    "format-two-defaults-inherited",
-    "format-two-defaults-named",
-    "format-two-defaults-other",
-    "format-select-no-value",
-];
 
 fn cases() -> Vec<JsonValue> {
     let mut cases = Vec::new();
@@ -32,7 +22,7 @@ fn cases() -> Vec<JsonValue> {
             cases.extend(list.view().elements().unwrap().map(JsonRef::to_owned));
         }
     }
-    assert_eq!(cases.len(), 404);
+    assert_eq!(cases.len(), 517);
     cases
 }
 
@@ -81,11 +71,12 @@ async fn call(
         Ok(binding) => binding,
         Err(refusal) => return End::Refused(refusal),
     };
-    if case.get("secondInput").is_some() {
-        return End::Refused(second_input());
-    }
-    let input = case.get("input").map(JsonRef::to_owned);
-    let run = match binding.run(input.as_ref(), context.map(JsonValue::view)) {
+    let inputs: Vec<_> = ["input", "secondInput"]
+        .into_iter()
+        .filter_map(|key| case.get(key))
+        .map(JsonRef::to_owned)
+        .collect();
+    let run = match binding.run_values(&inputs, context.map(JsonValue::view)) {
         Ok(run) => run,
         Err(refusal) => return End::Refused(refusal),
     };
@@ -359,6 +350,9 @@ fn check_run(case: &JsonValue, run: &Run, folder: &str) -> Result<(), String> {
         same("tool", unnamed || ran == Some(expected))?;
     }
     if let Some(expected) = expect.get("environment") {
+        if expected.members().is_none() && expected.as_str().as_deref() != Some("host default") {
+            return Err("unknown environment expectation".into());
+        }
         let expected = expected.members().map(|members| {
             let member = |m: openbindings::JsonMember<'_>| (text(m.name), text(m.value));
             members.map(member).collect::<Vec<_>>()
@@ -366,10 +360,6 @@ fn check_run(case: &JsonValue, run: &Run, folder: &str) -> Result<(), String> {
         same("environment", expected == run.environment)?;
     }
     Ok(())
-}
-
-fn applies(case: &JsonValue) -> bool {
-    !REFUSED_BY_USAGE.contains(&&*id(case))
 }
 
 fn id(case: &JsonValue) -> String {
@@ -393,10 +383,10 @@ fn context(case: &JsonValue, folder: &str) -> Option<JsonValue> {
 async fn every_case_ends_as_the_rules_say() {
     let mut wrong = Vec::new();
     let mut checked = 0;
-    for case in cases().iter().filter(|case| applies(case)) {
+    for case in &cases() {
         checked += 1;
         // Wherever the pieces of an output in lines end, the values are the same.
-        let lines = id(case).starts_with("lines");
+        let lines = id(case).starts_with("lines") || id(case) == "wide-line";
         let pieces: &[usize] = if lines {
             &[1, 2, 7, usize::MAX]
         } else {
@@ -414,7 +404,7 @@ async fn every_case_ends_as_the_rules_say() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(checked, 399);
+    assert_eq!(checked, 517);
 }
 
 async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
@@ -426,10 +416,59 @@ async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
         ([run], _) => check_run(case, run, DIR)?,
         _ => return Err(format!("{} runs", runs.len())),
     }
-    if case.at("/expect/stopped").is_some() && !delivery.stopped.get() {
+    // A words-only case ends at the start. No synthetic output is specified.
+    if case.at("/expect/words").is_some() && case.get("run").is_none() {
+        return Ok(());
+    }
+    // Preserve the adapter's previous checks on early breaks after a bad line.
+    // Only caller cancellation still has a stopped expectation in the new corpus.
+    let local_stop = matches!(
+        id(case).as_str(),
+        "wide-line"
+            | "lines-output-fails"
+            | "lines-missing-location"
+            | "lines-not-json"
+            | "lines-not-text"
+            | "lines-too-long"
+    );
+    if (local_stop || case.at("/expect/stopped").is_some()) && !delivery.stopped.get() {
         return Err("the tool was not stopped".into());
     }
     check_end(case, &end)
+}
+
+/// Exercise the actual child, including the exact bytes read back from its stdin.
+#[tokio::test(flavor = "current_thread")]
+async fn native_selection_preserves_adjacent_ids_and_exit_timing() {
+    let ids = r#"{"id":"two-ids","file":"t.usage.kdl",
+        "binding":{"command":"flags","stdinFraming":"json","input":{"stdin":{"whole":true}}},
+        "input":{"n":9007199254740993,"m":9007199254740992},
+        "run":{"status":0,"stdout":"ok"},
+        "expect":{"words":["flags"],"stdinJson":{"n":9007199254740993,"m":9007199254740992},
+                  "output":{"value":"ok"}}}"#;
+    let ids = JsonValue::parse(ids).unwrap();
+    as_told(&ids, usize::MAX).await.unwrap();
+    with_a_program(&ids).await.unwrap();
+
+    for (status, lf, outputs, failure) in [
+        (1, "", "[1,2]", ""),
+        (3, "", "[1]", r#","fails":"openbindings.usage.status""#),
+        (3, r"\n", "[1,2]", r#","fails":"openbindings.usage.status""#),
+    ] {
+        let case = r#"{"id":"lines-exit-tail","file":"outputs.usage.kdl",
+            "binding":{"command":"events","failure":[1],"output":{"pointer":"/n"}},
+            "run":{"status":EXIT,"stdout":"{\"n\":1}\n{\"n\":2}LF"},
+            "expect":{"words":["events"],"outputs":VALUESFAIL}}"#
+            .replace("EXIT", &status.to_string())
+            .replace("LF", lf)
+            .replace("VALUES", outputs)
+            .replace("FAIL", failure);
+        let case = JsonValue::parse(case.into_bytes()).unwrap();
+        for piece in [1, 2, 7, usize::MAX] {
+            as_told(&case, piece).await.unwrap();
+        }
+        with_a_program(&case).await.unwrap();
+    }
 }
 
 /// Every case that says how a run ends, with a program that ends that way.
@@ -437,7 +476,7 @@ async fn as_told(case: &JsonValue, piece: usize) -> Result<(), String> {
 async fn a_real_program_gives_the_same_ends() {
     let mut wrong = Vec::new();
     let mut started = 0;
-    for case in cases().iter().filter(|case| applies(case)) {
+    for case in &cases() {
         let told = |at: &str| case.at(at).is_some();
         // Nobody can stage these with a program, or not on this system.
         let other = match cfg!(windows) {
@@ -460,7 +499,7 @@ async fn a_real_program_gives_the_same_ends() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert!(started > 95, "{started}");
+    assert_eq!(started, if cfg!(windows) { 126 } else { 128 });
 }
 
 /// By Usage's pages a program need not take `-x` as a value after `--k`, whatever the `double_dash`
@@ -489,8 +528,24 @@ async fn a_program_gets_a_value_with_a_hyphen_attached_unless_its_flag_allows_on
     }
 }
 
+/// Exercise exact and case-equivalent names on a real child, apart from the corpus.
+#[tokio::test(flavor = "current_thread")]
+async fn explicit_depth_names_reach_the_program_unchanged() {
+    let mut wrong = Vec::new();
+    for name in ["OB_PROGRAM_DEPTH", "ob_program_depth"] {
+        let case = r#"{"id":"explicit-depth","file":"t.usage.kdl","binding":{"command":"flags"},
+            "context":{"environment":{"VARIABLE":"caller"}},
+            "run":{"status":0,"stdout":"ok"},
+            "expect":{"words":["flags"],"environment":{"VARIABLE":"caller"},"output":{"value":"ok"}}}"#;
+        let case = JsonValue::parse(case.replace("VARIABLE", name).into_bytes()).unwrap();
+        if let Err(why) = with_a_program(&case).await {
+            wrong.push(format!("{name}: {why}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 async fn with_a_program(case: &JsonValue) -> Result<(), String> {
-    use std::collections::BTreeSet;
     let folder = tempfile::tempdir().unwrap();
     // As the program will see it. macOS has a link in the way.
     let folder = match cfg!(windows) {
@@ -545,6 +600,10 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
     // What the program saw is what the run says.
     let saw = |name: &str| fs::read_to_string(here(name)).unwrap_or_default();
     let same = |what: &str, same: bool| same.then_some(()).ok_or(format!("saw other {what}"));
+    same(
+        "word count",
+        saw("word-count") == run.words.len().to_string(),
+    )?;
     same("words", saw("words") == run.words.join("\0"))?;
     if !delivery.much_input {
         let input = String::from_utf8(run.input.clone().unwrap_or_default()).unwrap();
@@ -559,13 +618,20 @@ async fn with_a_program(case: &JsonValue) -> Result<(), String> {
     };
     same("folder", saw("folder") == seen)?;
     if let Some(environment) = &run.environment {
-        let given: BTreeSet<_> = environment
+        // The child must see exactly the supplied variables, including none for {}.
+        // A zero-length file records no variables. A missing record proves nothing.
+        let mut given: Vec<_> = environment
             .iter()
             .map(|(n, v)| format!("{n}={v}"))
-            // The count of the programs around it, which ob adds.
-            .chain([format!("{}=1", ob_tool::DEPTH)])
             .collect();
-        let seen: BTreeSet<_> = saw("variables").split('\0').map(str::to_owned).collect();
+        let variables = fs::read_to_string(here("variables")).map_err(|e| e.to_string())?;
+        let mut seen: Vec<_> = if variables.is_empty() {
+            Vec::new()
+        } else {
+            variables.split('\0').map(str::to_owned).collect()
+        };
+        given.sort_unstable();
+        seen.sort_unstable();
         same("variables", given == seen)?;
     }
     check_run(case, &run, dir)

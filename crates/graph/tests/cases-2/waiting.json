@@ -14,7 +14,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check", "pay": "pay"}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}, "pay": {"operation": "pay"}}, "edges": [["$input", "check"], ["check", "pay"], ["pay", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -78,7 +78,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"feed": "feed", "check": "check", "use": "use"},
+        "nodes": {"feed": {"operation": "feed"}, "check": {"operation": "check"}, "use": {"operation": "use"}},
         "edges": [["$input", "feed"], ["$input", "check"], ["feed", "use"], ["check", "use"], ["use", "$output"]]
        }
       },
@@ -137,7 +137,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"feed": "feed", "show": "show", "pay": "pay"},
+        "nodes": {"feed": {"operation": "feed"}, "show": {"operation": "show"}, "pay": {"operation": "pay"}},
         "edges": [["$input", "feed"], ["feed", "show"], ["feed", "pay"], ["show", "$output"]]
        }
       },
@@ -176,8 +176,8 @@
   },
   {
    "id": "two-ways-into-one-that-is-not-known",
-   "about": "`check` has ended well and `audit` is still at work. Nothing is known about `pay`, so it waits for both. `audit` fails, and nothing is paid.",
-   "rules": ["OG-029", "OG-049", "OG-051"],
+   "about": "`check` has ended well and `audit` is still at work. Nothing is known about `pay`, so it waits for both. If `audit` fails, nothing is paid. If both succeed, there are two payments, one for the value of each. That is a warning, not a wish: `a-gate-between-the-checks-and-the-payment` shows how to pay once.",
+   "rules": ["OG-025", "OG-029", "OG-049", "OG-051"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -189,7 +189,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"check": "check", "audit": "audit", "pay": "pay"},
+        "nodes": {"check": {"operation": "check"}, "audit": {"operation": "audit"}, "pay": {"operation": "pay"}},
         "edges": [["$input", "check"], ["$input", "audit"], ["check", "pay"], ["audit", "pay"], ["pay", "$output"]]
        }
       },
@@ -201,11 +201,17 @@
    },
    "suppliers": {
     "check": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": ["ok"]}]},
-    "audit": {"takes": "one", "gives": "one", "acts": "close", "answers": [{"give": [], "end": "failed"}]},
+    "audit": {
+     "takes": "one",
+     "gives": "one",
+     "acts": "close",
+     "answers": [{"to": ["x"], "give": [], "end": "failed"}, {"give": ["fine"]}]
+    },
     "pay": {"acts": "first", "answers": [{"give": ["paid"]}], "effect": true}
    },
    "runs": [
     {
+     "name": "`audit` fails",
      "run": {"document": "main", "binding": "main"},
      "late": ["audit"],
      "input": ["x"],
@@ -221,6 +227,19 @@
        "outcome": "failed",
        "calls": {"check": {"completed": 1}, "audit": {"mayHaveActed": 1}}
       }
+     }
+    },
+    {
+     "name": "both succeed",
+     "run": {"document": "main", "binding": "main"},
+     "late": ["audit"],
+     "input": ["y"],
+     "expect": {
+      "end": "success",
+      "outputs": ["paid", "paid"],
+      "calls": {"check": [["y"]], "audit": [["y"]], "pay": [["ok"], ["fine"]]},
+      "effects": {"pay": 2},
+      "named": ["pay"]
      }
     }
    ]
@@ -239,7 +258,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"echo": "echo"}, "edges": [["$input", "echo"], ["echo", "$output"]]}
+       "data": {"nodes": {"echo": {"operation": "echo"}}, "edges": [["$input", "echo"], ["echo", "$output"]]}
       },
       "echo": {"operation": "echo", "source": "remote", "data": "echo"}
      }
@@ -275,7 +294,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check"}, "edges": [["$input", "check"], ["check", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}}, "edges": [["$input", "check"], ["check", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"}
      }
@@ -312,12 +331,12 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"order": "order", "pay": "pay"}, "edges": [["$input", "order"], ["order", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"order": {"operation": "order"}, "pay": {"operation": "pay"}}, "edges": [["$input", "order"], ["order", "pay"], ["pay", "$output"]]}
       },
       "order": {
        "operation": "order",
        "source": "graphs",
-       "data": {"nodes": {"check": "check"}, "edges": [["$input", "check"], ["check", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}}, "edges": [["$input", "check"], ["check", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -366,14 +385,14 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"feed": "feed", "order": "order"},
+        "nodes": {"feed": {"operation": "feed"}, "order": {"operation": "order"}},
         "edges": [["$input", "feed"], ["feed", "order"], ["order", "$output"]]
        }
       },
       "order": {
        "operation": "order",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       },
       "feed": {"operation": "feed", "source": "remote", "data": "feed"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -421,7 +440,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"log": "log", "filter": "filter"},
+        "nodes": {"log": {"operation": "log"}, "filter": {"operation": "filter"}},
         "edges": [["$input", "log"], ["log", "filter"], ["filter", "$output"]]
        }
       },
@@ -437,6 +456,7 @@
    "runs": [
     {
      "name": "not known",
+     "tests": "pattern",
      "run": {"document": "main", "binding": "main"},
      "host": {"callsAtOnce": 2, "waitLimit": 500, "waitAfterStop": 200},
      "input": ["x"],
@@ -470,8 +490,9 @@
   },
   {
    "id": "a-live-log-beside-a-value-that-is-held-back",
-   "about": "The caller reads a log that goes on without end. Beside it, `check` has given a value and does not end. The kind does not say how many it can give, so the value is held back, and `file` waits for it. The host's limit for waiting ends the run, although the log still delivers.",
+   "about": "The caller reads a log that goes on without end. Beside it, `check` has given a value and does not end. The kind does not say how many it can give, so the value is held back, and `file` waits for it. The host's limit for waiting ends the run, although the log still delivers. That limit is the pattern's. That `file` is never called is the kind's (OG-031).",
    "rules": ["OG-031", "OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -483,7 +504,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"log": "log", "check": "check", "file": "file"},
+        "nodes": {"log": {"operation": "log"}, "check": {"operation": "check"}, "file": {"operation": "file"}},
         "edges": [["$input", "log"], ["$input", "check"], ["log", "$output"], ["check", "file"]]
        }
       },
@@ -520,6 +541,7 @@
    "id": "a-log-that-delivers",
    "about": "The host has few places, and nothing may wait longer than a second. The log gives a value every 300 milliseconds and works for more than two seconds. Nothing waits, so the run goes on to its end.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -530,7 +552,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"log": "log"}, "edges": [["$input", "log"], ["log", "$output"]]}
+       "data": {"nodes": {"log": {"operation": "log"}}, "edges": [["$input", "log"], ["log", "$output"]]}
       },
       "log": {"operation": "log", "source": "remote", "data": "log"}
      }
@@ -550,6 +572,7 @@
    "id": "a-log-that-is-silent-at-first",
    "about": "Two logs say nothing for longer than the host lets anything wait. The first shows that its answer has begun, as a service does with the status and headers of a response. So nothing waits for an answer, and the run goes on. The second shows nothing, and the host's limit ends the run.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -560,12 +583,12 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"begun": "begun"}, "edges": [["$input", "begun"], ["begun", "$output"]]}
+       "data": {"nodes": {"begun": {"operation": "begun"}}, "edges": [["$input", "begun"], ["begun", "$output"]]}
       },
       "unseen": {
        "operation": "unseen",
        "source": "graphs",
-       "data": {"nodes": {"silent": "silent"}, "edges": [["$input", "silent"], ["silent", "$output"]]}
+       "data": {"nodes": {"silent": {"operation": "silent"}}, "edges": [["$input", "silent"], ["silent", "$output"]]}
       },
       "begun": {"operation": "begun", "source": "remote", "data": "begun"},
       "silent": {"operation": "silent", "source": "remote", "data": "silent"}
@@ -624,7 +647,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"check": "check", "count": "count"},
+        "nodes": {"check": {"operation": "check"}, "count": {"operation": "count"}},
         "edges": [["$input", "check"], ["check", "count"], ["count", "$output"]]
        }
       },
@@ -785,14 +808,14 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"order": "order", "check": "check"},
+        "nodes": {"order": {"operation": "order"}, "check": {"operation": "check"}},
         "edges": [["$input", "order"], ["$input", "check"], ["order", "$output"]]
        }
       },
       "order": {
        "operation": "order",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "book": "book"}, "edges": [["$input", "pay"], ["pay", "book"], ["book", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "book": {"operation": "book"}}, "edges": [["$input", "pay"], ["pay", "book"], ["book", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "book": {"operation": "book", "source": "remote", "data": "book"},
@@ -842,7 +865,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -878,7 +901,7 @@
   },
   {
    "id": "another-sign-in-is-refused-too",
-   "about": "The service refuses every sign-in. The host may ask once more, and never a third time, although nothing was carried out.",
+   "about": "The service refuses every sign-in. The kind of `pay` permits a further invocation and names no number. So the host may ask once more, and never a third time, although nothing was carried out.",
    "rules": ["OG-033", "OG-035"],
    "documents": {
     "main": {
@@ -890,7 +913,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -932,7 +955,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -965,7 +988,7 @@
   },
   {
    "id": "another-sign-in-is-in-the-report",
-   "about": "`pay` succeeds with a second sign-in, and then `book` fails. The report counts one call of `pay`, and names the second invocation.",
+   "about": "`pay` succeeds with a second sign-in, and then `book` fails. The report counts one call of `pay`. `askedAgain` names the second invocation, for a runner that tells it.",
    "rules": ["OG-033", "OG-036"],
    "documents": {
     "main": {
@@ -977,7 +1000,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "book": "book"}, "edges": [["$input", "pay"], ["pay", "book"], ["book", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "book": {"operation": "book"}}, "edges": [["$input", "pay"], ["pay", "book"], ["book", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "book": {"operation": "book", "source": "remote", "data": "book"}
@@ -1022,7 +1045,7 @@
   },
   {
    "id": "no-other-sign-in-after-the-stop",
-   "about": "`check` fails while `pay` is still open, and `pay` is left to end. It ends in context required. Its kind would permit a further invocation, but the run has stopped, so nobody asks it again.",
+   "about": "`check` fails while `pay` is still open, and `pay` is left to end. It ends in context required. Its kind would permit a further invocation, but this run has stopped, so nobody asks it again.",
    "rules": ["OG-033"],
    "documents": {
     "main": {
@@ -1035,7 +1058,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"check": "check", "pay": "pay"},
+        "nodes": {"check": {"operation": "check"}, "pay": {"operation": "pay"}},
         "edges": [["$input", "check"], ["$input", "pay"], ["check", "$output"], ["pay", "$output"]]
        }
       },
@@ -1092,7 +1115,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"invoice": "invoice", "pay": "pay"},
+        "nodes": {"invoice": {"operation": "invoice"}, "pay": {"operation": "pay"}},
         "edges": [["$input", "invoice"], ["invoice", "pay"], ["pay", "$output"]]
        }
       },
@@ -1133,17 +1156,17 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"talk": "talk"}, "edges": [["$input", "talk"], ["talk", "$output"]]}
+       "data": {"nodes": {"talk": {"operation": "talk"}}, "edges": [["$input", "talk"], ["talk", "$output"]]}
       },
       "talk": {
        "operation": "talk",
        "source": "graphs",
-       "data": {"nodes": {"speak": "speak"}, "edges": [["$input", "speak"], ["speak", "$output"]]}
+       "data": {"nodes": {"speak": {"operation": "speak"}}, "edges": [["$input", "speak"], ["speak", "$output"]]}
       },
       "speak": {
        "operation": "speak",
        "source": "graphs",
-       "data": {"nodes": {"echo": "echo"}, "edges": [["$input", "echo"], ["echo", "$output"]]}
+       "data": {"nodes": {"echo": {"operation": "echo"}}, "edges": [["$input", "echo"], ["echo", "$output"]]}
       },
       "echo": {"operation": "echo", "source": "remote", "data": "echo"}
      }
@@ -1179,7 +1202,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -1227,7 +1250,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"check": "check"}, "edges": [["$input", "check"], ["check", "$output"]]}
+       "data": {"nodes": {"check": {"operation": "check"}}, "edges": [["$input", "check"], ["check", "$output"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"}
      }
@@ -1281,14 +1304,14 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"check": "check", "pay": "pay"},
+        "nodes": {"check": {"operation": "check"}, "pay": {"operation": "pay"}},
         "edges": [["$input", "check"], ["check", "$output"], ["check", "pay"]]
        }
       },
       "failing": {
        "operation": "failing",
        "source": "graphs",
-       "data": {"nodes": {"bad": "bad", "pay": "pay"}, "edges": [["$input", "bad"], ["bad", "$output"], ["bad", "pay"]]}
+       "data": {"nodes": {"bad": {"operation": "bad"}, "pay": {"operation": "pay"}}, "edges": [["$input", "bad"], ["bad", "$output"], ["bad", "pay"]]}
       },
       "check": {"operation": "check", "source": "remote", "data": "check"},
       "bad": {"operation": "bad", "source": "remote", "data": "bad"},
@@ -1335,6 +1358,7 @@
    "id": "begun-and-then-nothing",
    "about": "Status and headers are there, and then nothing comes any more. The kind says that `pay` gives one value. So the call still waits, and the host's limit ends the run.",
    "rules": ["OG-032", "OG-045"],
+   "tests": "pattern",
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -1345,7 +1369,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -1387,7 +1411,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "feed": "feed", "use": "use"},
+        "nodes": {"reserve": {"operation": "reserve"}, "feed": {"operation": "feed"}, "use": {"operation": "use"}},
         "edges": [["$input", "reserve"], ["reserve", "feed"], ["feed", "use"]]
        }
       },
@@ -1421,8 +1445,19 @@
       {
        "end": "success",
        "outputs": [],
-       "calls": {"reserve": [["x"]], "feed": [["reserved"]]},
-       "maybeCalls": ["use"],
+       "calls": {
+        "reserve": [["x"]],
+        "feed": [["reserved"]],
+        "use": [
+         [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+          41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+          61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+          81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100
+         ]
+        ]
+       },
        "effects": {"reserve": 1},
        "named": ["use"]
       }
@@ -1432,7 +1467,7 @@
   },
   {
    "id": "a-graph-in-another-document",
-   "about": "`main` and `shop` both have a dependency `bank`, and `main` reaches the graph `order` in `shop`. That graph uses only what the host chose and stored for `shop`. If that is missing, the bank and the sign-in of `main` never take its place.",
+   "about": "In both documents the host routes pay through that document’s bank consumption point. In main it routes order through shop. `main` and `shop` both have a dependency `bank`, and `main` reaches the graph `order` in `shop`. That graph uses only what the host chose and stored for `shop`. If that is missing, the bank and the sign-in of `main` never take its place.",
    "rules": ["OG-016", "OG-017", "OG-041"],
    "documents": {
     "main": {
@@ -1445,7 +1480,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"fee": {"dependency": "bank"}, "order": {"dependency": "shop"}},
+        "nodes": {"fee": {"operation": "pay"}, "order": {"operation": "order"}},
         "edges": [["$input", "fee"], ["fee", "order"], ["order", "$output"]]
        }
       }
@@ -1461,7 +1496,7 @@
       "order": {
        "operation": "order",
        "source": "graphs",
-       "data": {"nodes": {"pay": {"dependency": "bank"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       }
      },
      "dependencies": {"bank": {"operation": "pay"}}
@@ -1539,7 +1574,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"read": "read", "sum": "sum"}, "edges": [["$input", "read"], ["read", "$output"], ["read", "sum"]]}
+       "data": {"nodes": {"read": {"operation": "read"}, "sum": {"operation": "sum"}}, "edges": [["$input", "read"], ["read", "$output"], ["read", "sum"]]}
       },
       "read": {"operation": "read", "source": "remote", "data": "read"},
       "sum": {"operation": "sum", "source": "remote", "data": "sum"}

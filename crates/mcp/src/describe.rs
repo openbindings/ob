@@ -270,7 +270,7 @@ const BINDING_SCHEMA: &str = r##"{
   ],
   "properties": {
     "tool": {"type": "string", "minLength": 1, "description": "The tool's exact name."},
-    "request": {"type": "string", "minLength": 1, "not": {"pattern": "^notifications/"}, "description": "The exact method of an MCP request. initialize reads the result of opening the exchange and takes no input."},
+    "request": {"type": "string", "minLength": 1, "not": {"enum": ["notifications/cancelled", "notifications/initialized", "notifications/tasks/status", "notifications/message", "notifications/progress", "notifications/prompts/list_changed", "notifications/resources/list_changed", "notifications/resources/updated", "notifications/roots/list_changed", "notifications/tools/list_changed", "notifications/elicitation/complete", "notifications/subscriptions/acknowledged"]}, "description": "The exact method of an MCP request. initialize reads the result of opening the exchange and takes no input."},
     "notify": {"type": "string", "minLength": 1, "not": {"enum": ["notifications/cancelled", "notifications/initialized"]}, "description": "The exact method of an MCP notification."},
     "params": {"type": "object", "description": "Fixed parameters. No secret belongs here."},
     "input": {"description": "Where the operation's input value goes."},
@@ -390,7 +390,7 @@ fn description() -> Result<KindDescription, DescribeTrouble> {
         true,
     )?;
     let invoke = InvokeDescription::new(
-        "Starts the command that the source names, or contacts its address, and makes the bound request, such as a tool call. A source that describes a client works only in a host that a client has connected to, and any other host refuses it. Does not check a tool's result against its outputSchema: whoever wants that compares the output with the operation's own output schema. Unless the host keeps a session, a program is started for each call and ended afterwards. Refuses whatever a binding names in requires, methods that MCP does not define, the tasks extension, tasks at a client and custom transports. Of URI Templates it refuses a list with a length and, after + or #, a value that holds an escape already.",
+        "Starts the command that the source names, or contacts its address, and makes the bound request, such as a tool call. A source that describes a client works only in a host that a client has connected to, and any other host refuses it. Checks a successful tool's structuredContent against its outputSchema before selecting output when this invocation has already listed the tool under the same authorization for task negotiation or HTTP header correction. No extra listing is made. Without that schema, success does not establish that the tool met its advertised output contract. Checking the operation's output after projection can miss invalid tool data. Unless the host keeps a session, a program is started for each call and ended afterwards. Refuses whatever a binding names in requires, methods that MCP does not define, the tasks extension, tasks at a client and custom transports. Of URI Templates it refuses a list with a length and, after + or #, a value that holds an escape already.",
         true,
     )?;
     Ok(KindDescription::builder(

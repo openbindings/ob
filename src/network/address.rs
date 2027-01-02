@@ -7,18 +7,21 @@
 //! What counts is the address that is connected to. An address in a URL is judged
 //! before the request. A name is judged where it is resolved, by the resolver that
 //! the HTTP client connects with ([`Outside`]): the client gets only addresses that
-//! may be called, so no other answer for the name can come in between.
+//! may be called, so no other answer for the name can come in between. Before the first
+//! step of a graph ob also looks up the names that are known by then ([`Lookups`]).
 use super::proxy::Route;
 use reqwest::{
     Url,
     dns::{Addrs, Name, Resolve, Resolving},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+    time::Duration,
 };
+use tokio::time::Instant;
 
 /// Where an address leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +164,39 @@ impl HandedOut {
     }
 }
 
+/// Which names lead inside, for the steps of one graph: each is looked up once, and all
+/// of them in [`Self::LIMIT`] together. A step that connects later asks anew.
+#[derive(Default)]
+pub(crate) struct Lookups {
+    known: tokio::sync::Mutex<HashMap<(String, bool), bool>>,
+    until: OnceLock<Instant>,
+}
+impl Lookups {
+    const LIMIT: Duration = Duration::from_secs(5);
+    /// Whether a connection to `url` would be refused for its name. A name that gives no
+    /// answer in time is left to that connection.
+    pub(crate) async fn lead_inside(&self, from: &HandedOut, url: &Url) -> bool {
+        self.ask(url, from.is_at(url), from.resolver(url)).await
+    }
+    async fn ask(&self, url: &Url, own: bool, resolver: Outside) -> bool {
+        let Some(url::Host::Domain(host)) = url.host() else {
+            return false;
+        };
+        let mut known = self.known.lock().await;
+        if let Some(inside) = known.get(&(host.to_owned(), own)) {
+            return *inside;
+        }
+        let until = *self.until.get_or_init(|| Instant::now() + Self::LIMIT);
+        let inside = match host.parse() {
+            Ok(name) => tokio::time::timeout_at(until, resolver.resolve(name)).await,
+            Err(_) => return false,
+        };
+        let inside = matches!(inside, Ok(Err(why)) if why.is::<LeadsInside>());
+        known.insert((host.to_owned(), own), inside);
+        inside
+    }
+}
+
 /// Gives the HTTP client only the addresses of a name that may be called. The
 /// client does not ask it for an address that is written in the URL.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -204,6 +240,10 @@ impl Outside {
         #[cfg(test)]
         if name == "leads-here.test" {
             return Ok(vec![(Ipv4Addr::LOCALHOST, 0).into()]);
+        }
+        #[cfg(test)]
+        if name == "never-answers.test" {
+            std::future::pending::<()>().await;
         }
         // The client puts in the port of the URL.
         Ok(tokio::net::lookup_host((name, 0)).await?.collect())
@@ -414,6 +454,40 @@ mod tests {
         }
         assert!(resolved(Some("127.0.0.1"), &["10.0.0.5"]).await.is_err());
         assert!(resolved(Some("127.0.0.1"), &["::1"]).await.is_ok());
+    }
+
+    /// What cannot be known before the first step refuses nothing by itself.
+    #[tokio::test(start_paused = true)]
+    async fn a_name_is_looked_up_once_and_in_its_time() {
+        let to = |answers: &[&str]| Outside {
+            refused: Refused::default(),
+            but: None,
+            answers: Some(answers.iter().map(|ip| ip.parse().unwrap()).collect()),
+        };
+        let (inside, mixed) = (to(&["10.0.0.5"]), to(&["10.0.0.5", "1.1.1.1"]));
+        let names = Lookups::default();
+        let (a, b) = (url("http://a.example/"), url("http://b.example/"));
+        assert!(!names.ask(&b, false, mixed.clone()).await);
+        assert!(names.ask(&a, false, inside.clone()).await);
+        // It would have another answer now.
+        assert!(names.ask(&a, false, to(&["1.1.1.1"])).await);
+        assert!(!names.ask(&b, false, inside.clone()).await);
+        // Without an answer.
+        let unknown = url("http://unknown.invalid/");
+        assert!(!names.ask(&unknown, false, to(&[])).await);
+        // The last one has what is left of the time.
+        let begun = Instant::now();
+        let slow = Outside {
+            answers: None,
+            ..mixed
+        };
+        assert!(
+            !names
+                .ask(&url("http://never-answers.test/"), false, slow)
+                .await
+        );
+        let took = begun.elapsed().as_secs_f64() - Lookups::LIMIT.as_secs_f64();
+        assert!(took.abs() < 0.1, "{took}");
     }
 
     /// A service on this computer that counts its requests, and its port.

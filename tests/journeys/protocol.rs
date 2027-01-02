@@ -141,7 +141,7 @@ fn selection_explains_why_no_binding_can_be_called() {
     sole.says(&[
         "read has no binding this ob can invoke",
         "read.kiln",
-        "input is not a JSONata expression (OA31-024)",
+        "embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)",
         &format!("ob source pull {DOC} kiln --check"),
     ]);
     assert_eq!(sole.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
@@ -153,7 +153,7 @@ fn selection_explains_why_no_binding_can_be_called() {
     refused.says(&[
         "read has no binding this ob can invoke",
         "ERR_BINDING_NOT_FOUND",
-        "input is not a JSONata expression (OA31-024)",
+        "embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)",
         "this ob cannot invoke second, whose kind is example.unknown",
     ]);
     assert!(!refused.err.contains("using binding"));
@@ -177,7 +177,7 @@ fn selection_explains_why_no_binding_can_be_called() {
         for key in ["read.kiln", "second"] {
             assert!(report["details"].as_array().unwrap().iter().any(|line| {
                 let line = line.as_str().unwrap();
-                line.contains(key) && line.contains("input is not a JSONata expression (OA31-024)")
+                line.contains(key) && line.contains("embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)")
             }));
         }
         result.says(&[&format!("ob source pull {DOC} kiln --check")]);
@@ -232,7 +232,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
     doc["bindings"]["unusable"]["data"]["input"] = json!("$ +");
     doc["bindings"]["backup"] = doc["bindings"]["second.kiln"].clone();
     doc["bindings"]["backup"]["operation"] = json!("read");
-    doc["bindings"]["read.kiln"]["data"]["input"] = json!("{}");
+    doc["bindings"]["read.kiln"]["data"]["input"] = json!({});
     j.file(DOC, doc.to_string());
 
     let flags = [
@@ -251,7 +251,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         result.says(&[
             "using binding read.kiln",
             "foreign, whose kind is example.unknown",
-            "unusable: The binding data is not valid: input is not a JSONata expression",
+            "binding unusable's data does not satisfy its kind's schema: The binding data is not valid: embedded expressions are retired. Use native placement or an ordinary operation",
             r#"Correct binding data at "/input"."#,
         ]);
         assert!(result.err.find("foreign").unwrap() < result.err.find("unusable").unwrap());
@@ -263,7 +263,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         &["--binding", "backup", "--binding", "read.kiln"],
         0,
     );
-    // Both the expression and the ordinary binding participate in selection.
+    // Both callable native bindings participate in selection.
     let choice = call(&j, "read", &["--preflight", "-Fjson"], 3);
     let report: serde_json::Value =
         serde_json::from_str(choice.err.lines().last().unwrap()).unwrap();
@@ -278,7 +278,7 @@ fn ordered_bindings_skip_unusable_candidates_before_dispatch() {
         let failed = call(&j, "read", &[selector, &["--frames", "-Fjson"]].concat(), 2);
         assert_eq!(failed.json()["error"]["code"], "ERR_BINDING_NOT_FOUND");
         assert!(failed.json().get("binding").is_none());
-        failed.says(&["unusable", "input is not a JSONata expression (OA31-024)"]);
+        failed.says(&["unusable", "embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)"]);
         assert_eq!(failed.err.contains("example.unknown"), selector.len() == 4);
     }
     j.finish();
@@ -1025,6 +1025,15 @@ fn a_script_reads_the_last_error_line_and_keeps_the_frame_stream() {
     doc["sources"]["kiln"]["data"]["document"]["servers"] = json!([{"url":offline}]);
     doc["sources"]["kiln"]["data"]["document"]["security"] = json!([]);
     j.file(DOC, doc.to_string());
+    // The stored server still overrides the description. The new anonymous
+    // operation must send no key there, despite the stored security choice.
+    host.expect(Wire::new("GET", "/read", "*/*"), Reply::new(204, ""));
+    call(&j, "read", &[], 0).says(&[
+        "the security choice stored for source kiln",
+        "this operation does not offer it",
+    ]);
+    // Exercise the description's unreachable server without that override.
+    j.run(&["context", "remove", DOC, "kiln"], 0);
     let result = call(&j, "read", &["--timeout", "3s", "-Fjson"], 2);
     let report: serde_json::Value =
         serde_json::from_str(result.err.lines().last().unwrap()).unwrap();
@@ -1480,7 +1489,7 @@ fn respond_to_a_call() {
     doc["bindings"]["unsupported"] = doc["bindings"]["read.kiln"].clone();
     doc["bindings"]["unsupported"]["data"]["input"] = json!("$ +");
     j.file(DOC, doc.to_string());
-    let selection = "using binding read.kiln; this ob cannot invoke unsupported: The binding data is not valid: input is not a JSONata expression";
+    let selection = "using binding read.kiln; binding unsupported's data does not satisfy its kind's schema: The binding data is not valid: embedded expressions are retired. Use native placement or an ordinary operation";
     let preflight = call(&j, "read", &["--preflight"], 0);
     preflight.says(&[selection]);
     service.expect(get(), json_reply(&json!({"level":1})));
@@ -1493,7 +1502,7 @@ fn respond_to_a_call() {
             "1 binding this ob can invoke",
             "select it with --binding",
             "unsupported",
-            "input is not a JSONata expression (OA31-024)",
+            "embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)",
         ]);
         choice.says(&["this ob can invoke through source kiln"]);
         let report: serde_json::Value =
@@ -1507,7 +1516,7 @@ fn respond_to_a_call() {
     }
     let other = call(&j, "read", &["--binding", "head.kiln", "-Fjson"], 2);
     other.says(&[
-        "input is not a JSONata expression (OA31-024)",
+        "embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)",
         "--binding read.kiln",
     ]);
     assert!(!other.err.contains("--binding unsupported"));
@@ -1541,7 +1550,7 @@ fn respond_to_a_call() {
     assert_eq!(error["candidates"], json!(["fallback"]));
     timed.says(&[
         "--binding fallback",
-        "input is not a JSONata expression (OA31-024)",
+        "embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)",
     ]);
     timed.says(&[
         "; each attempt asked for no change or was rejected",
@@ -2756,11 +2765,27 @@ fn empty_text_can_be_retained_or_discarded() {
     reply();
     assert_eq!(call(&j, "read", &[], 0).json(), json!(""));
     let mut doc = j.obi();
-    doc["operations"]["read"]["output"] = json!(false);
+    // First verify that the old inline expression sends nothing.
     doc["bindings"]["read.kiln"]["data"]["output"] = json!("()");
     j.file(DOC, doc.to_string());
+    call(&j, "read", &[], 2).says(&["ERR_BINDING_NOT_FOUND", "embedded expressions are retired"]);
+    doc["bindings"]["read.kiln"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("output");
+    doc["sources"]["calculation"] = json!({"kind":"local.jsonata.r2"});
+    doc["sources"]["flow"] = json!({"kind":"local.operation-graph.r1"});
+    doc["operations"]["discard"] = json!({"output":false});
+    doc["operations"]["silent"] = json!({"output":false});
+    doc["bindings"]["discard.calc"] = json!({"source":"calculation","operation":"discard",
+        "data":"$type($) = 'string' and $ = '' ? missing : $error('expected empty text')"});
+    doc["bindings"]["silent.flow"] = json!({"source":"flow","operation":"silent","data":{
+        "nodes":{"read":{"operation":"read"},"discard":{"operation":"discard"}},
+        "edges":[["$input","read"],["read","discard"],["discard","$output"]]
+    }});
+    j.file(DOC, doc.to_string());
     reply();
-    let discarded = call(&j, "read", &["--frames"], 0);
+    let discarded = call(&j, "silent", &["--frames"], 0);
     assert!(discarded.out.contains(r#""kind":"complete""#));
     assert!(!discarded.out.contains(r#""kind":"output""#));
     assert!(

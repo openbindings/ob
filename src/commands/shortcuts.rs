@@ -120,9 +120,8 @@ any folder what ob <obi> does here.
 
 A word is up to 64 lowercase letters, digits and hyphens, and starts with a
 letter. It can be no command of ob, no word that ob keeps for itself, no help
-topic, and not the first word of a command that you gave to a registered
-interface. A word that already stands for something else is refused: ob says
-for what, and how to free it.
+topic or a word that another shortcut uses for a different location.
+If a shortcut is already taken, ob says where it leads and how to free it.
 
 ob saves the full path of a file. It keeps a link in that path, so a shortcut
 follows a link that you point elsewhere, as the path itself does. If you move

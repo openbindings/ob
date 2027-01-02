@@ -154,10 +154,8 @@ default context. A setting for one command ends with that command.
 Keep the same OB_PROFILE and OB_CONFIG_DIR for follow-up commands.
 
 Profiles share files, shortcuts, delegate registrations and client IDs.
-Anyone running ob as you can select any of your profiles. Calling an
-interface: name (including interface:runtime) or changing an interface
-registration requires the default profile. Source edits can make records
-stale in any profile. ob changes records only in the selected one.
+Anyone running ob as you can select any of your profiles. Source edits
+can make records stale in any profile. ob changes only the selected profile.
 
 To preview clearing context, use the source key from ob context list.
 For example, if the key is httpApi, run
@@ -379,10 +377,11 @@ context the same way.
 
 STALE is yes when the document or source is gone or the source's kind or
 data changed. It is no when the record still matches, and not checked for a
-URL or a document ob cannot read. A hint shows how to remove a stale
-record or preview its removal. Keep OB_PROFILE and OB_CONFIG_DIR the
-same when following a hint. With -F json, stale is true or false, or
-absent when not checked. A record with no members shows - for them.
+URL or a document ob cannot read. If only choices are stale, it names their
+operations, which are gone (staleChoices in JSON). A hint shows how to
+remove a stale record or preview its removal. Keep OB_PROFILE and
+OB_CONFIG_DIR the same when following a hint. With -F json, stale is true or
+false, or absent when not checked. A record with no members shows - for them.
 A warning names any record ob cannot read and says what to do about it.
 ob lists the others.
 
@@ -523,7 +522,7 @@ Other kinds come through delegates.
 See 'ob help kind-support' for providers, kind descriptions and reports.
 
 Arguments:
-  <kind>    An exact kind, such as local.openapi-3.1.r3; without one, ob
+  <kind>    An exact kind, such as local.openapi-3.1.r4; without one, ob
             lists the kinds it supports
 
 Options:
@@ -535,10 +534,10 @@ Examples:
   ob kind
 
   # A built-in kind (a preview): what it reads, does and stores
-  ob kind local.openapi-3.1.r3
+  ob kind local.openapi-3.1.r4
 
   # Its source-data schema, which ob source add prompts from
-  ob kind local.openapi-3.1.r3 -F json | jq .sourceData
+  ob kind local.openapi-3.1.r4 -F json | jq .sourceData
 
   # The kinds ob can invoke, for a script
   ob kind -F json | jq -r \
@@ -702,9 +701,8 @@ Usage: ob delegate remove <id>
 
 Remove a registered delegate. ob stops using it for every job and
 deletes its copy of the delegate's OBI and its preferences. An ID that
-no registration has is already absent: ob says so and exits 0, as the
-Delegate Manager's own operation does, so a script that removes what it
-registered can run twice.
+no registration has is already absent. ob says so and exits 0. A
+script that removes what it registered can run twice.
 
 Arguments:
   <id>    The registration's ID, as ob delegate list shows it

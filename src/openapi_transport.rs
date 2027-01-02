@@ -207,6 +207,15 @@ impl Native {
             // Proceed with the call even when the diagnostic stream has closed.
             let _ = writeln!(crate::output::stderr(), "{line}");
         }
+        // Only the host knows whether the person would repeat a graph.
+        // A safe method here says nothing about its other steps.
+        let repeat = if crate::run::Run::here().step().is_none() {
+            crate::kinds::openapi_repeat_hint(&request)
+        } else if crate::kinds::safe_openapi_method(request.operation().method().as_str()) {
+            "This HTTP request asked for no change. Other steps may have acted. Check their effects before repeating the graph."
+        } else {
+            "This HTTP request and other steps may have taken effect. Check their effects before repeating the graph."
+        };
         let started = std::time::Instant::now();
         let (outcome, dispatched) = match client {
             Ok((client, names)) => {
@@ -219,7 +228,7 @@ impl Native {
                     &shown_origin,
                     &masked,
                     crate::kinds::safe_openapi_method(method.as_str()),
-                    Some(crate::kinds::openapi_repeat_hint(&request)),
+                    Some(repeat),
                     {
                         let progress = Rc::clone(&progress);
                         move || {
@@ -293,7 +302,7 @@ impl Native {
             report.invalid_content_coding();
         }
         Exchange::record_request(hop, masked);
-        Exchange::observe_native_openapi_response(&request, &outcome, invalid_gzip);
+        Exchange::observe_native_openapi_response(&request, &outcome, invalid_gzip, repeat);
         outcome
     }
 }
@@ -1234,7 +1243,12 @@ mod tests {
                         &url[url::Position::BeforePath..url::Position::AfterQuery],
                     ),
                 );
-                Exchange::observe_native_openapi_response(&request, &outcome, false);
+                Exchange::observe_native_openapi_response(
+                    &request,
+                    &outcome,
+                    false,
+                    crate::kinds::openapi_repeat_hint(&request),
+                );
                 outcome
             })
         }

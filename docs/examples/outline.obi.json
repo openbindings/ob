@@ -4,61 +4,207 @@
   "operations": {
     "outline": {
       "description": "The operations of an OBI, in the order of the alphabet.",
-      "input": { "$ref": "#/schemas/File" }
+      "input": {
+        "$ref": "#/schemas/File"
+      }
     },
     "operationsOf": {
       "description": "The operations of an OBI, one on each line.",
-      "input": { "$ref": "#/schemas/File" },
-      "output": { "type": "string" }
+      "input": {
+        "$ref": "#/schemas/File"
+      },
+      "output": {
+        "type": "string"
+      }
     },
     "inOrder": {
       "description": "These lines, in the order of the alphabet.",
-      "input": { "type": "string" }
+      "input": {
+        "type": "string"
+      }
+    },
+    "readDocument": {
+      "input": {
+        "$ref": "#/schemas/File"
+      },
+      "output": {}
+    },
+    "operationLines": {
+      "input": {},
+      "output": {
+        "type": "string"
+      }
+    },
+    "sortLines": {
+      "input": {
+        "type": "string"
+      },
+      "output": {
+        "type": "string"
+      }
+    },
+    "splitLines": {
+      "input": {
+        "type": "string"
+      }
     }
   },
   "schemas": {
     "File": {
       "type": "object",
-      "properties": { "file": { "type": "string" } },
-      "required": ["file"]
+      "properties": {
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file"
+      ]
     }
   },
   "sources": {
     "ob": {
-      "kind": "local.usage-7.7.r1",
-      "data": { "document": "bin \"ob\"\ncmd \"show\" {\n  flag \"--format <format>\"\n  arg \"<file>\"\n}\n" }
+      "kind": "local.usage-7.7.r2",
+      "data": {
+        "document": "bin \"ob\"\ncmd \"show\" {\n  flag \"--format <format>\"\n  arg \"<file>\"\n}\n"
+      }
     },
     "sort": {
-      "kind": "local.usage-7.7.r1",
-      "data": { "document": "bin \"sort\"\n" }
+      "kind": "local.usage-7.7.r2",
+      "data": {
+        "document": "bin \"sort\"\n"
+      }
     },
-    "graphs": { "kind": "local.operation-graph.r1" }
+    "graphs": {
+      "kind": "local.operation-graph.r1"
+    },
+    "expressions": {
+      "kind": "local.jsonata.r2"
+    }
   },
   "bindings": {
     "outline.graph": {
       "operation": "outline",
       "source": "graphs",
       "data": {
-        "nodes": { "read": "operationsOf", "sort": "inOrder" },
-        "edges": [["$input", "read"], ["read", "sort"], ["sort", "$output"]]
+        "nodes": {
+          "read": {
+            "operation": "operationsOf"
+          },
+          "sort": {
+            "operation": "inOrder"
+          }
+        },
+        "edges": [
+          [
+            "$input",
+            "read"
+          ],
+          [
+            "read",
+            "sort"
+          ],
+          [
+            "sort",
+            "$output"
+          ]
+        ]
       }
     },
-    "operationsOf.ob": {
-      "operation": "operationsOf",
+    "readDocument.cli": {
+      "operation": "readDocument",
       "source": "ob",
       "data": {
         "command": "show",
-        "input": { "flags": { "format": { "const": "json" } }, "args": { "file": "file" } },
-        "stdoutFraming": "json",
-        "output": "$join($keys(operations), '\\n')"
+        "input": {
+          "flags": {
+            "format": {
+              "const": "json"
+            }
+          },
+          "args": {
+            "file": "file"
+          }
+        },
+        "stdoutFraming": "json"
       }
     },
-    "inOrder.sort": {
-      "operation": "inOrder",
+    "operationLines.calculation": {
+      "operation": "operationLines",
+      "source": "expressions",
+      "data": "$join($keys(operations), '\\n')"
+    },
+    "operationsOf.graph": {
+      "operation": "operationsOf",
+      "source": "graphs",
+      "data": {
+        "nodes": {
+          "run": {
+            "operation": "readDocument"
+          },
+          "read": {
+            "operation": "operationLines"
+          }
+        },
+        "edges": [
+          [
+            "$input",
+            "run"
+          ],
+          [
+            "run",
+            "read"
+          ],
+          [
+            "read",
+            "$output"
+          ]
+        ]
+      }
+    },
+    "sortLines.cli": {
+      "operation": "sortLines",
       "source": "sort",
       "data": {
-        "input": "{'stdin': $}",
-        "output": "[$split($, '\\n')[$ != '']]"
+        "input": {
+          "stdin": {
+            "whole": true,
+            "required": true
+          }
+        }
+      }
+    },
+    "splitLines.calculation": {
+      "operation": "splitLines",
+      "source": "expressions",
+      "data": "[$split($, '\\n')[$ != '']]"
+    },
+    "inOrder.graph": {
+      "operation": "inOrder",
+      "source": "graphs",
+      "data": {
+        "nodes": {
+          "run": {
+            "operation": "sortLines"
+          },
+          "read": {
+            "operation": "splitLines"
+          }
+        },
+        "edges": [
+          [
+            "$input",
+            "run"
+          ],
+          [
+            "run",
+            "read"
+          ],
+          [
+            "read",
+            "$output"
+          ]
+        ]
       }
     }
   }

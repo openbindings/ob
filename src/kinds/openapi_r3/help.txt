@@ -1,9 +1,7 @@
-The built-in OpenAPI kinds
-
-These kinds call HTTP APIs described in OpenAPI {editions}.
-The client reads descriptions nested at most 128 levels deep. Swagger 2.0 gets
-local.openapi-2.0.r3, and OpenAPI 3.2 gets local.openapi-3.2.r4.
-A refresh moves a source from 3.2, or to or from 2.0, only by --kind.
+OpenAPI {editions} in ob
+Up to 128 levels deep. Swagger 2.0 uses local.openapi-2.0.r4.
+OpenAPI 3.2 uses local.openapi-3.2.r5.
+Use --kind to move from 3.2 or to or from 2.0 on refresh.
 
 Credentials
 ob invoke <obi> <operation> --preflight --no-input shows any challenge. It does
@@ -100,10 +98,11 @@ Under OpenAPI 3.2, a 2xx NDJSON, JSON Lines or JSON text sequence gives one
 value per record as it arrives, and an event stream one per event. For the same
 in other editions, set "responseRecords":true and responseMedia in the binding's
 data, and make the operation's output describe one record. An event is an object
-with its text in data. "output":"$json(data)" gives the JSON in that text, and
-"output":"data = '[DONE]' ? () : $json(data)" also skips a last [DONE].
-A malformed record or mapping error ends the call, and earlier values remain.
-The failure member sees a non-2xx response whole.
+with its text in data. "output":{"pointer":"/data"} selects that text.
+A marker such as [DONE] is still text. Use a separate operation to
+interpret it. A malformed record or selection error ends the call.
+Earlier values and their effects remain. A failure list admits the
+specified statuses as answers. Check the outcome before trying again.
 Pull leaves responseMedia unset if every possible success has the same schema
 and is read the same way, counting default if it covers an unlisted 2xx. If the
 only possible success offers JPEG and PNG, both can yield Base64. An authored

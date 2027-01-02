@@ -234,6 +234,7 @@ pub(crate) fn either_programs() -> RunsPrograms {
                 in_memory: Err("it is another program".into()),
             })
         }),
+        static_check: None,
         plan_reads_input: false,
     }
 }
@@ -583,6 +584,7 @@ impl BindingInvoker for Fixture {
             }
             match mode.as_str() {
                 "region"
+                | "region-long"
                 | "region-unstored"
                 | "region-unstored-fail"
                 | "region-unstored-more"
@@ -594,9 +596,15 @@ impl BindingInvoker for Fixture {
                     else {
                         return Err(InvocationError::challenge(region()));
                     };
+                    // More than a pipe holds.
+                    if mode == "region-long" {
+                        dispatch();
+                        io.send(output(&format!("\"{}\"", "x".repeat(1 << 20))))
+                            .await?;
+                    }
                     // The request goes out, and then the answer cannot be stored.
                     #[cfg(unix)]
-                    if mode != "region" {
+                    if mode.starts_with("region-unstored") {
                         use std::os::unix::fs::PermissionsExt;
                         dispatch();
                         let store = std::path::Path::new(&std::env::var("OB_CONFIG_DIR").unwrap())

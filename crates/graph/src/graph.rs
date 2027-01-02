@@ -3,24 +3,40 @@ use crate::{INPUT, OUTPUT};
 use openbindings::{JsonKind, JsonMember, JsonRef};
 use std::collections::{HashMap, HashSet};
 
-/// What a node calls.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Names {
-    /// The key of an operation of the graph's document.
-    Operation(String),
-    /// The key of a dependency of that document.
-    Dependency(String),
+/// Which values belong to the same invocation of a receiving node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Distribution {
+    #[default]
+    Corresponding,
+    Independent,
+    Shared,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub name: String,
-    pub names: Names,
+    /// The key of an operation of the graph document.
+    pub operation: String,
+    pub distribution: Distribution,
     /// The nodes that its output leads to.
     pub feeds: Vec<usize>,
     /// Whether its output is output of the graph.
     pub answers: bool,
     /// Whether another node feeds it, and not the caller alone.
     pub fed_by_node: bool,
+}
+impl Node {
+    /// OG-026. Caller-only corresponding and shared entries run on clean
+    /// empty input. An independent call always needs an occurrence.
+    pub(crate) fn called_on_empty(&self) -> bool {
+        !self.fed_by_node && !self.independent()
+    }
+    pub fn shared(&self) -> bool {
+        self.distribution == Distribution::Shared
+    }
+    pub fn independent(&self) -> bool {
+        self.distribution == Distribution::Independent
+    }
 }
 /// A valid graph. Whether its operations exist is for [`crate::look`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,8 +47,6 @@ pub struct Graph {
     pub first: Vec<usize>,
     /// Whether the input is also output as it is.
     pub passes: bool,
-    /// Whether it runs once for each input value.
-    pub each: bool,
     /// The nodes, each after all that lead to it.
     pub(crate) order: Vec<usize>,
 }
@@ -47,18 +61,15 @@ impl Graph {
         let Some(members) = data.and_then(JsonRef::members) else {
             return Err("the binding's data is not an object with nodes and edges".into());
         };
-        let (mut nodes, mut edges, mut each) = (None, None, false);
+        let (mut nodes, mut edges) = (None, None);
         for member in members {
             match member.name.as_str().as_deref() {
                 Some("nodes") => nodes = Some(member.value),
                 Some("edges") => edges = Some(member.value),
-                Some("each") => {
-                    each = (member.value.as_bool()).ok_or("each is not true or false")?;
-                }
                 _ if is_extension(&member) => {}
                 _ => {
                     let name = member.name.text();
-                    return Err(format!("a graph has nodes, edges and each, and no {name}"));
+                    return Err(format!("a graph has nodes and edges, and no {name}"));
                 }
             }
         }
@@ -69,7 +80,6 @@ impl Graph {
             nodes: read_nodes(nodes)?,
             first: Vec::new(),
             passes: false,
-            each,
             order: Vec::new(),
         };
         let led_to = graph.connect(edges)?;
@@ -157,6 +167,38 @@ fn is_extension(member: &JsonMember<'_>) -> bool {
     (member.name.as_str()).is_some_and(|name| name.starts_with("x-"))
 }
 
+/// What a node names and which values it groups together.
+fn read_node(value: JsonRef<'_>) -> Result<(String, Distribution)> {
+    let neither = "is not an object with an operation key";
+    let (mut names, mut distribution) = (None, Distribution::default());
+    for member in value.members().ok_or(neither)? {
+        let text = member.value.as_str().map(|text| text.into_owned());
+        let named = match member.name.as_str().as_deref() {
+            Some("operation") => text.filter(|key| !key.is_empty()),
+            Some("inputValueDistribution") => {
+                distribution = match text.as_deref() {
+                    Some("shared") => Distribution::Shared,
+                    Some("independent") => Distribution::Independent,
+                    Some("corresponding") => Distribution::Corresponding,
+                    _ => return Err("has an invalid inputValueDistribution. Use corresponding, independent or shared".into()),
+                };
+                continue;
+            }
+            _ if is_extension(&member) => continue,
+            _ => {
+                let name = member.name.text();
+                return Err(format!(
+                    "has operation and inputValueDistribution, and no {name}"
+                ));
+            }
+        };
+        if names.replace(named.ok_or(neither)?).is_some() {
+            return Err("has operation twice".into());
+        }
+    }
+    Ok((names.ok_or(neither)?, distribution))
+}
+
 fn read_nodes(nodes: JsonRef<'_>) -> Result<Vec<Node>> {
     let members = nodes.members().ok_or("nodes is not an object")?;
     let mut names = HashSet::new();
@@ -169,24 +211,12 @@ fn read_nodes(nodes: JsonRef<'_>) -> Result<Vec<Node>> {
         if !names.insert(name.clone().into_owned()) {
             return Err(format!("node {name:?} is there twice"));
         }
-        let value = member.value;
-        let dependency = || {
-            let known = value.members()?.filter(|member| !is_extension(member));
-            let only = known.count() == 1;
-            value.get("dependency").filter(|_| only)?.as_str()
-        };
-        let names = match (value.as_str(), dependency()) {
-            (Some(key), _) => Names::Operation(key.into_owned()),
-            (None, Some(key)) => Names::Dependency(key.into_owned()),
-            (None, None) => {
-                return Err(format!(
-                    "node {name:?} is neither an operation's key nor {{\"dependency\": KEY}}"
-                ));
-            }
-        };
+        let (operation, distribution) =
+            read_node(member.value).map_err(|why| format!("node {name:?} {why}"))?;
         read.push(Node {
             name: name.into_owned(),
-            names,
+            operation,
+            distribution,
             feeds: Vec::new(),
             answers: false,
             fed_by_node: false,

@@ -7,7 +7,7 @@ use openbindings_cli::kinds::LITERAL_KIND;
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
-    net::TcpListener,
+    net::{IpAddr, Ipv4Addr, TcpListener, ToSocketAddrs},
     sync::{Arc, Mutex},
     thread,
 };
@@ -58,7 +58,8 @@ impl Place {
                 let _ = stream.read_exact(&mut vec![0; length.unwrap_or(0)]);
                 let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
                 let held = its.holds.lock().unwrap().clone();
-                let held = held.into_iter().find(|(at, _)| *at == path);
+                // A publisher can replace a document at the same address.
+                let held = held.into_iter().rev().find(|(at, _)| *at == path);
                 let (status, place, body) = match held.map(|(_, held)| held) {
                     Some(Holds::Json(text)) => ("200 OK", String::new(), text),
                     Some(Holds::Moved(to)) => {
@@ -108,7 +109,7 @@ fn interface(operations: &[(&str, &str)]) -> Value {
         let answers = json!({"200": {"description": "Done", "content": {"application/json": {"schema": {}}}}});
         let path = format!("/{name}");
         all["operations"][*name] = json!({});
-        all["sources"][*name] = json!({"kind": "local.openapi-3.1.r3", "data": {"document": {
+        all["sources"][*name] = json!({"kind": "local.openapi-3.1.r4", "data": {"document": {
             "openapi": "3.1.0", "info": {"title": "T", "version": "1"},
             "servers": [{"url": server}],
             "paths": {(&path): {"get": {"responses": answers}}}
@@ -130,7 +131,8 @@ fn refuses(end: &End, address: &str, what: &str) {
     for part in [what, RULE, &format!("\nhint: ob get {address} saves ")] {
         assert!(end.err.contains(part), "{part}: {end:?}");
     }
-    assert!(UNDONE.iter().any(|it| end.err.contains(it)), "{end:?}");
+    let undone = UNDONE[usize::from(what.contains(" runs a program "))];
+    assert!(end.err.contains(undone), "{end:?}");
 }
 /// The same with this as standard input.
 fn given(desk: &Desk, words: &[&str], input: &str) -> End {
@@ -169,7 +171,7 @@ fn with_graph(mut interface: Value, first: &str, second: &str) -> Value {
     interface["operations"]["all"] = json!({});
     interface["sources"]["graphs"] = json!({"kind": "local.operation-graph.r1"});
     interface["bindings"]["all.graph"] = json!({"operation": "all", "source": "graphs", "data": {
-        "nodes": {"a": first, "b": second},
+        "nodes": {"a": {"operation": first}, "b": {"operation": second}},
         "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
     }});
     interface
@@ -482,23 +484,34 @@ fn a_redirect_of_a_call_is_not_followed_to_another_port_here() {
     assert_eq!(other.seen(), ["/secret"]);
 }
 
-/// The name of this computer, where it leads to the loopback address too, as on macOS.
-fn name_that_leads_here() -> Option<String> {
-    use std::net::{Ipv4Addr, ToSocketAddrs};
-    let name = std::process::Command::new("hostname").output().ok()?;
-    let name = String::from_utf8(name.stdout).unwrap();
-    let name = name.trim().to_ascii_lowercase();
-    let mut leads = (&*name, 0).to_socket_addrs().into_iter().flatten();
-    if name == "localhost" || !leads.any(|to| to.ip() == Ipv4Addr::LOCALHOST) {
-        eprintln!("not tested: the name of this computer does not lead to 127.0.0.1");
-        return None;
+/// A name that leads inside: that of this computer, as on macOS, or one that the hosts
+/// file has.
+fn name_that_leads_inside() -> Option<String> {
+    let own = std::process::Command::new("hostname").output().ok()?;
+    let own = String::from_utf8(own.stdout).unwrap().trim().to_owned();
+    if own != "localhost" && leads_to(&own, |ip| ip.is_loopback()) {
+        return Some(own.to_ascii_lowercase());
     }
-    Some(name)
+    let mut others = ["broadcasthost", "ip6-allnodes"].into_iter();
+    let found = others.find(|name| {
+        leads_to(name, |ip| match ip {
+            IpAddr::V4(ip) => ip.is_broadcast(),
+            IpAddr::V6(ip) => ip.is_multicast(),
+        })
+    });
+    if found.is_none() {
+        eprintln!("not tested: this computer knows no name that leads inside");
+    }
+    found.map(str::to_owned)
+}
+fn leads_to(name: &str, there: impl Fn(IpAddr) -> bool) -> bool {
+    let mut found = (name, 0).to_socket_addrs().into_iter().flatten();
+    found.any(|to| there(to.ip()))
 }
 /// The document shows nothing of where a name leads: only the connection can tell.
 #[test]
-fn a_name_that_leads_here_is_refused_when_ob_connects() {
-    let Some(name) = name_that_leads_here() else {
+fn a_name_that_leads_inside_is_refused_when_ob_connects() {
+    let Some(name) = name_that_leads_inside() else {
         return;
     };
     let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
@@ -515,6 +528,10 @@ fn a_name_that_leads_here_is_refused_when_ob_connects() {
     assert_ne!(end.code, Some(0), "{end:?}");
     assert!(end.err.contains("ob stopped the redirect to"), "{end:?}");
     assert_eq!(other.seen(), [""; 0]);
+    // The service listens there only.
+    if !leads_to(&name, |ip| ip == Ipv4Addr::LOCALHOST) {
+        return;
+    }
     desk.done(&["get", &address, "mine.obi.json"]);
     for name in ["list", "moved"] {
         assert_eq!(desk.done(&["invoke", "mine.obi.json", name]), ANSWER);
@@ -522,10 +539,11 @@ fn a_name_that_leads_here_is_refused_when_ob_connects() {
     assert_eq!(other.seen(), ["/list", "/moved"]);
 }
 
-/// Then a part of the call has acted already, and ob does not say otherwise.
+/// ob looks up the names that it knows before the first step. Where a redirect leads shows
+/// later. Then a part of the call has acted already, and ob does not say otherwise.
 #[test]
-fn a_name_that_leads_here_can_show_after_something_was_sent() {
-    let Some(name) = name_that_leads_here() else {
+fn a_name_that_leads_inside_stops_a_graph_before_its_first_step() {
+    let Some(name) = name_that_leads_inside() else {
         return;
     };
     let (desk, giver, other) = (Desk::new(), Place::new(), Place::new());
@@ -537,19 +555,30 @@ fn a_name_that_leads_here_can_show_after_something_was_sent() {
     ]);
     posts(&mut all, "make");
     posts(&mut all, "moved");
-    let address = giver.hands_out(&with_graph(all, "make", "list"));
+    let address = giver.hands_out(&with_graph(all.clone(), "make", "list"));
     // Another body would need a yes at a terminal first.
     giver.holds("/moved", Holds::Moved(format!("{named}/moved")));
     let input = ["--input", r#"{"body":{}}"#];
+    for more in [&[][..], &["--preflight"]] {
+        let end = desk.run(&[&["invoke", &address, "all"][..], &input, more].concat());
+        assert_eq!(end.code, Some(3), "{end:?}");
+        assert_eq!(giver.seen(), ["/obi.json"], "{end:?}");
+        for part in [
+            &format!("the call goes to {named}, an address that"),
+            "This request was not sent",
+            &format!("ob get {address} saves "),
+            "What is stored in context for the address does not go with it",
+        ] {
+            assert!(end.err.contains(part), "{part}: {end:?}");
+        }
+    }
+    let address = giver.hands_out(&with_graph(all, "make", "moved"));
     let end = desk.run(&[&["invoke", &address, "all"][..], &input].concat());
     assert_ne!(end.code, Some(0), "{end:?}");
-    assert_eq!(giver.seen(), ["/obi.json", "/make"], "{end:?}");
+    assert_eq!(giver.seen(), ["/obi.json", "/make", "/moved"], "{end:?}");
     for part in [
         "the call may have taken effect",
-        &format!("the call goes to {named}, an address that"),
-        "This request was not sent",
         &format!("ob get {address} saves "),
-        "What is stored in context for the address does not go with it",
     ] {
         assert!(end.err.contains(part), "{part}: {end:?}");
     }
@@ -576,7 +605,7 @@ fn tool(desk: &Desk) -> Value {
         "noter",
         "#!/bin/sh\necho ran >> \"$(dirname \"$0\")/log\"\necho '\"noted\"'\n",
     );
-    json!({"kind": "local.usage-7.7.r1", "data": {"document": "bin \"noter\"\ncmd \"note\" { }\n"}})
+    json!({"kind": "local.usage-7.7.r2", "data": {"document": "bin \"noter\"\ncmd \"note\" { }\n"}})
 }
 fn with_note(mut interface: Value, tool: Value) -> Value {
     interface["operations"]["note"] = json!({});
@@ -627,7 +656,7 @@ fn a_fixed_answer_comes_from_an_address() {
     all["bindings"] = json!({
         "hours.fixed": {"operation": "hours", "source": "fixed", "data": "9:00"},
         "all.graph": {"operation": "all", "source": "graphs", "data": {
-            "nodes": {"a": "hours"}, "edges": [["$input", "a"], ["a", "$output"]]
+            "nodes": {"a": {"operation": "hours"}}, "edges": [["$input", "a"], ["a", "$output"]]
         }}
     });
     let address = giver.hands_out(&all);
@@ -642,8 +671,7 @@ fn a_fixed_answer_comes_from_an_address() {
         desk.done(&["context", "set", &address, source, "@key.json"]);
     }
     all["bindings"]["hours.fixed"]["data"] = json!("10:00");
-    all["bindings"]["all.graph"]["data"] =
-        json!({"nodes": {"b": "hours"}, "edges": [["$input", "b"], ["b", "$output"]]});
+    all["bindings"]["all.graph"]["data"] = json!({"nodes": {"b": {"operation": "hours"}}, "edges": [["$input", "b"], ["b", "$output"]]});
     giver.holds.lock().unwrap().clear();
     giver.hands_out(&all);
     assert_eq!(desk.done(&["invoke", &address, "hours"]), "\"10:00\"\n");
@@ -663,7 +691,7 @@ fn a_graph_is_refused_before_its_first_step_if_a_later_one_is_barred() {
         let name = format!("then-{last}");
         all["operations"][&name] = json!({});
         all["bindings"][format!("{name}.graph")] = json!({"operation": name, "source": "graphs", "data": {
-            "nodes": {"a": "first", "b": last},
+            "nodes": {"a": {"operation": "first"}, "b": {"operation": last}},
             "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
         }});
     }

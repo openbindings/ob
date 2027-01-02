@@ -15,7 +15,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -71,7 +71,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -128,7 +128,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -178,7 +178,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -228,7 +228,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -295,7 +295,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -368,7 +368,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -430,7 +430,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -465,7 +465,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"feed": "feed", "payAll": "payAll", "check": "check"},
+        "nodes": {"feed": {"operation": "feed"}, "payAll": {"operation": "payAll"}, "check": {"operation": "check"}},
         "edges": [["$input", "feed"], ["$input", "check"], ["feed", "payAll"], ["payAll", "$output"]]
        }
       },
@@ -509,7 +509,7 @@
      "operations": {"main": {}, "watch": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"watch": "watch"}, "edges": [["$input", "watch"], ["watch", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"watch": {"operation": "watch"}}, "edges": [["$input", "watch"], ["watch", "$output"]]}},
       "watch": {"operation": "watch", "source": "remote", "data": "watch"}
      }
     }
@@ -551,7 +551,7 @@
      "operations": {"main": {}, "payAll": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"payAll": "payAll"}, "edges": [["$input", "payAll"], ["payAll", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"payAll": {"operation": "payAll"}}, "edges": [["$input", "payAll"], ["payAll", "$output"]]}},
       "payAll": {"operation": "payAll", "source": "remote", "data": "payAll"}
      }
     }
@@ -583,7 +583,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "audit": "audit"}, "edges": [["$input", "pay"], ["$input", "audit"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "audit": {"operation": "audit"}}, "edges": [["$input", "pay"], ["$input", "audit"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "audit": {"operation": "audit", "source": "local", "data": "audit"}
@@ -623,7 +623,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"watch": "watch", "check": "check"}, "edges": [["$input", "watch"], ["$input", "check"]]}
+       "data": {"nodes": {"watch": {"operation": "watch"}, "check": {"operation": "check"}}, "edges": [["$input", "watch"], ["$input", "check"]]}
       },
       "watch": {"operation": "watch", "source": "remote", "data": "watch"},
       "check": {"operation": "check", "source": "local", "data": "check"}
@@ -687,7 +687,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"watch": "watch", "check": "check"}, "edges": [["$input", "watch"], ["$input", "check"]]}
+       "data": {"nodes": {"watch": {"operation": "watch"}, "check": {"operation": "check"}}, "edges": [["$input", "watch"], ["$input", "check"]]}
       },
       "watch": {"operation": "watch", "source": "remote", "data": "watch"},
       "check": {"operation": "check", "source": "local", "data": "check"}
@@ -793,7 +793,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "$output"], ["$input", "pay"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "$output"], ["$input", "pay"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -825,7 +825,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -864,7 +864,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -887,7 +887,7 @@
   {
    "id": "consent-refused-on-the-way",
    "about": "The host asks for a consent only when the payment is about to begin, and the answer is no.",
-   "rules": ["OG-036", "OG-037", "OG-044"],
+   "rules": ["OG-033", "OG-036", "OG-045"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -899,7 +899,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },
@@ -932,7 +932,7 @@
   {
    "id": "time-is-up",
    "about": "The host allows a run only so much time, and the payment does not end. The run fails. It is not a success, and not a cancelling by the caller.",
-   "rules": ["OG-037", "OG-045", "OG-053"],
+   "rules": ["OG-036", "OG-045", "OG-053"],
    "documents": {
     "main": {
      "openbindings": "0.2.0",
@@ -940,7 +940,7 @@
      "operations": {"main": {}, "pay": {}},
      "sources": {"graphs": {"kind": "openbindings.operation-graph@1"}, "remote": {"kind": "example.remote@1"}},
      "bindings": {
-      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
+      "main": {"operation": "main", "source": "graphs", "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
     }
@@ -976,7 +976,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "archive": "archive"}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "archive": {"operation": "archive"}}, "edges": [["$input", "pay"], ["pay", "archive"], ["archive", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }
@@ -1014,7 +1014,7 @@
        "operation": "main",
        "source": "graphs",
        "data": {
-        "nodes": {"reserve": "reserve", "pay": "pay", "notify": "notify"},
+        "nodes": {"reserve": {"operation": "reserve"}, "pay": {"operation": "pay"}, "notify": {"operation": "notify"}},
         "edges": [["$input", "reserve"], ["reserve", "pay"], ["pay", "notify"], ["notify", "$output"]]
        }
       },

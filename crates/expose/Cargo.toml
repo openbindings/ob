@@ -9,7 +9,7 @@ readme = "README.md"
 publish = false
 
 [dependencies]
-openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
+openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
 
 [dev-dependencies]
 # The kind's own reader has the last word on a description.

@@ -2501,7 +2501,8 @@ fn context_record(dir: &Path) -> PathBuf {
     fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|path| path.file_name().unwrap() != ".lock")
+        // The directory also holds a lock and the covered/ notes.
+        .find(|path| path.file_name().unwrap().len() == 64 && path.is_file())
         .unwrap()
 }
 #[test]
@@ -4152,6 +4153,12 @@ fn a_check_fails_only_on_conflicts_that_meet_what_the_document_binds() {
         let r = check(json!([met]), false).code(1);
         assert!(r.stdout.ends_with("\nfound 1 conflict\n"), "{}", r.stdout);
     }
+    // The identifier is what both would declare, so the row names it.
+    let mut met = conflict("operations/x", "operations/op/input");
+    met["identifier"] = json!("urn:point");
+    let r = check(json!([met]), false).code(1);
+    let row = "  conflict    operations/x with operations/op/input over the identifier urn:point";
+    assert!(r.stdout.contains(row), "{}", r.stdout);
     let r = s.cmd(&["pull", "doc", "s", "--dry-run"]).code(0);
     assert!(
         r.stderr.contains("\nno change; 1 conflict left out\n"),
@@ -4361,7 +4368,7 @@ fn add_errors_name_the_value_and_the_way_out() {
         // kept, what it still needs, and where ob shows the kind's data.
         (
             vec!["add", "doc", "x"],
-            "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' adds an OpenAPI 2.0, 3.0, 3.1 or 3.2 description, under the kind its edition selects\nhint: ob source add doc x --from '<file-or-url>' adds the Usage 7.7 file of a command-line program, under local.usage-7.7.r1\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
+            "error: --from or --kind is required without a terminal\nhint: ob source add doc x --from '<file-or-url>' adds an OpenAPI 2.0, 3.0, 3.1 or 3.2 description, under the kind its edition selects\nhint: ob source add doc x --from '<file-or-url>' adds the Usage 7.7 file of a command-line program, under local.usage-7.7.r2\nhint: ob source add doc x --kind '<kind>' runs without a terminal for a kind whose sources carry no data\nhint: ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'\n",
         ),
         (
             vec![
@@ -4444,7 +4451,7 @@ fn add_without_a_kind_hints_a_command_for_sources_that_take_no_data() {
         report["hints"],
         json!([
             "ob source add doc x --from '<file-or-url>' --dry-run -F json adds an OpenAPI 2.0, 3.0, 3.1 or 3.2 description, under the kind its edition selects",
-            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds the Usage 7.7 file of a command-line program, under local.usage-7.7.r1",
+            "ob source add doc x --from '<file-or-url>' --dry-run -F json adds the Usage 7.7 file of a command-line program, under local.usage-7.7.r2",
             "ob source add doc x --kind '<kind>' --dry-run -F json runs without a terminal for a kind whose sources carry no data",
             "ob kind shows the kinds this ob supports and for what. If ob kind '<kind>' shows a source-data schema, add --data '<data>'"
         ])

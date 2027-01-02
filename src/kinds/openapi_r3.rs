@@ -36,9 +36,14 @@ pub const EDITIONS: [(Edition, &str); 4] = [
     (Edition::Swagger20, KIND_20),
 ];
 
-/// The 3.2 kind an earlier, unreleased ob offered, which this ob does not
-/// support. A source stored with it moves to KIND_32 only by --kind.
-pub(super) const RETIRED_32: &str = "local.openapi-3.2.r3";
+/// An older source requires explicit migration after reviewing its bindings.
+pub(super) const RETIRED: &[&str] = &[
+    "local.openapi-2.0.r3",
+    "local.openapi-3.0.r3",
+    "local.openapi-3.1.r3",
+    "local.openapi-3.2.r3",
+    "local.openapi-3.2.r4",
+];
 
 /// The supported kind spelled `kind`, and the edition it reads.
 pub(super) fn known(kind: &str) -> Option<(Edition, &'static str)> {
@@ -634,6 +639,8 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
         let notices = api.clone();
         let explain = api.clone();
         let preflight = api.clone();
+        let cardinality = api.clone();
+        let local = api.clone();
         let invocation_check = validation::invocation_rule(api.clone(), check.clone());
         // Swagger 2.0 has no cookie parameters, and only it has formData.
         let native = match edition {
@@ -660,7 +667,15 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_description_reader(reader.clone())
             .marked_preview()
             // A response can still give a value for each record or event.
-            .marked_one_input()
+            .marked_complete_input()
+            .with_single_input(Rc::new(move |binding| {
+                // Only the adapter knows whether this mapping and the selected
+                // request media require one body. Named inputs may contribute
+                // other settings and a record stream may accept several bodies.
+                cardinality
+                    .prepare_source(binding.source(), &CancellationToken::new())
+                    .requires_single_body(binding.key())
+            }))
             .with_several_outputs(Rc::new(move |binding| {
                 description::several_outputs(edition, binding)
             }))
@@ -671,6 +686,9 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .marked_credential_aliases()
             .with_context_summary_group("credentials", 3, "credential")
             .marked_local_preflight()
+            .with_value_check(Rc::new(move |request, value, control| {
+                local.preflight_value(request, value, control)
+            }))
             .marked_own_errors()
             .marked_reporting()
             .with_input_credentials(keys::protect)
@@ -680,14 +698,15 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
                 let names = takes.names.into_iter().map(|name| name.into_owned());
                 (!takes.rest).then(|| names.collect())
             }))
-            // A map takes only an object (OA31-044).
+            // Only maps that look up members require objects (OA31-044).
             .with_unused_input(Rc::new(|binding| {
                 let takes = openbindings_openapi::input_members(binding.value().get("data")?)?;
-                (!takes.rest && takes.names.is_empty()).then_some(Unused::Objects)
+                (!takes.rest && takes.names.is_empty()).then_some(Unused::UniqueNames)
             }))
             .with_binding_check(check.clone())
             .with_reach(Rc::new(description::reach))
             .with_held(description::held)
+            .with_said(description::says)
             .with_call_name(
                 description::call_name,
                 &["path", "method", "additionalMethod"],
@@ -798,7 +817,8 @@ pub async fn sending_notice(method: &str, origin: &str) -> Option<String> {
     } else {
         format!("No context is stored or given for source {key} in this document.")
     };
-    let mut notice = format!("sending {method} to {origin}, the description's server. {context}");
+    let mut notice =
+        format!("about to send {method} to {origin}, the description's server. {context}");
     if let Some(document) = source.stored_for_other_document.await {
         let document = crate::text::visible(&document);
         notice.push_str(&format!(

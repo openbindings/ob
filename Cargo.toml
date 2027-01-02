@@ -20,13 +20,13 @@ measure = []
 [dependencies]
 clap = {version="4.6.7",features=["string"]}
 clap_complete = "4.6.11"
-openbindings = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
+openbindings = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-schema-comparison = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-json-schema-evaluator = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-http-discovery = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-kind-description = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-source-pull = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-invocation = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
 percent-encoding = "2.3.2"
 url = "2.5.9"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "form"] }
@@ -45,11 +45,11 @@ same-file = "1.0.6"
 similar = { version = "2.1.0", default-features = false, features = ["text"] }
 tempfile = "3.27.0"
 
-openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
-openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "f3952af617e894fc6a5671f3200d40ed47bc012f" }
+openbindings-context = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings-openapi = { git = "https://github.com/openbindings/openapi", rev = "38c7d4660a15a9f70519f0344095d81989b7f7b7" }
 # When re-pinning the client, recheck the response states used by rejected_gzip.
-dynamic-openapi-client = { git = "https://github.com/openbindings/openapi-client", rev = "ece3145e933bdee43f674022297a8791ceb76bc2" }
-dynamic-openapi-client-reqwest = { git = "https://github.com/openbindings/openapi-client", rev = "ece3145e933bdee43f674022297a8791ceb76bc2" }
+dynamic-openapi-client = { git = "https://github.com/endpin/sightread-openapi", rev = "5444c8572c4af53d5119e17f6a90bd85e049cfa2" }
+dynamic-openapi-client-reqwest = { git = "https://github.com/endpin/sightread-openapi", rev = "5444c8572c4af53d5119e17f6a90bd85e049cfa2" }
 serde = { version = "1", features = ["derive"] }
 
 fluent-uri = "0.4.1"
@@ -62,12 +62,12 @@ getrandom = "0.4"
 
 # An internal crate of the SDK, for its exact decimal numbers: `src/install/resolve.rs`
 # and `src/kinds/provider.rs` compare numbers, and a double would not keep them apart.
-openbindings-internal-json = { git = "https://github.com/openbindings/sdk", rev = "8ae66caf1088272fe4f983de9f4b57aca8eb7f7e" }
+exact-json-value = { git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
 # What plain ob validate decides of a document, apart from its presentation.
 ob-validate = { path = "crates/validate" }
 # What ob compat --dependency and merge's report decide, apart from their words.
 ob-compat = { path = "crates/compat" }
-# What the commands of a registered interface are, and what their words mean.
+# How ob presents an interface as commands and reads their arguments.
 ob-expose = { path = "crates/expose" }
 # One run of a local tool, and the kind that describes one with a Usage file.
 ob-tool = { path = "crates/tool" }
@@ -83,6 +83,7 @@ mcp-streamable-http-reqwest = { path = "crates/mcp-http-reqwest" }
 # The kind whose binding data is the answer. Its source is a copy too, with its digest in
 # crates/literal-copies.sha256.
 openbindings-json-literal = { path = "crates/literal" }
+openbindings-jsonata-binding = { path = "crates/jsonata-binding" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
@@ -106,7 +107,7 @@ clap_usage = { git = "https://github.com/jdx/usage", rev = "2e743664aec23f6a2032
 # Private crates, never published. The root package stays the only default
 # member; --workspace or -p reaches the others.
 [workspace]
-members = ["crates/compat", "crates/expose", "crates/graph", "crates/literal", "crates/mcp", "crates/mcp-http", "crates/mcp-http-link", "crates/mcp-http-reqwest", "crates/runner", "crates/same-address", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
+members = ["crates/compat", "crates/expose", "crates/graph", "crates/literal", "crates/jsonata-binding", "crates/mcp", "crates/mcp-protocol", "crates/mcp-http", "crates/mcp-http-link", "crates/mcp-http-reqwest", "crates/runner", "crates/same-address", "crates/tool", "crates/usage", "crates/usage-reader", "crates/validate"]
 
 # Tests start ob thousands of times, and a debug build spends most of such a start in these.
 [profile.dev.package]
@@ -120,6 +121,6 @@ wasmparser.opt-level = 2
 jsonschema.opt-level = 2
 jsonschema-value.opt-level = 2
 openbindings.opt-level = 2
-openbindings-internal-json.opt-level = 2
+exact-json-value.opt-level = 2
 openbindings-internal-schema.opt-level = 2
 referencing.opt-level = 2

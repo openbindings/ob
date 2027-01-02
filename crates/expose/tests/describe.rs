@@ -229,6 +229,31 @@ async fn a_described_call_is_the_call_that_was_asked_for() {
     }
 }
 
+/// Kilnbook A11. 450,000 UTF-8 bytes in a note, 600,000 bytes once
+/// quoted for JSON. Both ways must deliver it once and without loss.
+#[tokio::test(flavor = "current_thread")]
+async fn a_large_whole_value_reaches_the_described_command() {
+    let note = JsonValue::string(&"é\"".repeat(150_000)).unwrap();
+    let input = format!(r#"{{"member":9007199254740993,"note":{}}}"#, note.text());
+    let program = Program::new(
+        r#""operations":{"add":{"input":{"type":"object","required":["note"],"properties":{"note":{"type":"string"}}}}}"#,
+        "op\n",
+    );
+    let told = program.described();
+    for way in WAYS {
+        let (outputs, end) = call(&program, &told.document, ("add", Some(&input)), way, 9).await;
+        assert_eq!(end, DONE, "{way:?}");
+        assert_eq!(outputs.len(), 1);
+        assert!(outputs[0] == input, "{way:?} changed the value");
+        let calls = program.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].strip_prefix("add\t") == Some(&*input),
+            "{way:?} changed the call"
+        );
+    }
+}
+
 /// No input is not `{}` and not `null`. Where the command could not tell, nothing starts.
 #[tokio::test(flavor = "current_thread")]
 async fn no_input_is_never_made_into_one() {

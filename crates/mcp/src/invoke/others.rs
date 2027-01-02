@@ -76,8 +76,7 @@ impl<C: Connector> McpTools<C> {
         mut io: ProviderIo,
     ) -> Result<(), InvocationError> {
         let (server, supplied, offers) = self.may_tell(&mut source, &told, context)?;
-        let value = if told.takes_input() { io.next().await } else { None };
-        io.close_input();
+        let value = super::receive(&mut io, told.contributions()).await?;
         let params = told.place(value.as_ref()).map_err(unplaced)?;
         let Joined { mut link, common, offers: keeper } =
             self.open(&server, source.shared, supplied).await?;
@@ -130,7 +129,10 @@ impl<C: Connector> McpTools<C> {
         if matches!(bound, Bound::Request(asked) if asked.is_about_tasks()) {
             return Err(refused("implementation"));
         }
-        let opened = self.connector.client(context).ok_or_else(|| refused("exchange"))?;
+        let opened = self
+            .connector
+            .client(context.map(Context::value))
+            .ok_or_else(|| refused("exchange"))?;
         let revision = match &opened.exchange {
             Exchange::Session(_) => Revision::Legacy2025,
             Exchange::Serving(_) => Revision::Modern2026,
@@ -158,8 +160,7 @@ impl<C: Connector> McpTools<C> {
         mut io: ProviderIo,
     ) -> Result<(), InvocationError> {
         let (opened, revision) = self.opened(&source, &bound, context)?;
-        let value = if bound.takes_input() { io.next().await } else { None };
-        io.close_input();
+        let value = super::receive(&mut io, bound.contributions()).await?;
         let params = bound.place(value.as_ref()).map_err(unplaced)?;
         let client = opened.client.as_ref().map(|declared| declared.view());
         let own = opened.own.as_ref().map(|declared| declared.view());
@@ -231,6 +232,7 @@ impl<C: Connector> McpTools<C> {
             accepted: false,
             follows: false,
             task: None,
+            output_schema: None,
         };
         if asked.only_waits() {
             return self.succeed(io, session, &asked, own, None).await;

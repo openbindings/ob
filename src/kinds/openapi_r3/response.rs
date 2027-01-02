@@ -54,6 +54,7 @@ impl Exchange {
         request: &PreparedRequest,
         outcome: &Outcome,
         invalid_gzip: bool,
+        repeat_hint: &'static str,
     ) {
         let mut types = outcome
             .headers()
@@ -95,7 +96,7 @@ impl Exchange {
             authenticate: authenticate(outcome)
                 .map(|value| shown(&String::from_utf8_lossy(value)))
                 .collect(),
-            repeat_hint: repeat_hint(request),
+            repeat_hint,
             redirect_location: redirect_location(request, outcome),
             media_type,
             empty_note: empty_note(request, outcome),

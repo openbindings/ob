@@ -15,184 +15,279 @@
    "id": "plain",
    "valid": true,
    "why": "Two operations in a row",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "each-true",
-   "valid": true,
-   "why": "OG-010",
-   "open": [1],
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": true}
+   "valid": false,
+   "why": "OG-014 excludes this former graph member, even when false",
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": true}
   },
   {
    "id": "each-false",
-   "valid": true,
-   "why": "The same as leaving it out",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": false}
+   "valid": false,
+   "why": "OG-014 excludes this former graph member, even when false",
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": false}
   },
   {
    "id": "dependency",
-   "valid": true,
-   "why": "OG-012",
-   "data": {"nodes": {"a": {"dependency": "card"}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "valid": false,
+   "why": "OG-012 excludes dependency as a node member",
+   "data": {"nodes": {"a": {"dependency": "card"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "leads-nowhere",
    "valid": true,
    "why": "b is called, and its values go nowhere",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["$input", "b"], ["a", "$output"]]}
   },
   {
    "id": "no-output",
    "valid": true,
    "why": "The graph gives no value",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"]]}
   },
   {
    "id": "input-to-output",
    "valid": true,
    "why": "The input is handed back as well",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["$input", "$output"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["$input", "$output"]]}
   },
   {
    "id": "odd-names",
    "valid": true,
    "why": "A name only must not be empty or begin with $",
-   "data": {"nodes": {"0": "opA", "a.b $x": "opB"}, "edges": [["$input", "0"], ["0", "a.b $x"]]}
+   "data": {"nodes": {"0": {"operation": "opA"}, "a.b $x": {"operation": "opB"}}, "edges": [["$input", "0"], ["0", "a.b $x"]]}
   },
   {
    "id": "x-name",
    "valid": true,
    "why": "x-ray is a node",
-   "data": {"nodes": {"x-ray": "opA", "b": "opB"}, "edges": [["$input", "x-ray"], ["x-ray", "b"]]}
+   "data": {"nodes": {"x-ray": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "x-ray"], ["x-ray", "b"]]}
   },
   {"id": "no-data", "valid": false, "why": "null is no graph", "data": null},
   {"id": "nodes-missing", "valid": false, "why": "OG-010", "data": {"edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
-  {"id": "edges-missing", "valid": false, "why": "OG-010", "data": {"nodes": {"a": "opA", "b": "opB"}}},
+  {"id": "edges-missing", "valid": false, "why": "OG-010", "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}}},
   {"id": "no-nodes", "valid": false, "why": "OG-010", "data": {"nodes": {}, "edges": [["$input", "$output"]]}},
-  {"id": "no-edges", "valid": false, "why": "OG-010", "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": []}},
+  {"id": "no-edges", "valid": false, "why": "OG-010", "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": []}},
   {"id": "nodes-list", "valid": false, "why": "OG-010", "data": {"nodes": ["opA"], "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
   {
    "id": "unknown-word",
    "valid": false,
    "why": "A misspelled word is not ignored",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "eahc": true}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "eahc": true}
   },
   {
    "id": "x-word",
    "valid": true,
    "why": "Ignored",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "x-note": "hi"}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "x-note": "hi"}
   },
   {
    "id": "x-word-in-dependency",
-   "valid": true,
-   "why": "Ignored",
-   "data": {"nodes": {"a": {"dependency": "card", "x-note": 1}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "valid": false,
+   "why": "OG-012 excludes dependency as a node member",
+   "data": {"nodes": {"a": {"dependency": "card", "x-note": 1}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "each-text",
    "valid": false,
-   "why": "OG-010",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": "true"}
+   "why": "OG-014 excludes this former graph member, even when false",
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]], "each": "true"}
   },
-  {"id": "empty-name", "valid": false, "why": "OG-011", "data": {"nodes": {"": "opA"}, "edges": [["$input", ""]]}},
-  {"id": "dollar-name", "valid": false, "why": "OG-011", "data": {"nodes": {"$a": "opA"}, "edges": [["$input", "$a"]]}},
+  {"id": "empty-name", "valid": false, "why": "OG-011", "data": {"nodes": {"": {"operation": "opA"}}, "edges": [["$input", ""]]}},
+  {"id": "dollar-name", "valid": false, "why": "OG-011", "data": {"nodes": {"$a": {"operation": "opA"}}, "edges": [["$input", "$a"]]}},
   {
    "id": "operation-object",
+   "valid": true,
+   "why": "An operation node is an object",
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+  },
+  {
+   "id": "shared",
+   "valid": true,
+   "why": "OG-012",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB", "inputValueDistribution": "shared"}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "shared-dependency",
    "valid": false,
-   "why": "An operation is written as a string",
-   "data": {"nodes": {"a": {"operation": "opA"}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "why": "OG-012 excludes dependency as a node member",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"dependency": "card", "inputValueDistribution": "shared"}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "x-word-in-operation",
+   "valid": true,
+   "why": "Ignored",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB", "x-note": 1}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "operation-and-dependency",
+   "valid": false,
+   "why": "OG-012 excludes dependency as a node member",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB", "dependency": "card"}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "neither-of-the-two",
+   "valid": false,
+   "why": "A node has one of the two",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"inputValueDistribution": "shared"}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "another-distribution",
+   "valid": false,
+   "why": "OG-012 requires one of the three distribution names",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB", "inputValueDistribution": "automatic"}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "distribution-as-a-truth-value",
+   "valid": false,
+   "why": "OG-012 requires one of the three distribution names",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB", "inputValueDistribution": true}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "misspelled-distribution",
+   "valid": false,
+   "why": "A misspelled word is not ignored",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB", "inputValueDistributon": "shared"}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]
+   }
+  },
+  {
+   "id": "distribution-of-the-graph",
+   "valid": false,
+   "why": "It belongs to a node",
+   "data": {
+    "nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}},
+    "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]],
+    "inputValueDistribution": "shared"
+   }
+  },
+  {
+   "id": "alias-in-an-object",
+   "valid": false,
+   "why": "oldA is an alias of opA. A key is needed",
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "oldA"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "dependency-and-more",
    "valid": false,
-   "why": "OG-012",
-   "data": {"nodes": {"a": {"dependency": "card", "kinds": []}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "why": "OG-012 excludes dependency as a node member",
+   "data": {"nodes": {"a": {"dependency": "card", "kinds": []}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "unknown-operation",
    "valid": false,
    "why": "OG-015",
-   "data": {"nodes": {"a": "opA", "b": "opZ"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opZ"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "unknown-dependency",
    "valid": false,
-   "why": "opA is an operation, no dependency",
-   "data": {"nodes": {"a": {"dependency": "opA"}, "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "why": "OG-012 excludes dependency as a node member",
+   "data": {"nodes": {"a": {"dependency": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "alias",
    "valid": false,
    "why": "oldA is an alias of opA. A key is needed",
-   "data": {"nodes": {"a": "oldA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
+   "data": {"nodes": {"a": {"operation": "oldA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}
   },
   {
    "id": "edge-three-parts",
    "valid": false,
    "why": "OG-013",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "b", "x"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "b", "x"]]}
   },
   {
    "id": "edge-object",
    "valid": false,
    "why": "OG-013",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], {"from": "a", "to": "b"}]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], {"from": "a", "to": "b"}]}
   },
   {
    "id": "edge-unknown-node",
    "valid": false,
    "why": "OG-015",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "c"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "c"]]}
   },
   {
    "id": "edge-names-operation",
    "valid": false,
    "why": "An edge names nodes, not operations",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["opA", "b"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["opA", "b"]]}
   },
   {
    "id": "from-output",
    "valid": false,
    "why": "OG-013",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["$output", "b"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["$output", "b"]]}
   },
   {
    "id": "to-input",
    "valid": false,
    "why": "OG-013",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "$input"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "$input"]]}
   },
   {
    "id": "edge-twice",
    "valid": false,
    "why": "OG-015",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "b"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "b"]]}
   },
   {
    "id": "to-itself",
    "valid": false,
    "why": "OG-015",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "a"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["a", "a"]]}
   },
   {
    "id": "circle",
    "valid": false,
    "why": "OG-015",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["b", "a"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"], ["b", "a"]]}
   },
   {
    "id": "nothing-leads-to-it",
    "valid": false,
    "why": "OG-015",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["$input", "a"], ["b", "$output"]]}
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["b", "$output"]]}
   },
   {
    "id": "nothing-from-input",
    "valid": false,
    "why": "OG-015",
-   "data": {"nodes": {"a": "opA", "b": "opB"}, "edges": [["a", "b"], ["b", "$output"]]}
-  }
+   "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["a", "b"], ["b", "$output"]]}
+  },
+  {"id": "bare-operation", "valid": false, "why": "OG-012 to OG-014", "data": {"nodes": {"a": "opA", "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "corresponding-operation", "valid": true, "why": "OG-012 to OG-014", "data": {"nodes": {"a": {"operation": "opA", "inputValueDistribution": "corresponding"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "independent-operation", "valid": true, "why": "OG-012 to OG-014", "data": {"nodes": {"a": {"operation": "opA", "inputValueDistribution": "independent"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "independent-dependency", "valid": false, "why": "OG-012 excludes dependency as a node member", "data": {"nodes": {"a": {"dependency": "card", "inputValueDistribution": "independent"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "distribution-on-edge", "valid": false, "why": "OG-012 to OG-014", "data": {"nodes": {"a": {"operation": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a", "independent"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "old-keyword-on-node", "valid": false, "why": "OG-012 to OG-014", "data": {"nodes": {"a": {"operation": "opA", "each": true}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "binding-node", "valid": false, "why": "OG-012 excludes binding as a node member", "data": {"nodes": {"a": {"binding": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}},
+  {"id": "operation-and-binding", "valid": false, "why": "OG-012 excludes binding as a node member", "data": {"nodes": {"a": {"operation": "opA", "binding": "opA"}, "b": {"operation": "opB"}}, "edges": [["$input", "a"], ["a", "b"], ["b", "$output"]]}}
  ]
 }

@@ -5,11 +5,9 @@ use crate::{
     request::{Emit, Shared, Task, shared},
     schema::is_object,
 };
+pub use mcp_protocol::data::*;
 use openbindings::{JsonRef, JsonValue};
 use std::{collections::BTreeSet, net::Ipv6Addr};
-
-/// The extension of 2026-07-28 for tasks.
-pub(crate) const TASKS: &str = "io.modelcontextprotocol/tasks";
 
 /// Why data cannot be used. The caller sees only which data it was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,21 +18,6 @@ pub enum BadData {
     Binding,
     /// Valid data that this implementation cannot carry out. A limit and no rule.
     Unsupported,
-}
-
-/// The servers that this implementation can name to its connector. A custom transport is valid
-/// source data that it refuses.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Server {
-    Command { command: String, args: Vec<String> },
-    Url(String),
-}
-
-/// The side that a source describes, and that answers the requests of its bindings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Server,
-    Client,
 }
 
 #[derive(Clone, Debug)]
@@ -116,31 +99,16 @@ pub struct BindingData {
     pub task: Option<Task>,
 }
 
-pub(crate) fn text(value: JsonRef<'_>) -> Option<String> {
-    value.as_str().map(|text| text.into_owned())
-}
-
 /// Whether a member of the kind's own objects says something to people or tools and nothing to the
 /// kind. In a map such a name is an entry like any other.
 pub(crate) fn is_ignored(name: &str) -> bool {
     name.starts_with("x-")
 }
 
-fn all_names(value: JsonRef<'_>, is_known: impl Fn(&str) -> bool) -> bool {
-    value.members().is_some_and(|mut members| {
-        members.all(|member| member.name.as_str().is_some_and(|name| is_known(&name)))
-    })
-}
-
 /// The value is an object of source or binding data, and its members are all among `allowed` or
 /// ignored.
 pub(crate) fn closed(value: JsonRef<'_>, allowed: &[&str]) -> bool {
     all_names(value, |name| allowed.contains(&name) || is_ignored(name))
-}
-
-/// The value is an object whose members are all among `allowed`. For what is not the kind's data.
-pub(crate) fn has_only(value: JsonRef<'_>, allowed: &[&str]) -> bool {
-    all_names(value, |name| allowed.contains(&name))
 }
 
 pub(crate) fn string_map(value: JsonRef<'_>) -> Option<Vec<(String, String)>> {
@@ -176,19 +144,7 @@ pub(crate) fn can_carry(value: &str, is_field: bool) -> bool {
     }
 }
 
-/// HTTP field-name token syntax, `1*tchar`.
-pub(crate) fn is_token(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-}
-
-/// No two names are equal when compared without case.
-pub(crate) fn distinct_without_case<'a>(names: impl Iterator<Item = &'a str>) -> bool {
-    let mut seen = BTreeSet::new();
-    names.map(str::to_ascii_lowercase).all(|name| seen.insert(name))
-}
+pub(crate) use mcp_protocol::schema::{distinct_without_case, is_token};
 
 /// Whether this part of a URI holds only letters, digits, escapes, the marks that may stand in
 /// every part (RFC 3986, unreserved and sub-delims) and these others.
@@ -292,22 +248,6 @@ fn server(server: JsonRef<'_>) -> Option<Option<Server>> {
         }
         _ => None,
     }
-}
-
-/// `{prefix}/{name}`, where the prefix is one or more labels separated by dots. As for a key of
-/// `_meta`, the name may be empty (`basic/versioning`, `basic/index`).
-pub(crate) fn is_extension_identifier(identifier: &str) -> bool {
-    let ends = |part: &str, first: fn(u8) -> bool| {
-        part.bytes().next().is_some_and(first)
-            && part.bytes().next_back().is_some_and(|byte| byte.is_ascii_alphanumeric())
-    };
-    identifier.split_once('/').is_some_and(|(prefix, name)| {
-        prefix.split('.').all(|label| {
-            ends(label, |byte| byte.is_ascii_alphabetic())
-                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        }) && (name.is_empty() || ends(name, |byte| byte.is_ascii_alphanumeric()))
-            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-    })
 }
 
 /// `None` for unusable data, `Some(None)` for valid data beyond this implementation.
@@ -432,15 +372,6 @@ pub fn read_source(data: Option<&JsonValue>) -> Result<SourceData, BadData> {
     data.and_then(|data| source(data.view())).ok_or(BadData::Source)?.ok_or(BadData::Unsupported)
 }
 
-/// Whether either revision gives this name to a capability of this side.
-pub(crate) fn is_upstreams(side: Side, name: &str) -> bool {
-    let of_side: &[&str] = match side {
-        Side::Server => &["logging", "completions", "prompts", "resources", "tools"],
-        Side::Client => &["roots", "sampling", "elicitation"],
-    };
-    ["experimental", "extensions", "tasks"].iter().chain(of_side).any(|known| *known == name)
-}
-
 /// Whether the binding names an extension or a capability that it needs (`requires`). This
 /// implementation has none that could stand there, so nobody asks which. `None` when the member is
 /// unusable.
@@ -470,29 +401,6 @@ fn names_once(names: JsonRef<'_>, is_usable: impl Fn(&str) -> bool) -> bool {
 
 fn member_choice(choice: JsonRef<'_>) -> Option<String> {
     if closed(choice, &["member"]) { text(choice.get("member")?) } else { None }
-}
-
-/// Split an RFC 6901 pointer into decoded tokens. `None` when it is malformed or empty.
-pub(crate) fn pointer_tokens(pointer: &str) -> Option<Vec<String>> {
-    pointer
-        .strip_prefix('/')?
-        .split('/')
-        .map(|token| {
-            let mut decoded = String::new();
-            let mut rest = token.chars();
-            while let Some(character) = rest.next() {
-                decoded.push(match character {
-                    '~' => match rest.next()? {
-                        '0' => '~',
-                        '1' => '/',
-                        _ => return None,
-                    },
-                    other => other,
-                });
-            }
-            Some(decoded)
-        })
-        .collect()
 }
 
 /// The `parameterHeaders` member. Absent means none.

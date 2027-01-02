@@ -1318,7 +1318,8 @@ fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
         .unwrap_or_else(|_| panic!("runtime"))
         .block_on(async {
             tokio::time::pause();
-            tokio::time::timeout(
+            let began = tokio::time::Instant::now();
+            let answer = tokio::time::timeout(
                 bridge::DEADLINE * 12,
                 choose(
                     install_fake::registry(Local::default()),
@@ -1327,12 +1328,15 @@ fn review_an_unresponsive_delegate_is_skipped_not_waited_on() {
                     "example.slow@1",
                 ),
             )
-            .await
+            .await;
+            assert_eq!(began.elapsed().as_secs(), 5);
+            answer
         });
     let (table, _, warnings) = answer.unwrap_or_else(|_| {
         panic!("ob kind was still waiting on an unresponsive delegate past its deadline")
     });
-    assert!(warnings.contains("could not be asked"), "{warnings}");
+    let told = "could not be asked: it did not answer within 5 seconds";
+    assert!(warnings.contains(told), "{warnings}");
     assert!(table.contains("could be asked"), "{table}");
 }
 

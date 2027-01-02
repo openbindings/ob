@@ -31,9 +31,7 @@ const OPS: [(&str, &str); 3] = [
 /// and invoke, the provider ob would use and why (choice 68), for which
 /// every registered delegate is asked.
 pub(crate) fn run(args: &ArgMatches, warnings: &Warnings) -> io::Result<u8> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = crate::network::Runtime::new()?;
     let kind = args.get_one::<String>("kind");
     let installed = match kind {
         Some(kind) => crate::installed_kinds::survey(kind, warnings),

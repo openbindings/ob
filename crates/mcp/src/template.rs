@@ -3,7 +3,6 @@
 use crate::{
     data::{BadData, is_uri_text, text},
     request::Unplaced,
-    wire::plain_digits,
 };
 use openbindings::{JsonKind, JsonLimits, JsonRef};
 use std::{
@@ -78,40 +77,55 @@ fn variable(written: &str) -> Option<Variable> {
 }
 
 /// What a defined variable holds.
-enum Value {
+#[derive(PartialEq, Eq)]
+pub(crate) enum Value {
     Text(String),
     List(Vec<String>),
     Pairs(Vec<(String, String)>),
 }
 
-/// `None` for what is no text, no list of texts and no object of texts. An integer counts as its
-/// digits. `Some(None)` for what is undefined: `null`, and a list or an object in which nothing
-/// else stands (RFC 6570, section 2.3).
-fn value(given: JsonRef<'_>) -> Option<Option<Value>> {
-    let written = |given| text(given).or_else(|| plain_digits(given));
+/// MCP-032 uses exact integer digits. The safe integer rule for
+/// Mcp-Param fields does not apply to URI template variables.
+fn written(given: JsonRef<'_>, remaining: &mut usize) -> Result<String, Unplaced> {
+    if let Some(number) = given.as_number() {
+        if !number.is_integer() {
+            return Err(Unplaced::Value);
+        }
+        // A short exponent can name a very long numeral. Bound the total
+        // digits held for this expansion, even inside lists or objects.
+        let digits = number.canonical_text(*remaining).ok_or(Unplaced::Beyond)?;
+        *remaining -= digits.len();
+        Ok(digits.into_owned())
+    } else {
+        text(given).ok_or(Unplaced::Value)
+    }
+}
+
+/// Undefined for null, or collections with no defined values (RFC 6570 §2.3).
+fn value(given: JsonRef<'_>, remaining: &mut usize) -> Result<Option<Value>, Unplaced> {
     let is_defined = |given: JsonRef<'_>| given.kind() != JsonKind::Null;
     if !is_defined(given) {
-        return Some(None);
-    }
-    if let Some(text) = written(given) {
-        return Some(Some(Value::Text(text)));
+        return Ok(None);
     }
     if let Some(items) = given.elements() {
-        let items = items.filter(|item| is_defined(*item)).map(written);
-        let items: Vec<_> = items.collect::<Option<_>>()?;
-        return Some((!items.is_empty()).then_some(Value::List(items)));
+        let items = items.filter(|item| is_defined(*item)).map(|item| written(item, remaining));
+        let items = items.collect::<Result<Vec<_>, _>>()?;
+        return Ok((!items.is_empty()).then_some(Value::List(items)));
     }
+    let Some(members) = given.members() else {
+        return written(given, remaining).map(Value::Text).map(Some);
+    };
     let (mut names, mut pairs) = (BTreeSet::new(), Vec::new());
-    for member in given.members()? {
-        let name = text(member.name)?;
+    for member in members {
+        let name = text(member.name).ok_or(Unplaced::Value)?;
         if !names.insert(name.clone()) {
-            return None;
+            return Err(Unplaced::Value);
         }
         if is_defined(member.value) {
-            pairs.push((name, written(member.value)?));
+            pairs.push((name, written(member.value, remaining)?));
         }
     }
-    Some((!pairs.is_empty()).then_some(Value::Pairs(pairs)))
+    Ok((!pairs.is_empty()).then_some(Value::Pairs(pairs)))
 }
 
 impl Style {
@@ -228,6 +242,22 @@ impl Template {
         if is_known && rest.is_ascii() { Ok(Self(parts)) } else { Err(BadData::Unsupported) }
     }
 
+    // Compare RFC 6570 values after MCP-032 converts integers to text,
+    // before any prefix, escaping, joining or expansion.
+    pub(crate) fn setting(
+        &self,
+        name: &str,
+        given: JsonRef<'_>,
+        remaining: &mut usize,
+    ) -> Result<Option<Value>, Unplaced> {
+        if !self.0.iter().any(
+            |part| matches!(part, Part::Expression(_, vars) if vars.iter().any(|v| v.name == name)),
+        ) {
+            return Err(Unplaced::Value);
+        }
+        value(given, remaining)
+    }
+
     /// The address that it stands for. Without a value no variable is supplied.
     pub(crate) fn expand(&self, given: Option<JsonRef<'_>>) -> Result<String, Unplaced> {
         let variables = self.0.iter().filter_map(|part| match part {
@@ -236,21 +266,28 @@ impl Template {
         });
         let names: BTreeSet<&str> = variables.flatten().map(|variable| &*variable.name).collect();
         let mut values = BTreeMap::new();
+        let mut remaining = JsonLimits::default().max_bytes;
         let members = given.map(|given| given.members().ok_or(Unplaced::Value)).transpose()?;
         for member in members.into_iter().flatten() {
             // A member that no variable takes would be lost without a word.
             let name = text(member.name).filter(|name| names.contains(&**name));
-            let held = value(member.value).ok_or(Unplaced::Value)?;
+            let held = value(member.value, &mut remaining)?;
             if values.insert(name.ok_or(Unplaced::Value)?, held).is_some() {
                 return Err(Unplaced::Value);
             }
         }
         // A template may name a long value many times.
-        let most = JsonLimits::default().max_bytes;
+        self.render(values, JsonLimits::default().max_bytes)
+    }
+
+    fn render(&self, values: BTreeMap<String, Option<Value>>, most: usize) -> Result<String, Unplaced> {
         let mut address = String::new();
         for part in &self.0 {
             let (style, variables) = match part {
                 Part::Text(text) => {
+                    if text.len() > most.saturating_sub(address.len()) {
+                        return Err(Unplaced::Beyond);
+                    }
                     address.push_str(text);
                     continue;
                 }
@@ -270,5 +307,42 @@ impl Template {
             }
         }
         Ok(address)
+    }
+}
+
+#[cfg(test)]
+mod exact_template_tests {
+    use super::{Template, Unplaced};
+    use openbindings::JsonValue;
+
+    fn expand(value: &str) -> Result<String, Unplaced> {
+        let template = Template::read("/find{?x*}").unwrap();
+        template.expand(Some(JsonValue::parse(value).unwrap().view()))
+    }
+
+    #[test]
+    fn fixed_suffix_is_part_of_the_address_limit() {
+        let template = Template::read("{x}/tail").unwrap();
+        let values = || std::collections::BTreeMap::from([("x".to_owned(), Some(super::Value::Text("abc".into())))]);
+        assert_eq!(template.render(values(), 8).unwrap(), "abc/tail");
+        assert_eq!(template.render(values(), 7), Err(Unplaced::Beyond));
+    }
+
+    #[test]
+    fn precise_integer_in_every_template_position() {
+        for (object, expected) in [
+            (r#"{"x":9007199254740993}"#, "/find?x=9007199254740993"),
+            (r#"{"x":-1.234567890123456789012345e24}"#, "/find?x=-1234567890123456789012345"),
+            (r#"{"x":[3.0,9007199254740993,-0]}"#, "/find?x=3&x=9007199254740993&x=0"),
+            (r#"{"x":{"key":9007199254740993}}"#, "/find?key=9007199254740993"),
+        ] {
+            assert_eq!(expand(object).as_deref(), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn fractional_and_oversized_are_distinct() {
+        assert_eq!(expand(r#"{"x":9007199254740993.01}"#), Err(Unplaced::Value));
+        assert_eq!(expand(r#"{"x":1e1000000000}"#), Err(Unplaced::Beyond));
     }
 }

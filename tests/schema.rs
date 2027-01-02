@@ -404,41 +404,66 @@ fn invoke_and_source_errors_satisfy_the_same_published_schema() {
 /// definition the reports share.
 #[test]
 fn every_stdout_report_schema_requires_the_runs_warnings() {
-    fn reports(schema: &Value, found: &mut Vec<Value>) {
+    fn reports(schema: &Value, path: &str, found: &mut Vec<String>) {
         if schema["properties"]["formatVersion"].is_object() {
-            found.push(schema.clone());
+            found.push(path.to_owned());
+            assert_eq!(
+                schema["properties"]["warnings"],
+                json!({"$ref": "common.json#/$defs/warnings"}),
+                "{path}"
+            );
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&json!("warnings")), "{path}");
         }
-        let nested: Vec<&Value> = match schema {
-            Value::Object(members) => members.values().collect(),
-            Value::Array(items) => items.iter().collect(),
-            _ => vec![],
-        };
-        for value in nested {
-            reports(value, found);
+        match schema {
+            Value::Object(members) => {
+                for (key, value) in members {
+                    reports(value, &format!("{path}/{key}"), found);
+                }
+            }
+            Value::Array(items) => {
+                for (index, value) in items.iter().enumerate() {
+                    reports(value, &format!("{path}/{index}"), found);
+                }
+            }
+            _ => {}
         }
     }
     let mut found = Vec::new();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/reports/1");
     for file in fs::read_dir(dir).unwrap() {
         let file = file.unwrap();
+        let name = file.file_name().into_string().unwrap();
         // The error and invoke note reports end stderr. Warnings precede them as text.
-        if file.file_name() == "command-error.json" || file.file_name() == "invoke-note.json" {
+        if name == "command-error.json" || name == "invoke-note.json" {
             continue;
         }
         let text = fs::read_to_string(file.path()).unwrap();
-        reports(&parse(&text), &mut found);
+        reports(&parse(&text), &name, &mut found);
     }
-    // source add's and source pull's are source-edit.json's, kind has three,
-    // and merge has two.
-    assert_eq!(found.len(), 17);
-    for report in found {
-        assert_eq!(
-            report["properties"]["warnings"],
-            json!({"$ref": "common.json#/$defs/warnings"})
-        );
-        let required = report["required"].as_array().unwrap();
-        assert!(required.contains(&json!("warnings")), "{report}");
-    }
+    // Identify every report, including alternatives in a single schema.
+    // Source add and pull share source-edit. Files use list and get.
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "bundle.json",
+            "compat.json",
+            "context-list.json",
+            "delegate-list.json",
+            "delegate.json",
+            "fmt.json",
+            "get.json",
+            "kind.json/$defs/description",
+            "kind.json/$defs/listing",
+            "kind.json/$defs/unsupported",
+            "list.json",
+            "merge.json/$defs/edit",
+            "merge.json/$defs/refused",
+            "source-edit.json",
+            "validate.json"
+        ]
+    );
 }
 
 /// validate and fmt have a report schema each, as every report does
@@ -458,7 +483,7 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
     },
     "b": {"input": {"type": "integer"}, "examples": {"two": {"input": "x", "output": 1}}}
   },
-  "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": 5}},
+  "sources": {"api": {"kind": "local.openapi-3.1.r4", "data": 5}},
   "bindings": {"b.api": {"operation": "b", "source": "api", "data": {"target": 7}}}
 }
 "#;
@@ -626,7 +651,7 @@ fn validate_and_fmt_reports_satisfy_their_published_schemas() {
 fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
     let artifact: Value = parse(include_str!("fixtures/sources/v1.json"));
     let doc = json!({"openbindings":"0.2.0","operations":{},
-        "sources":{"api":{"kind":"local.openapi-3.1.r3","data":{"document":artifact}}}})
+        "sources":{"api":{"kind":"local.openapi-3.1.r4","data":{"document":artifact}}}})
     .to_string();
     let base = "https://reports.test/1/";
     let set = ExternalSchemas::new(
@@ -720,7 +745,7 @@ fn source_reports_satisfy_their_published_schemas_and_a_check_has_no_change() {
         "doc.obi.json",
         "api",
         "--kind",
-        "local.openapi-3.1.r3",
+        "local.openapi-3.1.r4",
         "--replace",
         "--data",
         "@data.json",

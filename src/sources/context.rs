@@ -177,6 +177,7 @@ pub(super) fn commit(
     // status, as it does above and in every edit; a store failure refuses.
     let write_failed = std::cell::Cell::new(false);
     let removed = crate::service::store::Store::configured()?
+        .seen(next.value().view())
         .publish(&changes, || {
             publish().inspect_err(|_| write_failed.set(true))
         })

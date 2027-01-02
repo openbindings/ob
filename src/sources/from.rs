@@ -580,7 +580,7 @@ mod tests {
     fn a_refresh_moves_a_3_2_or_retired_source_only_by_name() {
         use openbindings_openapi::{KIND_30, KIND_31, KIND_32};
         const RETIRED: &str = "local.openapi-3.2.r3";
-        assert_eq!(KIND_32, "local.openapi-3.2.r4");
+        assert_eq!(KIND_32, "local.openapi-3.2.r5");
         let m = add(&["doc", "api", "--from", "api.json"]);
         let reader = crate::installed_kinds::builtins()
             .description_readers(None)
@@ -630,24 +630,24 @@ mod tests {
         assert!(!named.refused);
         assert_eq!(
             named.message,
-            "api.json is an OpenAPI 3.1.0 description, which local.openapi-3.1.r3 reads, not local.openapi-3.2.r4"
+            "api.json is an OpenAPI 3.1.0 description, which local.openapi-3.1.r4 reads, not local.openapi-3.2.r5"
         );
         let old = ingest("3.2.0", Some(RETIRED), None).unwrap_err();
         assert!(!old.refused);
         assert_eq!(
             old.message,
-            "api.json is an OpenAPI 3.2.0 description, which local.openapi-3.2.r4 reads, not local.openapi-3.2.r3"
+            "api.json is an OpenAPI 3.2.0 description, which local.openapi-3.2.r5 reads, not local.openapi-3.2.r3"
         );
         let kept = ingest("3.1.0", None, Some(KIND_32)).unwrap_err();
         assert!(kept.refused);
         assert_eq!(
             kept.message,
-            "api.json is an OpenAPI 3.1.0 description, which local.openapi-3.2.r4 does not read, and source api keeps its kind unless --kind names another; nothing was written"
+            "api.json is an OpenAPI 3.1.0 description, which local.openapi-3.2.r5 does not read, and source api keeps its kind unless --kind names another; nothing was written"
         );
         assert_eq!(
             kept.hints,
             [
-                "review every binding on source api, then give --kind local.openapi-3.1.r3 to change its kind deliberately"
+                "review every binding on source api, then give --kind local.openapi-3.1.r4 to change its kind deliberately"
             ]
         );
         for (version, kind) in [("3.2.0", KIND_32), ("3.1.0", KIND_31)] {
@@ -674,7 +674,7 @@ mod tests {
     fn a_refresh_moves_a_source_to_or_from_swagger_only_by_name() {
         use openbindings_openapi::{KIND_20, KIND_30, KIND_31, KIND_32};
         const RETIRED: &str = "local.openapi-3.2.r3";
-        assert_eq!(KIND_20, "local.openapi-2.0.r3");
+        assert_eq!(KIND_20, "local.openapi-2.0.r4");
         let m = add(&["doc", "api", "--from", "api.json"]);
         let reader = crate::installed_kinds::builtins()
             .description_readers(None)
@@ -741,7 +741,7 @@ mod tests {
             assert_eq!(
                 refused.message,
                 format!(
-                    "api.json is an OpenAPI {version} description, which local.openapi-2.0.r3 does not read, and source api keeps its kind unless --kind names another; nothing was written"
+                    "api.json is an OpenAPI {version} description, which local.openapi-2.0.r4 does not read, and source api keeps its kind unless --kind names another; nothing was written"
                 )
             );
             assert_eq!(refused.hints, deliberately(kind));
@@ -764,7 +764,7 @@ mod tests {
         assert_eq!(
             retired.hints,
             [
-                "review every binding on source api, then give --kind local.openapi-2.0.r3 --replace to change its kind deliberately"
+                "review every binding on source api, then give --kind local.openapi-2.0.r4 --replace to change its kind deliberately"
             ]
         );
         // --kind must read the description's edition, either way.
@@ -772,12 +772,12 @@ mod tests {
         assert!(!named.refused);
         assert_eq!(
             named.message,
-            "api.json is a Swagger 2.0 description, which local.openapi-2.0.r3 reads, not local.openapi-3.0.r3"
+            "api.json is a Swagger 2.0 description, which local.openapi-2.0.r4 reads, not local.openapi-3.0.r4"
         );
         let named = ingest(&openapi("3.0.3"), Some(KIND_20), None).unwrap_err();
         assert_eq!(
             named.message,
-            "api.json is an OpenAPI 3.0.3 description, which local.openapi-3.0.r3 reads, not local.openapi-2.0.r3"
+            "api.json is an OpenAPI 3.0.3 description, which local.openapi-3.0.r4 reads, not local.openapi-2.0.r4"
         );
     }
 

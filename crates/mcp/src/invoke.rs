@@ -9,14 +9,16 @@ use crate::{
     common::Common,
     data::{BadData, Output, Server, Side, SourceData, Votes, can_carry, read_source},
     decode::{
-        Emitted, Reading, notification_as_evidence, read_answer, read_handle, read_notification,
+        Emitted, Reading, notification_as_evidence, read_answer, read_checked_answer, read_handle,
+        read_notification,
     },
     json,
     kept::NoRoom,
     link::{
-        Answer, CANCEL_WAIT_MS, Challenge, Connector, Failure, Followed, Joined, Obstacle, Session,
-        Stage, Step, Supplied, Work, or_never,
+        Answer, Asker, CANCEL_WAIT_MS, Challenge, Connector, Failure, Followed, Joined, Obstacle,
+        Session, Stage, Step, Supplied, Work, or_never,
     },
+    output::{Check, OutputSchema},
     project::{Cursor, MAX_PAGES},
     request::{
         ACKNOWLEDGED, Bound, LOG_LEVEL, Method, PROGRESS, Read, Request, TASK_STATE, Task,
@@ -44,8 +46,8 @@ const MAX_ROUNDS: usize = 16;
 /// answered with an error in place of its result. A limit of this implementation. The number of
 /// questions that are answered has none.
 const MAX_LOST: usize = 3;
-/// How many notices of a state are kept until the handle says which task is meant. A limit of this
-/// implementation. The oldest go first.
+/// Pending selected notifications while the server has not identified the task.
+/// Exceeding this local bound fails the exchange rather than losing an output.
 const MAX_EARLY: usize = 32;
 
 /// Invokes bindings of this kind through servers that the host's connector opens.
@@ -253,7 +255,9 @@ impl fmt::Display for TaskNotice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::ResultLost => "the task was completed, but its result could not be had",
-            Self::StateDropped => "notices of states that came before the task's id were dropped",
+            Self::StateDropped => {
+                "too many notifications before the task id, the task may still exist"
+            }
             Self::OutOfReach => "the task cannot be asked for with the new authorization",
             Self::MayExist => "the answer to a call for a task was lost, and a task may exist",
             Self::NotOffered => {
@@ -409,6 +413,22 @@ fn holds_cursor(asked: &Request, params: &JsonValue) -> bool {
 /// Whether the client starts a program for this invocation alone.
 fn starts_alone(source: &SourceData, server: Option<&Server>) -> bool {
     !source.shared && matches!(server, Some(Server::Command { .. }))
+}
+
+// A failed or cancelled input never yields graceful end of input.
+// With no mapping, decline the stream without waiting for it.
+async fn receive(
+    io: &mut ProviderIo,
+    input: Option<crate::request::Contributions<'_>>,
+) -> Result<Option<JsonValue>, InvocationError> {
+    let Some(mut input) = input else {
+        io.close_input();
+        return Ok(None);
+    };
+    while let Some(value) = io.next().await {
+        input.push(value).map_err(unplaced)?;
+    }
+    input.finish().map_err(unplaced)
 }
 
 fn unplaced(why: Unplaced) -> InvocationError {
@@ -759,6 +779,8 @@ struct Own {
     /// Whether the invocation follows a task, and that task once its handle arrived.
     follows: bool,
     task: Option<String>,
+    /// Only a listing already required by this invocation can supply a schema.
+    output_schema: Option<(Asker, OutputSchema)>,
 }
 impl Own {
     fn listens_for(&self, params: Option<JsonRef<'_>>) -> bool {
@@ -1020,7 +1042,7 @@ impl<C: Connector> McpTools<C> {
         io: &mut ProviderIo,
         session: &mut Session<'_>,
         asked: &Request,
-        own: &Own,
+        own: &mut Own,
         server: &Server,
         tool: &str,
         stage: Stage,
@@ -1032,7 +1054,7 @@ impl<C: Connector> McpTools<C> {
                 own.revision,
                 &session.offers(own.revision),
                 session.introduction(),
-                cursor.next(),
+                cursor.current(),
             );
             let method = Method::ListTools;
             let page = self.question(io, session, asked, own, server, method, &params, stage);
@@ -1051,14 +1073,16 @@ impl<C: Connector> McpTools<C> {
                 listed.get("name").and_then(|name| name.as_str()).as_deref() == Some(tool)
             });
             if let Some(listed) = listed {
-                return Ok(Listed::Tool(listed.to_owned()));
+                let listed = listed.to_owned();
+                own.output_schema = Some((session.asker(), OutputSchema::from_tool(&listed)));
+                return Ok(Listed::Tool(listed));
             }
             bytes = bytes.saturating_add(page.text().len());
             match cursor.advance(&page) {
                 Ok(true) if bytes <= self.max_listing_bytes => {}
                 Ok(true) => break,
                 Ok(false) => return Ok(Listed::Nowhere),
-                Err(()) => return Ok(Listed::Unreadable),
+                Err(_) => return Ok(Listed::Unreadable),
             }
         }
         Ok(Listed::Beyond)
@@ -1073,7 +1097,7 @@ impl<C: Connector> McpTools<C> {
         io: &mut ProviderIo,
         session: &mut Session<'_>,
         asked: &Request,
-        own: &Own,
+        own: &mut Own,
         server: &Server,
         params: &JsonValue,
         sent: &[(String, String)],
@@ -1115,7 +1139,7 @@ impl<C: Connector> McpTools<C> {
         io: &mut ProviderIo,
         session: &mut Session<'_>,
         asked: &Request,
-        own: &Own,
+        own: &mut Own,
         server: &Server,
         agreed: &Agreement,
         tool: Option<JsonRef<'_>>,
@@ -1469,7 +1493,12 @@ impl<C: Connector> McpTools<C> {
         })
     }
 
-    async fn run(&self, request: BindingRequest, io: ProviderIo) -> Result<(), InvocationError> {
+    async fn run(
+        &self,
+        request: BindingRequest,
+        io: ProviderIo,
+        control: CancellationToken,
+    ) -> Result<(), InvocationError> {
         let (source, bound) = read(&request)?;
         let context = request.context.as_ref();
         match (source.describes, bound) {
@@ -1477,7 +1506,9 @@ impl<C: Connector> McpTools<C> {
             (Side::Server, Bound::Notice(told)) => {
                 self.tell_server(source, told, context, io).await
             }
-            (Side::Server, Bound::Request(asked)) => self.call(source, asked, context, io).await,
+            (Side::Server, Bound::Request(asked)) => {
+                self.call(source, asked, context, io, &control).await
+            }
         }
     }
 
@@ -1504,14 +1535,11 @@ impl<C: Connector> McpTools<C> {
         asked: Request,
         context: Option<&Context>,
         mut io: ProviderIo,
+        control: &CancellationToken,
     ) -> Result<(), InvocationError> {
         let (server, supplied) =
             prepare(&mut source, &asked, context, &self.connector, self.max_error_bytes)?;
-        let value = match asked.input {
-            None => None,
-            Some(_) => io.next().await,
-        };
-        io.close_input();
+        let value = receive(&mut io, asked.contributions()).await?;
         let params = asked.place(value.as_ref()).map_err(unplaced)?;
         // The new program cannot have given it, so nothing is started.
         if source.revisions == [Revision::Legacy2025]
@@ -1538,7 +1566,7 @@ impl<C: Connector> McpTools<C> {
         let Joined { mut link, common, offers } =
             self.open(&server, source.shared, supplied).await?;
         let mut session = Session::new(&mut *link, common);
-        session.deviation = self.deviation;
+        session.refuse_task_result = self.deviation == Deviation::TaskResultIsRefused;
         session.declared_by_keeper(offers);
         if let Some(answerer) = self.connector.answerer(&server) {
             session.answered_by(answerer, answerer.offers(), &server, source.shared);
@@ -1548,7 +1576,8 @@ impl<C: Connector> McpTools<C> {
         session.authorized_by(&self.connector, &server, subject);
         let ended = {
             let (io, session) = (&mut io, &mut session);
-            self.converse(io, session, &source, &asked, &server, &params, parameter_fields).await
+            self.converse(io, session, &source, &asked, &server, &params, parameter_fields, control)
+                .await
         };
         if session.is_stopped() {
             io.report_diagnostic(Arc::new(NoRoom));
@@ -1573,6 +1602,7 @@ impl<C: Connector> McpTools<C> {
         server: &Server,
         params: &JsonValue,
         parameter_fields: Option<Result<Vec<(String, String)>, InvocationError>>,
+        control: &CancellationToken,
     ) -> Result<(), InvocationError> {
         let agreed = self.agree(io, session, server, source).await?;
         let revision = agreed.revision;
@@ -1630,6 +1660,7 @@ impl<C: Connector> McpTools<C> {
             accepted: false,
             follows: asked.task.as_ref().is_some_and(|task| task.follow),
             task: None,
+            output_schema: None,
         };
         if let Some(said) = agreed.initialized.as_ref().filter(|_| method == Method::Initialize) {
             // Settling the revision sent this request, and nothing sends it again. No request has
@@ -1647,7 +1678,7 @@ impl<C: Connector> McpTools<C> {
         if asked.task.is_some() && !goes_plainly {
             let tool = params.get("name");
             goes_plainly =
-                !self.allows_task(io, session, asked, &own, server, &agreed, tool).await?;
+                !self.allows_task(io, session, asked, &mut own, server, &agreed, tool).await?;
         }
         if let (Method::Subscribe, Some(address)) = (method, &address) {
             session.subscribing(address, source.shared);
@@ -1664,8 +1695,6 @@ impl<C: Connector> McpTools<C> {
             }
             false => asked,
         };
-        // Notices of a state that came before the handle, which says whether they are this task's.
-        let mut early = VecDeque::new();
         let mut next = wire::Round::default();
         // For the whole call and not for one sending: a caller who reads that nothing happened may
         // call again, or by another binding.
@@ -1681,6 +1710,9 @@ impl<C: Connector> McpTools<C> {
             if let Some(token) = token {
                 session.expect_progress(token);
             }
+            // The handle identifies which task notices are ours. A later selected
+            // notification must wait behind them, including progress for this request.
+            let mut early = VecDeque::new();
             let task = asked.task.as_ref();
             if task.is_some() {
                 session.expect_task(id, agreed.declares("/tasks/cancel"));
@@ -1693,7 +1725,7 @@ impl<C: Connector> McpTools<C> {
                 params,
                 &next,
                 token,
-                task,
+                task.map(|task| wire::Task { ttl: task.ttl.as_ref() }),
             );
             // Asked before every sending, because another one may have come in the meantime.
             if let (Method::Unsubscribe, Some(address)) = (method, &address)
@@ -1723,7 +1755,29 @@ impl<C: Connector> McpTools<C> {
                     }
                     Some(Step::Notification(message)) => message,
                     // Dropping the link cancels the request.
-                    Some(Step::NoRoom) | None => return Err(InvocationError::execution_failed()),
+                    Some(Step::NoRoom) | None => {
+                        // No handle will arrive. Progress with our token is
+                        // still attributable even when earlier states aren't.
+                        if task.is_some()
+                            && (matches!(server, Server::Url(_)) || session.is_behind())
+                        {
+                            io.report_diagnostic(Arc::new(TaskNotice::MayExist));
+                        }
+                        session.take_back();
+                        for message in early {
+                            // The deadline has already passed. Preserve the ready
+                            // prefix only. Dropping a pending SDK send withdraws it.
+                            use std::task::Poll;
+                            let mut send = std::pin::pin!(self.emit(io, asked, &own, &message));
+                            match std::future::poll_fn(|cx| Poll::Ready(send.as_mut().poll(cx)))
+                                .await
+                            {
+                                Poll::Ready(result) => result?,
+                                Poll::Pending => break,
+                            }
+                        }
+                        return Err(InvocationError::execution_failed());
+                    }
                 };
                 match own.acknowledged(&message) {
                     None => {}
@@ -1741,10 +1795,17 @@ impl<C: Connector> McpTools<C> {
                     }
                 }
                 let method = message.value().get("method").and_then(|name| name.as_str());
-                if own.follows && task.is_some() && method.as_deref() == Some(TASK_STATE) {
+                if own.follows
+                    && task.is_some()
+                    && let Some(method) = method.as_deref()
+                    && (method == TASK_STATE || !early.is_empty())
+                    && asked.emit.iter().any(|entry| entry.notification == method)
+                    && (method == TASK_STATE || own.owns(method, message.value().get("params")))
+                {
                     if early.len() == MAX_EARLY {
-                        early.pop_front();
                         io.report_diagnostic(Arc::new(TaskNotice::StateDropped));
+                        session.take_back();
+                        return Err(InvocationError::execution_failed());
                     }
                     early.push_back(message);
                     continue;
@@ -1802,7 +1863,6 @@ impl<C: Connector> McpTools<C> {
                 (_, Some((id, state)), _) => {
                     session.follow_task(&id, &state, agreed.declares("/tasks/cancel"));
                     let own = Own { task: Some(id), ..own.clone() };
-                    let early = std::mem::take(&mut early);
                     match self.follow(io, session, asked, &own, server, state, early).await {
                         Ok(Some(ended)) => {
                             note_ended(io, session.followed());
@@ -1820,6 +1880,11 @@ impl<C: Connector> McpTools<C> {
                 }
                 // The answer is the tool's own, or there is none.
                 (Some(_), None, answer) => {
+                    // A direct answer identifies no task. Discard its unrelated
+                    // states while still delivering selected progress in wire order.
+                    for message in early {
+                        self.deliver(io, session, asked, &own, &message).await?;
+                    }
                     // What a program did that this client started, and that ended, is over.
                     let goes_on = matches!(server, Server::Url(_)) || session.is_behind();
                     if goes_on && matches!(answer, Answer::Failed(Failure::Lost)) {
@@ -1874,7 +1939,7 @@ impl<C: Connector> McpTools<C> {
                         // Before the host can be asked for authorization of the listing.
                         note(io, code, &error);
                         let corrected =
-                            self.corrected(io, session, asked, &own, server, params, &marked);
+                            self.corrected(io, session, asked, &mut own, server, params, &marked);
                         let corrected = corrected.await?;
                         if session.begun() {
                             // The tool runs after all.
@@ -1922,7 +1987,18 @@ impl<C: Connector> McpTools<C> {
                     return Err(unanswered(io, &failure, reached, self.max_error_bytes));
                 }
             };
-            match read_answer(asked, &result, revision, self.deviation) {
+            // A schema failure alone is an unreadable success. Keep the reason
+            // local, without copying unselected tool data into a new error payload.
+            let mut problem = None;
+            let check = |object: &JsonObject| {
+                // A private tool listing is inapplicable after authorization changed.
+                let Some((issuer, schema)) = &own.output_schema else { return Ok(()) };
+                if !session.same_listing_authorization() || *issuer != session.asker() {
+                    return Ok(());
+                }
+                schema.check(object, revision, control).map_err(|why| problem = Some(why))
+            };
+            match read_checked_answer(asked, &result, revision, self.deviation, check) {
                 Reading::Success(value) => {
                     // The open invocation withdraws at its end what it asked for. Without `emit`
                     // the subscription stays for the session.
@@ -1981,6 +2057,9 @@ impl<C: Connector> McpTools<C> {
                     (reached, attempt) = (Reached::Later, 0);
                 }
                 Reading::Interim { .. } | Reading::Unreadable => {
+                    if let Some(problem) = problem {
+                        io.report_diagnostic(Arc::new(problem));
+                    }
                     return Err(InvocationError::execution_failed());
                 }
             }
@@ -2003,11 +2082,11 @@ impl<C: Connector> BindingInvoker for McpTools<C> {
         &'a self,
         request: BindingRequest,
         io: ProviderIo,
-        // The SDK drops this future on cancellation. The link then sends its `on_drop` message, so
-        // nothing here needs to watch the token.
-        _control: CancellationToken,
+        // Dropping this future withdraws outstanding I/O. Synchronous schema work
+        // observes the same cancellation token cooperatively.
+        control: CancellationToken,
     ) -> Self::Invoke<'a> {
-        Box::pin(self.run(request, io))
+        Box::pin(self.run(request, io, control))
     }
 
     fn handle_preflight<'a>(

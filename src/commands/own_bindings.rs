@@ -3,7 +3,7 @@
 //! way of calling a command. No binding takes the value of stored context.
 pub(crate) const FILE: &str = include_str!("../../docs/examples/ob.usage.kdl");
 
-// The writer supplies the input expressions for the operations with
+// The writer supplies the native placements for the operations with
 // closed projections. All other input mappings are complete here.
 pub(crate) const FILE_BINDINGS: [(&str, &str); 22] = [
     (

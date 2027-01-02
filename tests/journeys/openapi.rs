@@ -5,7 +5,7 @@ use super::{
 };
 use serde_json::{Value, json};
 pub const JSON: &str = "application/json";
-pub const KIND31: &str = "local.openapi-3.1.r3";
+pub const KIND31: &str = "local.openapi-3.1.r4";
 
 pub fn api(version: &str, server: &str, paths: Value) -> Value {
     json!({"openapi":version,"info":{"title":"Kiln ledger","version":"1"},"servers":[{"url":server}],"paths":paths})

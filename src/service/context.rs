@@ -1,5 +1,4 @@
-use super::covered;
-use super::store::{Choices, Key, Store, Stored, document_name};
+use super::store::{Choices, Found, Key, Store, Stored, document_name};
 use super::*;
 use crate::{
     json::Json,
@@ -37,7 +36,8 @@ pub(crate) async fn supplied(arg: &str, option: &'static str, doc: &str) -> Resu
     let typed = arg == "-" && super::prompt::stdin_is_terminal();
     let _echo = prompt::hidden(typed)?;
     if typed {
-        if let Some(from) = interfaces::registered_from(doc) {
+        let from = obi::behind_shortcut(doc);
+        if let Some(from) = from {
             writeln!(crate::output::stderr(), "{from}")?;
         }
         prompt::reading("the context object", ", not echoed")?;
@@ -162,6 +162,15 @@ pub(super) fn stored_message(
     if stored.earlier {
         line.push_str(&format!(
             "; replaced the context stored when {source} had a different kind or data"
+        ));
+    }
+    if !stored.left.is_empty() {
+        let names: Vec<_> = (stored.left.iter())
+            .map(|(name, _)| name.as_deref().unwrap_or("each sign-in"))
+            .collect();
+        line.push_str(&format!(
+            "; removed what does not go with {source} as it is now: {}",
+            text::series(&names, "and")
         ));
     }
     let group = provider.and_then(Provider::context_summary_group);
@@ -598,21 +607,19 @@ pub(super) fn run(
                     value = supplied(arg(m,"value"), "<value>", doc) => value,
                 }
             })?;
-            // Giving it may take long, and no call uses what is stored for a
-            // registration that is gone.
             if document_name(doc)? != key.document {
-                let message = format!(
-                    "{} was registered again before the value was given. Nothing was stored",
-                    obi::label(doc)
-                );
-                return Err(Error::new(3, "ERR_REFUSED", message)
-                    .hint("run ob context set again to store it for the new registration"));
+                return Err(Error::new(
+                    3,
+                    "ERR_REFUSED",
+                    "the document location changed before the value was given. Nothing was stored",
+                )
+                .hint("check the location and run ob context set again"));
             }
             let dry_run = m.get_flag("dry-run");
+            let store = store.seen(sources_of(doc, &loaded)?.value().view());
             if let Some(scope) = &scope {
                 only_choices(&value, choices, scope, doc, source)?;
             }
-            let whole = scope.is_none();
             let stored = match scope {
                 Some(Scope::Operation(operation)) => {
                     store.set_choice(&key, &operation, &value, dry_run)?
@@ -628,15 +635,12 @@ pub(super) fn run(
                     stored
                 }
             };
-            let mut counts = None;
-            if !dry_run {
-                let of = (sources_of(doc, &loaded)?.value().view(), data);
-                let given = (&value, &stored);
-                counts = covered::note(&store, &key, provider, of, given, whole, warnings);
-            }
             stored_message(&stored, doc, source, dry_run, provider)?;
-            if let Some(counts) = counts {
+            if let Some(counts) = &stored.counts {
                 writeln!(crate::output::stderr(), "{counts}")?;
+            }
+            if let Some(unnoted) = stored.unnoted {
+                warnings.warn(unnoted);
             }
         }
         CommandId::ContextRemove if let Some(name) = operation_arg() => {
@@ -1034,14 +1038,14 @@ fn listed_context(
         .collect::<Vec<_>>();
     (names.join(", "), Json::Members(entries))
 }
-/// Whether stored context still matches its source's entry, so a call uses it.
+/// Whether a call uses stored context, for the source as it is.
 pub(super) enum Freshness<'a> {
     Current {
         document: &'a openbindings::Document,
         kind: Cow<'a, str>,
     },
     /// No call uses it: the document is gone, or no longer has the source,
-    /// or the source has another kind or data.
+    /// or the source has another kind or data that none of it is for.
     Stale,
     /// ob cannot tell: it fetches no URL to tell, and a document it cannot
     /// read tells nothing.
@@ -1056,8 +1060,10 @@ impl Freshness<'_> {
         }
     }
 }
+/// `found` is what the record holds. Without it, only the very entry that it was
+/// stored for is current.
 pub(super) fn freshness<'a>(
-    record: &Key,
+    (record, found): (&Key, Option<&Found>),
     documents: &'a mut HashMap<String, Option<Loaded>>,
 ) -> Freshness<'a> {
     if obi::is_url(&record.document) {
@@ -1070,13 +1076,6 @@ pub(super) fn freshness<'a>(
             .ok()
     });
     let Some(loaded) = loaded else {
-        if interfaces::is_interface(&record.document) {
-            return if interfaces::gone(&record.document) {
-                Freshness::Stale
-            } else {
-                Freshness::Unknown
-            };
-        }
         return match std::fs::symlink_metadata(&record.document) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Freshness::Stale,
             _ => Freshness::Unknown,
@@ -1096,7 +1095,7 @@ pub(super) fn freshness<'a>(
         return Freshness::Stale;
     };
     match Key::new(&record.document, &record.source, &kind, entry.get("data")) {
-        Ok(current) if current.same_entry(record) => Freshness::Current {
+        Ok(current) if current.takes(record, found) => Freshness::Current {
             document: root,
             kind,
         },
@@ -1116,19 +1115,10 @@ pub(super) fn as_typed(document: &str) -> std::borrow::Cow<'_, str> {
     if obi::is_url(document) {
         return document.into();
     }
-    if interfaces::is_interface(document) {
-        return interfaces::typed(document).into();
-    }
     let relative = std::env::current_dir().ok().and_then(|here| {
         let rest = std::path::Path::new(document).strip_prefix(here).ok()?;
         let rest = rest.to_str().filter(|r| !r.is_empty())?;
-        // A file whose name reads as a registered interface's.
-        let dot = if interfaces::is_interface(rest) {
-            "./"
-        } else {
-            ""
-        };
-        Some(format!("{dot}{rest}"))
+        Some(rest.to_owned())
     });
     relative.map_or(document.into(), Into::into)
 }
@@ -1223,7 +1213,14 @@ fn list(
         {
             return None;
         }
-        let freshness = freshness(&record, &mut documents);
+        let found = Found {
+            context: c.clone(),
+            choices: choices.clone(),
+            renewal_places: vec![],
+            left: vec![],
+            given: None,
+        };
+        let freshness = freshness((&record, Some(&found)), &mut documents);
         let mut gone = Vec::new();
         let mut public = None;
         if let Freshness::Current { document, kind } = &freshness {
@@ -1394,8 +1391,33 @@ fn list(
         } else {
             continue;
         };
+        // A bare word can resolve to a shortcut once the file disappears.
+        // Include the file operand explicitly, also for a file named "-".
+        let operand = as_typed(&record.document);
+        let operand = if !obi::is_url(&record.document)
+            && (crate::install::interfaces::is_word(&operand) || operand == "-")
+        {
+            format!("./{operand}").into()
+        } else {
+            operand
+        };
+        // A directory in place of a former link can make a parent
+        // component select another row. Check the suggested operand.
+        if !obi::is_url(&record.document)
+            && document_name(&operand).as_deref().ok() != Some(record.document.as_str())
+        {
+            crate::output::diagnostic(
+                &mut crate::output::stderr(),
+                "hint",
+                format!(
+                    "the stored path {} no longer selects this record. Check the path before removing any context",
+                    text::name(&record.document)
+                ),
+            )?;
+            continue;
+        }
         let hint = removal_hint(
-            &text::document_argument(&as_typed(&record.document)),
+            &text::document_argument(&operand),
             &record.source,
             None,
             reason,

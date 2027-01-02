@@ -76,7 +76,7 @@ fn a_replacement_locates_unusable_binding_data_and_gives_the_kind_remedy() {
         (
             "output",
             "$ +",
-            "output is not a JSONata expression (OA31-024)",
+            "embedded expressions are retired. Use native placement or an ordinary operation (OA31-024)",
         ),
     ] {
         let mut doc = held.clone();
@@ -149,7 +149,7 @@ fn built_in_pull_and_check_report_source_deprecation_without_editing() {
         } else {
             output.stdout
         };
-        assert!(text.contains("api   local.openapi-3.1.r3"));
+        assert!(text.contains("api   local.openapi-3.1.r4"));
         assert!(text.contains("notice      bindings/read.api: The source marks GET /read deprecated. (openbindings.openapi.deprecated-operation)"), "{text}");
         let reply = s.ob(&[args.as_slice(), &["-F", "json"]].concat()).code(0);
         let report: Value = serde_json::from_str(&reply.stdout).unwrap();
@@ -515,7 +515,7 @@ fn matching_proposals_do_not_settle_record_conflicts() {
     );
     api["servers"] = json!([{"url":"https://items.example"}]);
     let doc = json!({"openbindings":"0.2.0",
-        "sources":{"api":{"kind":"local.openapi-3.2.r4","data":{"document":api}}},
+        "sources":{"api":{"kind":"local.openapi-3.2.r5","data":{"document":api}}},
         "operations":{"items":{"input":{"type":"object","properties":{},"additionalProperties":false},
                     "output":{"type":"array","items":{"type":"integer"},"minItems":2}}},
         "bindings":{"items.api":{"operation":"items","source":"api",
@@ -555,7 +555,7 @@ fn an_unassessed_record_conflict_remains_visible() {
     );
     api["servers"] = json!([{"url":"https://items.example"}]);
     let doc = json!({"openbindings":"0.2.0",
-        "sources":{"api":{"kind":"local.openapi-3.2.r4","data":{"document":api}}},
+        "sources":{"api":{"kind":"local.openapi-3.2.r5","data":{"document":api}}},
         "operations":{"items":{"input":{"type":"object","properties":{},"additionalProperties":false},
                     "output":{"type":"array","items":{"type":"integer"},"minItems":2}}},
         "bindings":{"items.api":{"operation":"items","source":"api",
@@ -631,7 +631,7 @@ fn browse_location() -> Value {
     );
     json!({
         "openbindings":"0.2.0",
-        "sources":{"stockroom":{"kind":"local.openapi-3.0.r3","data":{"document":service}}},
+        "sources":{"stockroom":{"kind":"local.openapi-3.0.r4","data":{"document":service}}},
         "operations":{"browseLocation":{"input":{"type":"object","properties":{"location":{"type":"string"}},
             "required":["location"],"additionalProperties":false}}},
         "bindings":{"browseLocation.stockroom":{"operation":"browseLocation","source":"stockroom",
@@ -705,7 +705,7 @@ fn assess_both_sources_realizing_get_pet_by_id() {
     for (key, kind, version, schema) in [
         (
             "petstore30",
-            "local.openapi-3.0.r3",
+            "local.openapi-3.0.r4",
             "3.0.3",
             json!({"type":"integer"}),
         ),
@@ -953,7 +953,7 @@ fn check_judges_each_binding_under_its_selected_request_media() {
     s.put_json(
         "doc",
         &json!({"openbindings":"0.2.0","operations":{},"sources":{"media":{
-            "kind":"local.openapi-3.0.r3","data":{"document":api}
+            "kind":"local.openapi-3.0.r4","data":{"document":api}
         }}}),
     );
     let run = |flags: &[&str]| s.ob(&[&["source", "pull", "doc", "media"][..], flags].concat());
@@ -1006,7 +1006,7 @@ fn checked_pair(s: &Session, code: i32) -> Value {
 
 #[test]
 fn hand_adapted_map_remains_visible_with_unrelated_entries_and_a_shared_schema() {
-    for (kind, version) in [("local.openapi-3.0.r3", "3.0.3"), (KIND, "3.1.0")] {
+    for (kind, version) in [("local.openapi-3.0.r4", "3.0.3"), (KIND, "3.1.0")] {
         let s = Session::new();
         let mut doc = browse_location();
         doc["schemas"]["LocalSummary"] = json!({"type":"integer"});

@@ -13,7 +13,7 @@ This follows the SDK's tools/attribution.py, with one inventory for the binary.
   directory named for licenses, such as .licenses or LICENSES, or whose names
   start with LICENSE, UNLICENSE, COPYING, COPYRIGHT, NOTICE or THIRD-PARTY, have
   NOTICE or NOTICES as a word, or are AUTHORS. That includes the notices of the
-  evaluator module that openbindings-jsonata embeds.
+  evaluator module that bounded-jsonata embeds.
 * A package has its own terms when a license file at its root holds the wording of
   a license. Its name may add only words of the package's declared license, as in
   LICENSE-MIT, and .txt or .md. Another license file, such as LICENSE-vendored or

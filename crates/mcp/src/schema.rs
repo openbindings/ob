@@ -1,48 +1,13 @@
 //! Moving a schema between a tool declaration and a document, and reading `x-mcp-header` marks.
 //! Nothing here evaluates a schema.
-use crate::{
-    data::{distinct_without_case, is_token, pointer_tokens},
-    draft07, json,
-};
-use openbindings::{Document, JsonKind, JsonRef, JsonValue};
+use crate::{data::pointer_tokens, json};
+use openbindings::{Document, JsonRef, JsonValue};
 use std::collections::BTreeSet;
 
 const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
-pub(crate) const MARK: &str = "x-mcp-header";
 /// Every keyword that names a schema or refers by such a name.
 const IDENTITY: [&str; 6] =
     ["$id", "$anchor", "$dynamicAnchor", "$dynamicRef", "$recursiveAnchor", "$recursiveRef"];
-/// A limit of this implementation, so that recursion stays within an ordinary stack.
-pub(crate) const MAX_DEPTH: usize = 128;
-
-/// Where 2020-12 places subschemas, under each keyword.
-pub(crate) enum Holds {
-    Schema,
-    List,
-    Map,
-}
-pub(crate) fn holds(keyword: &str) -> Option<Holds> {
-    Some(match keyword {
-        "additionalProperties"
-        | "propertyNames"
-        | "items"
-        | "contains"
-        | "not"
-        | "if"
-        | "then"
-        | "else"
-        | "unevaluatedItems"
-        | "unevaluatedProperties"
-        | "contentSchema" => Holds::Schema,
-        "prefixItems" | "allOf" | "anyOf" | "oneOf" => Holds::List,
-        // `definitions` has no meaning in 2020-12, but pointers still reach into it.
-        "properties" | "patternProperties" | "dependentSchemas" | "$defs" | "definitions" => {
-            Holds::Map
-        }
-        _ => return None,
-    })
-}
-
 /// This implementation does not move a schema, because of the keyword that is named. `None` when it
 /// is too deep or no valid schema. Each is a limit and not a rule.
 ///
@@ -85,11 +50,6 @@ pub struct Moved {
     pub text: String,
     /// Whether the schema has an `x-mcp-header` mark.
     pub had_marks: bool,
-}
-
-/// Escape one name as a JSON Pointer token.
-pub(crate) fn pointer_token(name: &str) -> String {
-    name.replace('~', "~0").replace('/', "~1")
 }
 
 /// Escape one name as a JSON Pointer token inside a URI fragment.
@@ -250,11 +210,6 @@ pub(crate) fn fits_document(version: &str, key: &str, slot: &str, schema: &str) 
         .is_some()
 }
 
-/// Whether the root says `"type": "<wanted>"` in so many words.
-pub(crate) fn root_type_is(schema: JsonRef<'_>, wanted: &str) -> bool {
-    schema.get("type").and_then(|kind| kind.as_str()).as_deref() == Some(wanted)
-}
-
 /// Every schema that a value has to satisfy as a whole: the stated one, what its `$ref` names
 /// inside `document`, and the members of its `allOf`. A reference is followed once, so references
 /// that come back end here. A document chooses how long a chain of names is, so this is a loop and
@@ -287,75 +242,7 @@ pub(crate) fn shows_type(document: JsonRef<'_>, schema: JsonRef<'_>, wanted: &st
     }
 }
 
-/// A mark that 2026-07-28 does not permit, so an HTTP client must leave the tool out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BadMarks;
-
-/// Every mark as a name and a pointer into the arguments. The places are those of draft-07 when the
-/// schema names it, also the ones that it ignores, and otherwise those of 2020-12.
-pub fn marks(input: JsonRef<'_>) -> Result<Vec<(String, String)>, BadMarks> {
-    let mut found = Vec::new();
-    find_marks(input, draft07::is_named(input), Some(String::new()), &mut found, 0)?;
-    if distinct_without_case(found.iter().map(|(name, _)| &**name)) {
-        Ok(found)
-    } else {
-        Err(BadMarks)
-    }
-}
-
-/// `pointer` is `None` once anything other than `properties` led here.
-fn find_marks(
-    schema: JsonRef<'_>,
-    is_draft_07: bool,
-    pointer: Option<String>,
-    found: &mut Vec<(String, String)>,
-    depth: usize,
-) -> Result<(), BadMarks> {
-    let Some(members) = schema.members() else {
-        return Ok(());
-    };
-    if depth > MAX_DEPTH {
-        return Err(BadMarks);
-    }
-    if let Some(mark) = schema.get(MARK) {
-        let name = mark.as_str().filter(|name| is_token(name)).ok_or(BadMarks)?;
-        let pointer = pointer.clone().filter(|pointer| !pointer.is_empty()).ok_or(BadMarks)?;
-        // A list of types is not accepted. Upstream names single types only.
-        if !["string", "integer", "boolean"].iter().any(|kind| root_type_is(schema, kind)) {
-            return Err(BadMarks);
-        }
-        found.push((name.into_owned(), pointer));
-    }
-    let has_places = draft07::has_places(schema);
-    for member in members {
-        let name = member.name.as_str().unwrap_or_default();
-        let value = member.value;
-        let place = if is_draft_07 { draft07::renamed(&name, has_places) } else { &*name };
-        match holds(place) {
-            Some(Holds::Schema) => find_marks(value, is_draft_07, None, found, depth + 1)?,
-            Some(Holds::List) => {
-                for item in value.elements().into_iter().flatten() {
-                    find_marks(item, is_draft_07, None, found, depth + 1)?;
-                }
-            }
-            Some(Holds::Map) => {
-                for entry in value.members().into_iter().flatten() {
-                    let next = match (&*name, &pointer, entry.name.as_str()) {
-                        ("properties", Some(pointer), Some(property)) => {
-                            Some(format!("{pointer}/{}", pointer_token(&property)))
-                        }
-                        _ => None,
-                    };
-                    find_marks(entry.value, is_draft_07, next, found, depth + 1)?;
-                }
-            }
-            None => {}
-        }
-    }
-    Ok(())
-}
-
-/// Whether a value is a JSON object.
-pub(crate) fn is_object(value: JsonRef<'_>) -> bool {
-    value.kind() == JsonKind::Object
-}
+pub use mcp_protocol::schema::{BadMarks, marks};
+pub(crate) use mcp_protocol::schema::{
+    Holds, MARK, MAX_DEPTH, holds, is_object, pointer_token, root_type_is,
+};

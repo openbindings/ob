@@ -437,7 +437,7 @@ fn no_edit_of_either_owner_or_provider_work_on_unsupported_hops() {
 const CALL: &str = r#"{"openbindings":"0.2.0","operations":{"run":{"$ref":"urn:library#/op"}},"sources":{"api":{"$ref":"urn:library#/source"}},"bindings":{"b":{"$ref":"urn:library#/binding"}}}"#;
 const LIBRARY: &str = r##"{
   "op":{"aliases":["old"],"input":{"$ref":"#/op/output"},"output":{"type":"object","examples":[{"$ref":"urn:literal"}]}},
-  "source":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"https://never.invalid"}],"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}},
+  "source":{"kind":"local.openapi-3.1.r4","data":{"document":{"openapi":"3.1.0","info":{"title":"t","version":"1"},"servers":[{"url":"https://never.invalid"}],"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}}},
   "binding":{"operation":"run","source":"api","data":{"path":"/x","method":"get"}}
 }"##;
 
@@ -478,11 +478,15 @@ fn local_preflight_keeps_the_proof_and_refuses_unsupported_transfer() {
     *args.last_mut().unwrap() = "{}";
     case.put(
         "lib",
-        LIBRARY.replace("local.openapi-3.1.r3", "requires.delegate"),
+        LIBRARY.replace("local.openapi-3.1.r4", "requires.delegate"),
     );
     args.extend(["--context", "@must-not-read"]);
     let a = error(case.run(3, &args));
     assert_eq!(a["code"], "ERR_UNSUPPORTED_NATIVE_REFERENCES");
+    let why = "binding b is of a kind that is not built in, and ob cannot give a delegate a document with native references, so the call was not sent";
+    assert_eq!(a["message"], why);
+    let hint = "choose a built-in binding with --binding, or see ob help native";
+    assert_eq!(a["hints"], json!([hint]));
     assert_eq!(a["mayHaveTakenEffect"], false);
     assert!(!case.0.path().join("empty").exists());
     case.put("lib", LIBRARY.replace("#/op/output", "urn:external"));
@@ -586,7 +590,7 @@ fn matching_shapes_with_different_descriptions_require_a_merge_choice() {
 
 #[test]
 fn native_apply_edits_one_slot_and_repulls_without_rewriting_names() {
-    let original = r#"{"openbindings":"0.2.0","operations":{"a":{"input":true},"a/input":{"aliases":["a/input","send","send"],"input":{"type":"object","properties":{},"additionalProperties":false}},"a~1input":{},"a%2Finput":{},"送信":{},"e\u0301":{},"é":{},"\u0000":{}},"sources":{"api":{"kind":"local.openapi-3.1.r3","data":{"document":{"openapi":"3.1.0","info":{"title":"Service","version":"1"},"servers":[{"url":"https://example.invalid"}],"paths":{"/0":{"get":{"operationId":"send","parameters":[{"name":"id","in":"query","schema":{"type":"string"}}],"responses":{"204":{"description":"Done"}}}},"/8":{"get":{"operationId":"fresh","responses":{"204":{"description":"Done"}}}}}}}}},"bindings":{"b/key":{"operation":"a/input","source":"api","data":{"path":"/0","method":"get","input":{}}}}}"#;
+    let original = r#"{"openbindings":"0.2.0","operations":{"a":{"input":true},"a/input":{"aliases":["a/input","send","send"],"input":{"type":"object","properties":{},"additionalProperties":false}},"a~1input":{},"a%2Finput":{},"送信":{},"e\u0301":{},"é":{},"\u0000":{}},"sources":{"api":{"kind":"local.openapi-3.1.r4","data":{"document":{"openapi":"3.1.0","info":{"title":"Service","version":"1"},"servers":[{"url":"https://example.invalid"}],"paths":{"/0":{"get":{"operationId":"send","parameters":[{"name":"id","in":"query","schema":{"type":"string"}}],"responses":{"204":{"description":"Done"}}}},"/8":{"get":{"operationId":"fresh","responses":{"204":{"description":"Done"}}}}}}}}},"bindings":{"b/key":{"operation":"a/input","source":"api","data":{"path":"/0","method":"get","input":{}}}}}"#;
     let case = Case::new(original);
     let pull = ["source", "pull", "root", "api", "--native", "-Fjson"];
     case.run(0, &pull);
@@ -687,6 +691,36 @@ fn native_hops_cannot_silently_replace_a_saved_destination() {
         0,
         &[PREFLIGHT, &registration, &["--context", "@defaults"]].concat(),
     );
+}
+
+/// The frame alone tells its reader what the call needs.
+#[test]
+fn a_frame_for_a_native_document_carries_the_challenge() {
+    let (case, mut doc) = local_call("https://declared.invalid");
+    case.run(0, &["context", "remove", "root", "api"]);
+    doc["operations"]["extra"] = json!({"$ref":"#/x-op"});
+    let api = &mut doc["sources"]["api"]["data"]["document"];
+    api["components"] = json!({"securitySchemes":{"key":{"type":"http","scheme":"bearer"}}});
+    api["security"] = json!([{"key":[]}]);
+    case.put("root", doc.to_string());
+    let call = [
+        "invoke",
+        "root",
+        "run",
+        "--native",
+        "--frames",
+        "--no-input",
+        "-Fjson",
+    ];
+    let end = case.run(3, &call);
+    let frame: Value = serde_json::from_slice(&end.stdout).unwrap();
+    let report = error(end);
+    assert_eq!(report["code"], "CONTEXT_REQUIRED", "{report}");
+    assert!(report["challenge"].is_object(), "{report}");
+    let expected = json!({"kind":"error", "binding":"b", "error":{
+        "code":"CONTEXT_REQUIRED", "data":report["challenge"]
+    }});
+    assert_eq!(frame, expected);
 }
 
 #[test]
@@ -830,7 +864,7 @@ fn native_marker_check_observes_a_writer_under_the_store_lock() {
 #[test]
 fn ordinary_reports_keep_their_format_and_locate_referenced_kind_data() {
     let case = Case::new(
-        r##"{"openbindings":"0.2.0","operations":{"go":{}},"sources":{"s":{"$ref":"#/x-src"}},"x-src":{"kind":"local.openapi-3.1.r3","data":false}}"##,
+        r##"{"openbindings":"0.2.0","operations":{"go":{}},"sources":{"s":{"$ref":"#/x-src"}},"x-src":{"kind":"local.openapi-3.1.r4","data":false}}"##,
     );
     let report = |code, args: &[&str]| {
         let result = case.run(code, args);

@@ -14,7 +14,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"read": "read", "pay": "pay"}, "edges": [["$input", "read"], ["read", "$output"], ["read", "pay"]]}
+       "data": {"nodes": {"read": {"operation": "read"}, "pay": {"operation": "pay"}}, "edges": [["$input", "read"], ["read", "$output"], ["read", "pay"]]}
       },
       "read": {"operation": "read", "source": "local", "data": "read"},
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
@@ -62,7 +62,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay", "book": "book"}, "edges": [["$input", "pay"], ["pay", "book"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}, "book": {"operation": "book"}}, "edges": [["$input", "pay"], ["pay", "book"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"},
       "book": {"operation": "book", "source": "remote", "data": "book"}
@@ -108,7 +108,7 @@
       "main": {
        "operation": "main",
        "source": "graphs",
-       "data": {"nodes": {"pay": "pay"}, "edges": [["$input", "pay"], ["pay", "$output"]]}
+       "data": {"nodes": {"pay": {"operation": "pay"}}, "edges": [["$input", "pay"], ["pay", "$output"]]}
       },
       "pay": {"operation": "pay", "source": "remote", "data": "pay"}
      }

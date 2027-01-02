@@ -233,6 +233,20 @@ pub(crate) fn validate(id: CommandId, m: &ArgMatches, command: &Command) -> Resu
             }
         }
         SourcePull => {
+            if present(m, "callback-use") && !on(m, "describe-service") {
+                return usage("--callback-use requires --describe-service");
+            }
+            if on(m, "describe-service")
+                && (values(m, "key").len() != 1
+                    || present(m, "add")
+                    || present(m, "apply")
+                    || on(m, "prune")
+                    || on(m, "check"))
+            {
+                return usage(
+                    "--describe-service takes one source key on a plain pull or its --dry-run preview",
+                );
+            }
             // Only a check's answer is its exit status (R11).
             if on(m, "quiet") && !on(m, "check") {
                 return usage("ob source pull takes -q only with --check");
@@ -726,7 +740,7 @@ pub(crate) fn swapped_document<S: AsRef<str>>(
     let places = positional_words(leaf, words, path.split(' ').count() - 1);
     let (&at, &other) = (places.first()?, places.get(1)?);
     let (name, document) = (words[at].as_ref(), words[other].as_ref());
-    // A URL or a registered interface, which are no files.
+    // A URL cannot name a writable file.
     let url = crate::obi::read_only;
     if name == "-" || url(name) || exists(name) || document == "-" {
         return None;

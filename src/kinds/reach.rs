@@ -127,8 +127,13 @@ pub struct Address {
 /// Where a call goes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Destination {
-    /// The program with this name, and the file that is today, if there is one.
-    Program { name: String, file: Option<PathBuf> },
+    /// The program with this name, the file that is today, if there is one, and the
+    /// arguments that the source itself gives it, which can say what it runs.
+    Program {
+        name: String,
+        file: Option<PathBuf>,
+        with: Vec<String>,
+    },
     /// The address, or template of addresses, of a server.
     Address(Address),
     /// The address of a place to sign in.
@@ -151,6 +156,22 @@ pub struct Variable {
     pub default: Option<String>,
     /// The values it can take. None where it can take any.
     pub values: Option<Vec<String>>,
+}
+
+/// A program with the arguments that its source gives it, in words.
+pub fn started(name: &str, with: &[String]) -> String {
+    let name = text::excerpt(name);
+    if with.is_empty() {
+        return name;
+    }
+    const SHOWN: usize = 10;
+    let more = with.len().saturating_sub(SHOWN);
+    let shown = with.iter().take(SHOWN);
+    let mut with: Vec<_> = shown.map(|one| text::excerpt(one)).collect();
+    if more > 0 {
+        with.push(format!("{} more", text::grouped(more)));
+    }
+    format!("{name} with {}", text::series(&with, "and"))
 }
 
 /// Which file a program is today, in words.

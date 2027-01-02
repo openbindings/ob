@@ -15,7 +15,7 @@ pub(crate) fn document() -> Result<Vec<u8>> {
         "openbindings": "0.2.0",
         "operations": {},
         "bindings": {},
-        "sources": {"ob": {"kind": "local.usage-7.7.r1", "data": {"document": FILE}}}
+        "sources": {"ob": {"kind": "local.usage-7.7.r2", "data": {"document": FILE}}}
     });
     for (name, binding) in FILE_BINDINGS {
         let mut data: Value = serde_json::from_str(binding)

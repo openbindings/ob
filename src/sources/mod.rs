@@ -27,6 +27,15 @@ use openbindings_kind_description::{
 };
 use std::io::{self, Write};
 
+/// Quoting alone cannot keep a leading hyphen from being read as a flag.
+fn prefix_option(prefix: &str) -> String {
+    if prefix.starts_with('-') {
+        format!(" {}", text::shell(&format!("--prefix={prefix}")))
+    } else {
+        format!(" --prefix {}", text::shell(prefix))
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
 /// The hint that names the kinds this ob supports (STYLE S6).
@@ -673,7 +682,7 @@ fn dispatch(
 ) -> Result<Status> {
     use CommandId::*;
     let arg = one(m, "obi");
-    // A URL or a registered interface is refused in the sentence every command that
+    // A URL is refused in the sentence every command that
     // changes a document gives it (STYLE S4).
     if obi::read_only(arg) {
         return Err(Error::usage("the document to change must be a path or -").hint(syntax(id)));
@@ -1169,8 +1178,8 @@ fn provider_failures_identify_the_task_and_the_source_repair() {
     );
 }
 
-/// A lookup of a name blocks a thread, and a source command that gave up does not wait
-/// for it.
+/// A lookup of a name blocks a thread, and a command that gave up on a source or on a
+/// delegate does not wait for it.
 #[cfg(test)]
 #[test]
 fn a_command_that_gave_up_waits_for_no_name_lookup() {
@@ -1178,20 +1187,22 @@ fn a_command_that_gave_up_waits_for_no_name_lookup() {
         sync::mpsc,
         time::{Duration, Instant},
     };
-    let (begins, begun) = mpsc::channel();
-    let (_answer, never) = mpsc::channel::<()>();
-    let rt = runtime().ok().unwrap();
-    rt.block_on(async {
-        tokio::task::spawn_blocking(move || {
-            begins.send(()).unwrap();
-            // Whoever does wait for it comes to an end as well.
-            let _ = never.recv_timeout(Duration::from_secs(60));
+    for rt in [runtime().ok(), crate::install::runtime().ok()] {
+        let rt = rt.unwrap();
+        let (begins, begun) = mpsc::channel();
+        let (_answer, never) = mpsc::channel::<()>();
+        rt.block_on(async {
+            tokio::task::spawn_blocking(move || {
+                begins.send(()).unwrap();
+                // Whoever does wait for it comes to an end as well.
+                let _ = never.recv_timeout(Duration::from_secs(60));
+            });
         });
-    });
-    begun.recv().unwrap();
-    let gave_up = Instant::now();
-    drop(rt);
-    assert!(gave_up.elapsed() < Duration::from_secs(30));
+        begun.recv().unwrap();
+        let gave_up = Instant::now();
+        drop(rt);
+        assert!(gave_up.elapsed() < Duration::from_secs(30));
+    }
 }
 
 #[cfg(test)]

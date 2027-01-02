@@ -1,14 +1,13 @@
 [package]
-name = "ob-usage-reader"
+name = "usage-plan"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
-description = "What a call needs to know from a Usage 7.7.0 file, read inside fixed limits"
+description = "Read a supplied Usage 7.7.0 description and plan argv without launching a process"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
-# As openbindings-jsonata has it, so ob carries one interpreter.
 wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "stable", "portable-dispatch"] }

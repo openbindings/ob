@@ -15,15 +15,14 @@ use crate::{
     draft07,
     invoke::{McpTools, credentials, votes},
     json,
-    link::{Answer, Connector, Failure, Obstacle, Session, Stage, Work, or_never},
+    link::{Connector, Failure, Obstacle, Session, Work, or_never},
     request::{named_tool, owned, read_request},
     schema::{
         Unmovable, fits_document, fragment_token, is_object, marks, pointer_token, root_type_is,
         transplant,
     },
-    wire,
 };
-use openbindings::{ConformantDocument, JsonKind, JsonRef, JsonValue, Operation};
+use openbindings::{ConformantDocument, JsonRef, JsonValue, Operation};
 use openbindings_source_pull::{
     CancellationToken, ContextChallengeResult, PullFailure, PullOutcome, PullRequest, PullResult,
     SourcePuller,
@@ -34,34 +33,8 @@ use std::{
     sync::Arc,
 };
 
-/// Pages read before this implementation stops and says that its list is partial.
-pub(crate) const MAX_PAGES: usize = 1000;
-
-/// The place in a listing.
-#[derive(Default)]
-pub(crate) struct Cursor {
-    next: Option<JsonValue>,
-    seen: BTreeSet<String>,
-}
-impl Cursor {
-    pub(crate) fn next(&self) -> Option<&JsonValue> {
-        self.next.as_ref()
-    }
-    /// Move past this page. `Ok(false)` after the last one, and `Err` for a cursor that is no
-    /// string or came before.
-    pub(crate) fn advance(&mut self, page: &JsonValue) -> Result<bool, ()> {
-        let next = page.get("nextCursor").filter(|next| next.kind() != JsonKind::Null);
-        let Some(next) = next else {
-            return Ok(false);
-        };
-        if next.kind() != JsonKind::String || !self.seen.insert(next.text().into_owned()) {
-            return Err(());
-        }
-        self.next = Some(next.to_owned());
-        Ok(true)
-    }
-}
-
+pub(crate) use mcp_protocol::client::{Cursor, MAX_PAGES};
+use mcp_protocol::client::{ListFailure, list_tools};
 /// Why there is no truthful report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PullTrouble {
@@ -818,56 +791,15 @@ async fn list(
         instructions: agreed.instructions.clone(),
         announced: agreed.announced(),
     };
-    if !agreed.declares("/tools") {
-        return Ok(finish(Vec::new(), true));
-    }
-    let mut pages = Vec::new();
-    let mut bytes: usize = 0;
-    let mut cursor = Cursor::default();
-    // How often the current page was refused for want of authorization.
-    let mut attempt = 0;
-    while pages.len() < MAX_PAGES {
-        let fields = match revision {
-            Revision::Modern2026 => wire::modern_fields("tools/list", None),
-            Revision::Legacy2025 => Vec::new(),
-        };
-        let params = wire::list_params(
-            revision,
-            &session.offers(revision),
-            session.introduction(),
-            cursor.next(),
-        );
-        let limit = or_never(connector.limit(server, "tools/list"));
-        let answer = session.ask_within(revision, "tools/list", &params, fields, limit).await;
-        attempt += 1;
-        if let Some(Answer::Failed(failure)) = &answer
-            && session.may_repeat(failure, Stage::Before, attempt).await
-        {
-            continue;
-        }
-        attempt = 0;
-        let page = match answer {
-            Some(Answer::Result(page)) => page,
-            Some(Answer::Error { .. }) => return Err(PullTrouble::Protocol),
-            Some(Answer::Failed(_)) | None => return Err(PullTrouble::Lost),
-        };
-        let kind = page.get("resultType").map(|kind| kind.to_owned());
-        if revision == Revision::Modern2026
-            && kind.is_some_and(|kind| kind.view().as_str().as_deref() != Some("complete"))
-        {
-            return Err(PullTrouble::Listing);
-        }
-        let more = cursor.advance(&page).map_err(|()| PullTrouble::Listing)?;
-        bytes = bytes.saturating_add(page.text().len());
-        pages.push(page);
-        if !more {
-            return Ok(finish(pages, true));
-        }
-        if bytes > most {
-            break;
-        }
-    }
-    Ok(finish(pages, false))
+    let result =
+        list_tools(session, &agreed, most, || or_never(connector.limit(server, "tools/list")))
+            .await
+            .map_err(|err| match err {
+                ListFailure::Protocol { .. } => PullTrouble::Protocol,
+                ListFailure::Failed(_) | ListFailure::Timeout => PullTrouble::Lost,
+                ListFailure::Listing => PullTrouble::Listing,
+            })?;
+    Ok(finish(result.pages, result.finished))
 }
 
 impl<C: Connector> McpTools<C> {

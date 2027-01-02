@@ -23,6 +23,7 @@ pub(crate) fn shipped() -> kinds::Registry {
     kinds::register_mcp(&mut registry, crate::mcp_transport::Remote::default());
     crate::service::register_graphs(&mut registry);
     kinds::register_literal(&mut registry);
+    kinds::register_jsonata(&mut registry);
     registry
 }
 

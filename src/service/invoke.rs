@@ -3,7 +3,10 @@ use crate::{
     closings::{Closings, OUTLIVED},
     install::interfaces::Origin,
     kinds::{self, InvocationBindingCheck, LeadsTo, Provider, Registry, Rejected},
-    network::address::{Barred, HandedOut},
+    network::{
+        address::{Barred, HandedOut},
+        proxy::Route,
+    },
     output::{Warning, display},
     programs::Runs,
     validate,
@@ -82,7 +85,7 @@ impl<'a> Options<'a> {
             words: m,
             draft: crate::native::enabled(m).then_some(m),
             native_hops: Cell::new(false),
-            doc: interfaces::called(arg(m, "obi")),
+            doc: arg(m, "obi"),
             exact: match Run::here().taken() {
                 Some(taken) => taken.argument().to_owned().into(),
                 None => arg(m, "obi").into(),
@@ -212,10 +215,7 @@ async fn conformant(
             rules(&loaded.validation)
         ),
     )
-    .hint(format!(
-        "ob validate {} lists the findings",
-        copyable(interfaces::called(name))
-    ));
+    .hint(format!("ob validate {} lists the findings", copyable(name)));
     error.details = crate::findings::first(&loaded);
     error.hints.extend(loaded.limit_hint());
     Err(error)
@@ -231,9 +231,6 @@ pub(super) fn run(
     // Reject a mistaken selection before any binding can run.
     store::profile()?;
     let opts = Options::new(m);
-    if interfaces::is_interface(&opts.exact) {
-        store::require_default_profile()?;
-    }
     let duration = opts
         .timeout
         .map(|v| {
@@ -269,6 +266,10 @@ pub(super) fn run(
         Deadline,
     }
     let closings = Closings::default();
+    let of_process = Run::here().is_process();
+    if of_process {
+        output::begin_call()?;
+    }
     let runtime = runtime()?;
     runtime
         .block_on(async {
@@ -340,6 +341,22 @@ pub(super) fn run(
             // while ob waited. Nothing waits from here on, so nothing more goes out.
             if end.is_err() {
                 deadline.dispatches.interrupted();
+            }
+            if of_process {
+                // Nobody listens from here on, so a signal does again what it did before ob
+                // listened. If one has already ended the call, ob ends within a second, and
+                // another at the same moment is the same wish.
+                #[cfg(unix)]
+                if deadline.signalled().is_none() {
+                    crate::signals::give_back();
+                }
+                // Asked again: one that came just before that is only noted here.
+                let cut = end.is_err() || deadline.signalled().is_some();
+                output::end_call(if cut {
+                    Some(Instant::now())
+                } else {
+                    deadline.end.get()
+                });
             }
             if !left.is_empty() {
                 Run::here().gives_up();
@@ -536,18 +553,6 @@ async fn another_signal(deadline: &Deadline) {
     }
 }
 
-/// Lets no step of a graph begin after a person removed what it is of. A new
-/// version of it changes nothing: the graph goes on with its copy.
-fn still_registered(run: &Run, opts: &Options<'_>) -> Result<()> {
-    let removed = |taken: &interfaces::Taken| taken.since() == interfaces::Since::Removed;
-    match run.taken().is_some_and(removed) {
-        false => Ok(()),
-        true => Err(Error::not_begun(format!(
-            "{} was removed while the graph ran, so nothing more of it starts",
-            text::visible(opts.doc)
-        ))),
-    }
-}
 async fn call(
     opts: &Options<'_>,
     deadline: &Deadline,
@@ -561,7 +566,6 @@ async fn call(
     let step = run.step();
     let read = if let Some(step) = step {
         // Everything of a graph is of the one document that its call has read.
-        still_registered(&run, opts)?;
         deadline.handed_out.replace(step.handed_out().cloned());
         Ok((step.document().clone(), None))
     } else if let Some(args) = opts.draft {
@@ -686,18 +690,6 @@ async fn call(
             writeln!(crate::output::stderr(), "{}", using())?;
             announced = Some(call.binding.key().to_owned());
         }
-        // Of a kind that says what its bindings use, a call takes one value.
-        if looked_at.as_deref() != Some(call.binding.key())
-            && let Some(used) = call.provider.used_input(&call.binding)
-            && let Some(given) = input::peek(&mut context.inputs).await?
-        {
-            let ignored =
-                (call.provider).ignored_input(&call.binding, &used, given.view(), |name, names| {
-                    validate::suggest_key(name, names.iter().copied())
-                });
-            ignored.into_iter().for_each(|said| warnings.warn(said));
-            looked_at = Some(call.binding.key().to_owned());
-        }
         if !opts.preflight {
             call.confirm(control).await?;
         }
@@ -721,6 +713,14 @@ async fn call(
         } else {
             store::Lookup::Absent
         };
+        // A lookup can select a new binding with the same key. Only
+        // inspect members against the selected map. Later values are
+        // checked as they are planned or delivered, without read-ahead.
+        if let Some(used) = call.provider.used_input(&call.binding)
+            && let Some(given) = input::peek(&mut context.inputs).await?
+        {
+            call.warn_unused(&used, &given);
+        }
         let initial = call.context(stored, &mut context).await?;
         let inputs = context.inputs;
         let mut result = execute(&call, &registry, &invoker, inputs, initial, control).await;
@@ -728,7 +728,6 @@ async fn call(
             && error.code == "CONTEXT_REQUIRED"
         {
             call.warn_on_copy();
-            error.details.extend(call.registered_from());
         }
         return result;
     }
@@ -745,21 +744,21 @@ fn check_local_providers(
         .iter()
         .filter(|b| named.is_empty() || named.iter().any(|key| key == b.key()))
     {
-        if !registry
-            .for_invoke(&b.source().kind())
-            .is_some_and(Provider::preflight_sends_nothing)
+        if !(registry.for_invoke(&b.source().kind())).is_some_and(Provider::preflight_sends_nothing)
         {
             let key = text::visible(b.key());
             let message = format!(
-                "binding {key} needs a provider that cannot receive this native snapshot, so the call was not sent"
+                "binding {key} is of a kind that is not built in, and ob cannot give a delegate a document with native references, so the call was not sent"
             );
-            return Err(crate::native::unsupported(message).into());
+            let hint = "choose a built-in binding with --binding, or see ob help native";
+            return Err(Error::from(crate::native::unsupported(message)).hint(hint));
         }
     }
     if !crate::install::resolve::built_in_invocation_is_known() {
-        let message = "provider selection may require delegation, which cannot carry native \
-                       references, so the call was not sent";
-        return Err(crate::native::unsupported(message.into()).into());
+        let message = "a delegate can come before the built-in support, and ob cannot give a delegate a document with native references, so the call was not sent";
+        // No binding helps: this holds for every kind.
+        let hint = "look at ob delegate list for a preference above 0 for invoke or a registration that ob cannot read, or see ob help native";
+        return Err(Error::from(crate::native::unsupported(message.into())).hint(hint));
     }
     Ok(())
 }
@@ -866,7 +865,7 @@ fn identify(
                     .is_some_and(|mut sources| sources.next().is_some())
             {
                 let doc = copyable(opts.doc);
-                // A pull reads no URL and no registered interface.
+                // A pull needs a file or standard input.
                 let check = if obi::read_only(opts.doc) {
                     format!("ob show {doc} -F json | ob source pull - --check")
                 } else {
@@ -1028,6 +1027,11 @@ fn context_locked(deadline: &Deadline) -> Error {
     deadline.describe_timeout(&mut error, "context-lock");
     error
 }
+/// Whether the output that the process gives ends before its end. That of a step goes to
+/// its graph.
+fn cut_output() -> bool {
+    Run::here().is_process() && output::undelivered()
+}
 /// What ob's own sentence about a call that had opened and did not complete, or
 /// was answered with a failure, ends with, before any words it relays (choice
 /// 79): only ERR_REFUSED asserts that a call had no effect.
@@ -1052,9 +1056,8 @@ pub(crate) async fn confirm_call(question: &str, eof_hint: &str) -> Result<bool>
 
 /// What decides whether ob asks before a call runs something here.
 struct Approval {
-    /// The OBI, with where it came from: an address, or a call that registered
-    /// it. The person has not seen it. One from a file or a pipe is theirs to
-    /// run, as a shell script is, so ob asks nothing.
+    /// Where the OBI was fetched, including any redirect.
+    /// A file or pipe belongs to the caller, so ob asks nothing.
     about: Option<String>,
     /// Whether --yes was given.
     yes: bool,
@@ -1200,9 +1203,9 @@ pub(crate) async fn allow_program(start: &ob_tool::Start<'_>) -> std::result::Re
     };
     allow(&name, "the program was not run", shows).await?;
     match Run::here().step() {
-        Some(step) if !step.may_start(start.file) => {
+        Some(step) if !step.may_start(start) => {
             let message = format!(
-                "{} is not one of the programs that were allowed before the graph's first step; the program was not run",
+                "{} was not allowed before the graph's first step, or not as it would start now; the program was not run",
                 text::visible(&start.file.display().to_string())
             );
             let _ = INVOKE_DEADLINE.try_with(|deadline| {
@@ -1234,7 +1237,10 @@ pub(super) async fn allow_steps() -> std::result::Result<bool, String> {
     deadline.approval.set(approval);
     let programs = deadline.programs.borrow().clone().unwrap_or_default();
     if !programs.is_empty() {
-        let shows = |about: &str, asks| crate::programs::steps_shown(about, &programs, asks);
+        let often = deadline.often.borrow().clone();
+        let shows = |about: &str, asks| {
+            crate::programs::steps_shown(about, &programs, often.as_deref(), asks)
+        };
         allow("a program of the graph", "no program was run", shows).await?;
     }
     Ok(asks)
@@ -1264,22 +1270,21 @@ async fn allow(
     Err(refused())
 }
 
-/// The program file of this ob, if it is the tool of the call's source.
-pub(crate) fn itself() -> Option<std::path::PathBuf> {
-    let itself = INVOKE_DEADLINE.try_with(|deadline| deadline.itself.borrow().clone());
-    itself.ok().flatten()
-}
-
 /// How the words of the call that this is part of name its document.
 pub(super) fn document_argument() -> String {
     INVOKE_DEADLINE.with(|deadline| deadline.document.borrow().clone())
 }
 /// Notes the programs that the steps of a graph would start, and what names those
-/// steps of which something is not known.
-pub(super) fn steps_start(programs: BTreeMap<String, Runs>, unsaid: Option<String>) {
+/// steps of which something is not known, and those that can be called more than once.
+pub(super) fn steps_start(
+    programs: BTreeMap<String, Runs>,
+    unsaid: Option<String>,
+    often: Option<String>,
+) {
     INVOKE_DEADLINE.with(|deadline| {
         deadline.programs.replace(Some(programs));
         deadline.unsaid.replace(unsaid);
+        deadline.often.replace(often);
     });
 }
 /// Notes the steps of a graph, with those that would send a stored sign-in.
@@ -1312,6 +1317,16 @@ pub(super) fn steps_tell(steps: impl Fn() -> graph::SoFar + 'static) {
 /// already saw while looking for the first value.
 pub(super) fn graph_input() -> std::result::Result<ob_graph::Known, graph::Said> {
     INVOKE_DEADLINE.with(|deadline| deadline.graph_input.borrow().clone())
+}
+pub(super) fn graph_value() -> Option<JsonValue> {
+    let values = graph_values()?;
+    (values.len() == 1).then(|| values[0].clone())
+}
+pub(super) fn graph_over() -> bool {
+    INVOKE_DEADLINE.with(|deadline| deadline.is_over())
+}
+pub(super) fn graph_values() -> Option<std::sync::Arc<[JsonValue]>> {
+    INVOKE_DEADLINE.with(|deadline| deadline.graph_values.borrow().clone())
 }
 /// Ends when the input of the call that this is part of breaks off, and says why.
 pub(super) async fn input_breaks_off() -> graph::Said {
@@ -1563,8 +1578,6 @@ struct Deadline {
     kind: RefCell<Option<String>>,
     /// The call runs a program instead of sending something.
     runs: Cell<bool>,
-    /// The program file of this ob, if it is the tool of the binding's source.
-    itself: RefCell<Option<std::path::PathBuf>>,
     /// How the call's words name the document.
     document: RefCell<String>,
     /// The call's words give a context.
@@ -1573,6 +1586,7 @@ struct Deadline {
     /// looked at all of them, with nothing missing.
     programs: RefCell<Option<BTreeMap<String, Runs>>>,
     unsaid: RefCell<Option<String>>,
+    often: RefCell<Option<String>>,
     /// Who is asked before the steps of a graph send a stored sign-in.
     guard: RefCell<Option<(covered::Guard, String)>>,
     /// The steps of a graph, with those that would send one.
@@ -1581,6 +1595,7 @@ struct Deadline {
     steps: RefCell<Option<Steps>>,
     /// What was known about graph input before dispatch.
     graph_input: RefCell<std::result::Result<ob_graph::Known, graph::Said>>,
+    graph_values: RefCell<Option<std::sync::Arc<[JsonValue]>>>,
     /// Why the input of a graph broke off.
     input_broke: RefCell<Option<graph::Said>>,
     input_changed: tokio::sync::Notify,
@@ -1724,6 +1739,12 @@ impl Deadline {
     /// How far ob stopped a program that it had started. Where it gave up, the
     /// end of the call says so.
     fn describe_stop(&self, error: &mut Error) {
+        if cut_output() {
+            error.details.push(
+                "nobody read all of the output, so it is incomplete and can end inside a line"
+                    .into(),
+            );
+        }
         self.describe_steps(error);
         if self.runs.get() && self.dispatches.any() && !Run::here().gave_up() {
             let stopped = match *self.delivery.borrow() {
@@ -1785,7 +1806,9 @@ impl Deadline {
         diagnostic.insert("kind".into(), kind.clone().into());
         error.report.diagnostic = Some(diagnostic);
         if let Some(opts) = timed_out {
-            let hint = if flight.unsent {
+            let hint = if cut_output() {
+                "a longer --timeout gives the reader of the output more time"
+            } else if flight.unsent {
                 "a longer --timeout gives ob more time to set up the connection"
             } else {
                 "a longer --timeout gives the service more time"
@@ -1829,15 +1852,16 @@ impl Deadline {
             answered: RefCell::default(),
             kind: RefCell::default(),
             runs: Cell::default(),
-            itself: RefCell::default(),
             document: RefCell::default(),
             gives_context: Cell::default(),
             programs: RefCell::default(),
             unsaid: RefCell::default(),
+            often: RefCell::default(),
             guard: RefCell::default(),
             steps_calls: RefCell::default(),
             steps: RefCell::default(),
             graph_input: RefCell::new(Ok(ob_graph::Known::default())),
+            graph_values: RefCell::default(),
             input_broke: RefCell::default(),
             input_changed: tokio::sync::Notify::default(),
             outlived: RefCell::default(),
@@ -2002,14 +2026,9 @@ impl<'a> StartingContext<'a> {
                             --context @FILE for this call. Use an empty object to accept \
                             the binding's defaults";
         let source = binding.source_key();
-        let run = Run::here();
-        let unsure = |taken: &interfaces::Taken| {
-            taken.stored(&source).is_none() && taken.since() != interfaces::Since::Same
-        };
         if store::Store::has_marker_for_call(doc, &source, &self.deadline.waiting)
             .await
             .map_err(|error| error.hint(HINT))?
-            || run.taken().is_some_and(unsure)
         {
             let message = format!(
                 "native references prevent ob from using saved context for source {}. \
@@ -2039,11 +2058,10 @@ impl<'a> StartingContext<'a> {
             }
             Entry::Vacant(entry) => {
                 let waiting = &self.deadline.waiting;
-                let operation = operation.to_owned();
-                match store::Store::lookup_for_call(key.clone(), operation, waiting).await? {
+                match store::Store::lookup_for_call(key.clone(), waiting).await? {
                     store::CallLookup::Current(lookup) => entry.insert(lookup),
                     store::CallLookup::Replaced(new) => {
-                        return Err(SelectionError::Replaced(Box::new(new)));
+                        return Err(SelectionError::Replaced(new));
                     }
                 }
             }
@@ -2210,8 +2228,6 @@ async fn select<'a, 'ctx: 'a>(
     deadline.runs.set(runs);
     deadline.document.replace(arg(opts.words, "obi").to_owned());
     deadline.gives_context.set(opts.context.is_some());
-    let itself = crate::programs::itself(&opts.exact, &binding.source());
-    deadline.itself.replace(itself);
     Ok(Call {
         opts,
         operation: op.key().to_owned(),
@@ -2220,10 +2236,13 @@ async fn select<'a, 'ctx: 'a>(
         provider,
         deadline,
         warnings,
+        warned_unused: Cell::new(false),
         lookup_key: None,
         other_entry: Default::default(),
+        left: Default::default(),
         stored: Default::default(),
         stored_answer: Default::default(),
+        found: RefCell::default(),
         unsaved: RefCell::default(),
         choices: Default::default(),
         renewal_places: RefCell::default(),
@@ -2254,6 +2273,19 @@ async fn execute(
                 ..graph::Said::default()
             }),
             None => Ok(input::prepared(&inputs)),
+        };
+        // A stream's known prefix is not a complete argument list.
+        *call.deadline.graph_values.borrow_mut() = if prepared.is_ok() && !inputs.is_empty() {
+            inputs
+                .iter()
+                .map(|value| match value {
+                    input::Input::Inline(value) => Some(value.clone()),
+                    input::Input::Stream(_) => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(std::sync::Arc::from)
+        } else {
+            None
         };
         *call.deadline.graph_input.borrow_mut() = prepared;
     }
@@ -3301,7 +3333,15 @@ impl Candidates {
         } else {
             "choose one"
         };
-        let message = format!("{key} has {count}{qualifier}{through}; {choice} with --binding");
+        let message = if Run::here().step().is_some() {
+            // The suggested preflights inspect individual bindings. The parent
+            // command cannot pass its own selection through to a graph node.
+            format!(
+                "{key} has {count}{qualifier}{through}. Give this graph step one callable binding in the document. --binding selects only the operation invoked directly"
+            )
+        } else {
+            format!("{key} has {count}{qualifier}{through}; {choice} with --binding")
+        };
         let mut err = Error::new(3, "ERR_BINDING_SELECTION_REQUIRED", message);
         err.report.candidates = self.callable.iter().map(|b| b.key().to_owned()).collect();
         if opts.frames {
@@ -3428,8 +3468,8 @@ async fn records_elsewhere(key: store::Key) -> Result<OtherRecords> {
         let found = store::Store::configured()?.elsewhere(&key)?;
         let mut current = Vec::new();
         let mut moved = Vec::new();
-        for record in found {
-            match context::freshness(&record, &mut documents) {
+        for (record, stored) in found {
+            match context::freshness((&record, Some(&stored)), &mut documents) {
                 context::Freshness::Current { .. } => current.push(record),
                 context::Freshness::Stale => moved.push(record),
                 _ => {}
@@ -3463,11 +3503,16 @@ struct Call<'a> {
     warnings: &'a Warnings,
     /// The exact entry checked for stored context at the start of this call.
     lookup_key: Option<store::Key>,
+    warned_unused: Cell<bool>,
     /// The store holds context for this source, acquired for another entry.
     other_entry: Cell<bool>,
+    /// What is stored for the source as it was and not for it as it is, and why.
+    left: RefCell<Vec<super::carry::Left>>,
     /// The context stored for the source when the call began, which ob
     /// context set would replace.
     stored: std::cell::OnceCell<Context>,
+    /// All of it, as this call found it or, later, stored it itself.
+    found: RefCell<Option<store::Found>>,
     /// A preflight can create the first record itself. Remember the
     /// entry only after a successful save, never from a supplied value.
     stored_answer: std::cell::OnceCell<store::Key>,
@@ -3565,35 +3610,21 @@ fn retry_refused(code: &str, challenge: bool, why: &kinds::Explanation, place: &
 impl SaveContext {
     fn save(self, call: &Call<'_>) -> Result<()> {
         let choice = self.choice.as_ref().map(|c| (call.operation.as_str(), c));
-        if let Some(stored) = self.store.merge(
+        // Who answers a question of this call knows for what.
+        let store = self.store.seen(call.binding.document().value());
+        let found = call.found.borrow().clone();
+        if let Some(stored) = store.merge(
             &self.key,
-            call.stored.get().is_some()
-                || call.opts.preflight
-                    && call
-                        .stored_answer
-                        .get()
-                        .is_some_and(|key| key.same_entry(&self.key)),
+            found.as_ref(),
             &self.rest,
             &self.open,
             choice,
             &self.acquired_renewals,
         )? {
-            let source = call.binding.source();
-            // Who answers a question of this call knows for what.
-            covered::note(
-                &self.store,
-                &self.key,
-                Some(call.provider),
-                (call.binding.document().value(), source.value().get("data")),
-                (&self.rest, &stored),
-                false,
-                call.warnings,
-            );
             context::stored_message(&stored, call.opts.doc, &self.key.source, false, None)?;
-            stored
-                .renewal_left
-                .into_iter()
+            (stored.renewal_left.into_iter().chain(stored.unnoted))
                 .for_each(|it| call.warnings.warn(it));
+            call.found.replace(stored.now);
             let _ = call.stored_answer.set(self.key);
         } else {
             // The record may have disappeared between the question
@@ -3620,7 +3651,7 @@ impl SaveContext {
                 })
             };
             call.warnings.warn(Warning::new(format!(
-                "the answer for source {} was not stored because ob could no longer confirm the source entry, or what was stored for it was removed",
+                "the answer for source {} was not stored because ob could no longer confirm the source entry, or what was stored for it was removed or replaced",
                 text::visible(&self.key.source)
             )).hints(vec![format!("check the entry with ob show {doc} {part}, then {repair}")]));
         }
@@ -3847,7 +3878,7 @@ impl Call<'_> {
     /// Whether this is the call of a graph whose steps can send a sign-in that was
     /// given for other calls.
     fn guards_steps(&self) -> bool {
-        self.provider.makes_calls() && Run::here().step().is_none() && obi::is_url(self.opts.doc)
+        self.provider.makes_calls() && Run::here().step().is_none() && self.opts.doc != "-"
     }
     fn called(&self) -> covered::Called {
         covered::Called {
@@ -3855,24 +3886,19 @@ impl Call<'_> {
             binding: self.binding.key().to_owned(),
         }
     }
-    /// This call, where it would send a sign-in that is stored for an OBI at a URL.
-    /// Whoever has a file, or a registered interface, sees each change of it.
+    /// Where this call would send a sign-in stored for the OBI.
     fn sends(&self, context: Option<&Context>) -> Option<covered::Sends> {
         let key = self.lookup_key.as_ref()?;
         let (context, stored) = (context?, self.stored.get()?);
-        let found = || store::Found {
-            context: stored.clone(),
-            choices: self.choices.get().cloned().unwrap_or_default(),
-            renewal_places: vec![],
-        };
         let own = self.choices.get().and_then(|all| all.get(&self.operation));
         let sends = |stored| covered::sends(self.provider, &self.binding, context, stored);
-        (obi::is_url(&key.document) && (sends(stored) || own.is_some_and(sends))).then(|| {
-            covered::Sends {
-                key: key.clone(),
-                call: self.called(),
-                found: found(),
-            }
+        if !(sends(stored) || own.is_some_and(sends)) {
+            return None;
+        }
+        Some(covered::Sends {
+            key: key.clone(),
+            call: self.called(),
+            found: self.found.borrow().clone()?,
         })
     }
     /// Goes on where no stored sign-in goes out, or where it was given for this
@@ -3984,11 +4010,7 @@ impl Call<'_> {
         {
             return Ok(None);
         }
-        let (run, source) = (Run::here(), self.binding.source());
-        match run.taken().and_then(|taken| taken.key(source.key())) {
-            Some(key) => Ok(Some(key.clone())),
-            None => store::Key::from_source(&self.opts.exact, &source).map(Some),
-        }
+        store::Key::from_source(&self.opts.exact, &self.binding.source()).map(Some)
     }
     async fn context(
         &self,
@@ -4008,8 +4030,9 @@ impl Call<'_> {
         }
         match stored {
             store::Lookup::Found(found) => self.using(found).map(Some),
-            store::Lookup::OtherEntry => {
+            store::Lookup::OtherEntry(left) => {
                 self.other_entry.set(true);
+                self.left.replace(left);
                 Ok(None)
             }
             store::Lookup::Absent => Ok(None),
@@ -4023,7 +4046,9 @@ impl Call<'_> {
         let uses =
             (self.lookup_key.clone()).map(|key| (key, self.operation.clone(), found.clone()));
         self.deadline.uses.replace(uses);
+        self.found.replace(Some(found.clone()));
         self.renewal_places.replace(found.renewal_places);
+        self.left.replace(found.left);
         let _ = self.stored.set(found.context);
         let _ = self.choices.set(found.choices);
         Ok(context)
@@ -4072,9 +4097,6 @@ impl Call<'_> {
         );
         let moved = {
             let _asking = self.deadline.hold();
-            if let Some(from) = self.registered_from() {
-                writeln!(crate::output::stderr(), "{from}")?;
-            }
             prompt::confirm(
                 &question,
                 false,
@@ -4101,14 +4123,31 @@ impl Call<'_> {
     }
     /// Why stored context was not used, when the store holds some for the
     /// source: a reason, so a detail line under the error (STYLE S2).
-    fn other_entry_note(&self, provided: bool) -> Option<String> {
+    fn other_entry_note(&self, provided: bool) -> Vec<String> {
+        if provided {
+            return vec![];
+        }
         let key = self.binding.source_key();
         let source = text::visible(&key);
-        (!provided && self.other_entry.get()).then(|| {
-            format!(
-                "the context stored for {source} was acquired when {source} had a different kind or data, so this call does not use it"
-            )
-        })
+        let whole = format!(
+            "the context stored for {source} was acquired when {source} had a different kind or data, so this call does not use it"
+        );
+        let left = self.left.borrow();
+        let mut said: Vec<_> = (left.iter())
+            .map(|(name, why)| match name {
+                None if self.other_entry.get() => format!("{whole}: {why}"),
+                None => format!(
+                    "the sign-in stored for {source} was given when {source} had different data, so this call does not use it: {why}"
+                ),
+                Some(name) => format!(
+                    "the sign-in {name} stored for {source} was given when {source} had different data, so this call does not use it: {why}"
+                ),
+            })
+            .collect();
+        if said.is_empty() && self.other_entry.get() {
+            said.push(whole);
+        }
+        said
     }
     /// The stored object ob context set, storing a whole object in place of
     /// what is stored, where the terminal path adds to it, would replace:
@@ -4301,6 +4340,7 @@ impl Call<'_> {
         Ok(graph::Seen {
             binding: self.binding.key().to_owned(),
             graph: false,
+            check: self.provider.static_check(&self.binding),
             takes,
             gives,
             runs,
@@ -4402,6 +4442,47 @@ impl Call<'_> {
                 let needed = InvocationError::challenge(ch.clone());
                 let why = self.explain_challenge(ch, context.as_ref());
                 return Err(terminal(&needed, true, false, self, None, Some(&why)));
+            }
+            // A portable prediction knows nothing about the input. For a
+            // built-in unary adapter check an already complete value locally.
+            // Never read a stream, evaluate a dynamic input expression twice,
+            // or change a stored choice to make a prediction succeed.
+            if challenge.is_some()
+                && self.opts.preflight
+                && let Some(step) = run.step()
+                && let Some(check) = self.provider.value_check()
+                && matches!(
+                    graph::takes(self.provider, &self.binding),
+                    ob_graph::Takes::One | ob_graph::Takes::Complete
+                )
+                && !self
+                    .binding
+                    .value()
+                    .get("data")
+                    .and_then(|d| d.get("input"))
+                    .is_some_and(|v| v.as_str().is_some())
+            {
+                step.value_dependent
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                if let Some(value) = step.direct_value.as_ref() {
+                    let mut request =
+                        BindingRequest::new(self.binding.document().clone(), self.binding.key());
+                    request.context = context.clone();
+                    match check(&request, value, control) {
+                        Ok(refined) => challenge = refined,
+                        Err(error) => {
+                            step.saw(self.seen(context.as_ref(), control).await?);
+                            let why = (error.code() == "ERR_REFUSED").then(|| kinds::Explanation {
+                                hints: vec![
+                                    "Check the input against the operation's parameter declarations."
+                                        .into(),
+                                ],
+                                ..Default::default()
+                            });
+                            return Err(terminal(&error, true, false, self, None, why.as_ref()));
+                        }
+                    }
+                }
             }
             if let Some(ch) = &challenge
                 && held.choice.is_some()
@@ -4532,6 +4613,21 @@ impl Call<'_> {
         self.provider.runs_program(source.value().get("data"))
     }
 
+    /// Keep one example per call even for an unbounded source. Only
+    /// input member names participate in this advisory.
+    fn warn_unused(&self, used: &std::collections::BTreeSet<String>, given: &JsonValue) {
+        if !self.warned_unused.get()
+            && let Some(said) =
+                self.provider
+                    .ignored_input(&self.binding, used, given.view(), |name, names| {
+                        validate::suggest_key(name, names.iter().copied())
+                    })
+        {
+            self.warned_unused.set(true);
+            self.warnings.warn(said);
+        }
+    }
+
     /// What the call would run on this computer, if its kind runs something and
     /// ob can tell. A call that ob would refuse is refused here in its words.
     async fn planned(
@@ -4543,8 +4639,14 @@ impl Call<'_> {
             return Ok(None);
         }
         let values = if self.provider.plan_reads_input() {
-            // A second value is enough to know that the kind refuses it.
-            input::first(inputs, 2).await?
+            // A later contribution can still change or invalidate the command.
+            let values = input::for_plan(inputs).await?;
+            if let Some(used) = self.provider.used_input(&self.binding) {
+                for value in values.iter().skip(1) {
+                    self.warn_unused(&used, value);
+                }
+            }
+            values
         } else {
             Vec::new()
         };
@@ -4564,8 +4666,9 @@ impl Call<'_> {
         planned: Option<kinds::Planned>,
     ) -> Result<()> {
         let raw = challenge.map(|c| c.value().value().text());
-        if let Some(unsaid) = self.deadline.unsaid.take() {
-            self.warnings.warn(unsaid);
+        let steps = [&self.deadline.unsaid, &self.deadline.often];
+        for said in steps.into_iter().filter_map(RefCell::take) {
+            self.warnings.warn(said);
         }
         // Left out as `run` is, as long as they are not known.
         let programs = match &*self.deadline.programs.borrow() {
@@ -4599,16 +4702,20 @@ impl Call<'_> {
             })
         );
         self.deadline.checkpoint().await;
-        // A reader that went away leaves the answer's status.
-        let written = crate::output::result(answer, self.warnings);
+        let mut shown = Vec::new();
+        display(&mut shown, answer, self.warnings)?;
         self.opts.terminal_sent.set(true);
+        // A reader that went away leaves the answer's status.
+        let written = output::stdout().deliver(shown).await;
         crate::output::unless_gone(written).map_err(Error::output)?;
         Ok(())
     }
 
     /// Stops before anything is asked or sent where an interface read from an address
     /// leads to a program, or to a server that is barred for it, as far as the document
-    /// shows that. The transport judges each request again.
+    /// shows that. Before the first step of a graph a name counts for where it leads, as an
+    /// earlier step would have acted when this one connects. The transport judges each
+    /// request again.
     async fn may_go(&self, context: Option<&Context>, control: &CancellationToken) -> Result<()> {
         let Some(from) = self.deadline.handed_out.borrow().clone() else {
             return Ok(());
@@ -4641,18 +4748,30 @@ impl Call<'_> {
                 format!("{binding} is of kind {kind}, which does not tell ob where its calls go");
             return Err(barred(&what, NOT_SENT));
         };
-        let judge = |to: &LeadsTo| {
+        let run = Run::here();
+        let look = run.step().filter(|_| self.opts.preflight);
+        let judge = async |to: &LeadsTo| {
             let url = to.url.as_ref()?;
             let route = crate::network::proxy::route(url.as_str()).ok()?;
+            let why = match (from.bars_on(url, &route), &route, look) {
+                (None, Route::Direct, Some(step)) => {
+                    let inside = step.lookups().lead_inside(&from, url).await;
+                    inside.then_some(Barred::Inside)?
+                }
+                (why, ..) => why?,
+            };
             let origin = url.origin().ascii_serialization();
-            Some(leads_to(&origin, from.bars_on(url, &route)?, to.chosen))
+            Some(leads_to(&origin, why, to.chosen))
         };
-        // With a server left that may be called, or that ob cannot tell, the call decides.
-        let judged: Option<Vec<_>> = led.iter().map(judge).collect();
-        match judged.as_deref() {
-            Some([what, ..]) => Err(barred(what, NOT_SENT)),
-            _ => Ok(()),
+        let mut first = None;
+        for to in &led {
+            // With a server left that may be called, or that ob cannot tell, the call decides.
+            let Some(what) = judge(to).await else {
+                return Ok(());
+            };
+            first.get_or_insert(what);
         }
+        first.map_or(Ok(()), |what| Err(barred(&what, NOT_SENT)))
     }
     /// Stops where the context holds a choice that changes nothing of the call:
     /// it would else go to a server that nobody chose.
@@ -4830,14 +4949,7 @@ impl Call<'_> {
     fn gives_another(&self, value: kinds::AnotherValue, hints: &mut Vec<String>) {
         let is_step = Run::here().step().is_some();
         let undeclared = value == kinds::AnotherValue::Undeclared;
-        if undeclared && let Some(name) = self.opts.doc.strip_prefix("interface:") {
-            hints.insert(
-                0,
-                format!(
-                    "ob show interface:{name} -F json prints the registered interface. Save it as a file, change that, and ob runtime update {name} <file> puts it in place"
-                ),
-            );
-        } else if undeclared && self.deadline.handed_out.borrow().is_some() {
+        if undeclared && self.deadline.handed_out.borrow().is_some() {
             // What is stored for the address does not go with the file.
             hints.insert(
                 0,
@@ -4892,7 +5004,9 @@ impl Call<'_> {
     /// --preflight's answer when the binding knows it will ask for context ob
     /// cannot ask for: the challenge is printed above, so the hint points to it.
     fn unmet(&self, ch: &ContextChallenge, context: Option<&Context>, refused: bool) -> Error {
-        let provided = context.is_some();
+        // A partly retained stored object is context too. Explain which
+        // credentials were withheld unless the caller supplied its own.
+        let provided = context.is_some() && self.opts.context.is_some();
         let action = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
             // Only stored context reaches a step.
@@ -4941,7 +5055,9 @@ impl Call<'_> {
         refused: bool,
         unanswered: Option<Error>,
     ) -> Error {
-        let provided = context.is_some();
+        // A partly retained stored object is context too. Explain which
+        // credentials were withheld unless the caller supplied its own.
+        let provided = context.is_some() && self.opts.context.is_some();
         let eof = unanswered.as_ref().is_some_and(|e| e.report.terminal_eof);
         let hint = match self.provider.origin() {
             id if id != "built-in" => self.delegate_hint(id),
@@ -5158,11 +5274,16 @@ impl Call<'_> {
         Ok(Some(next))
     }
 
-    /// Where the registered interface that is called came from, once in a
-    /// call: with its first question, or with the end that names what is missing.
-    fn registered_from(&self) -> Option<String> {
-        let said = self.origin_said.replace(true);
-        (!said).then(|| interfaces::registered_from(&self.opts.exact))?
+    fn document_told(&self) -> Option<String> {
+        self.said_once(|| obi::behind_shortcut(self.opts.doc))
+    }
+    fn said_once(&self, origin: impl FnOnce() -> Option<String>) -> Option<String> {
+        if self.origin_said.get() {
+            return None;
+        }
+        let origin = origin();
+        self.origin_said.set(origin.is_some());
+        origin
     }
 
     fn warn_on_copy(&self) {
@@ -5212,12 +5333,11 @@ impl Call<'_> {
         held: &mut Held,
     ) -> Result<Context> {
         if self.opts.native_hops.get() {
-            return Err(
-                Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, context.is_some())).hint(
-                    "use --context @FILE for a separate call with the same registrations"
-                        .to_owned(),
-                ),
-            );
+            let hint = "use --context @FILE for a separate call with the same registrations";
+            let mut error =
+                Error::new(3, "CONTEXT_REQUIRED", self.needs(ch, context.is_some())).hint(hint);
+            error.frame.data = Some(ch.value().value().clone());
+            return Err(error);
         }
         let superseded = held.superseded.take();
         let rejection = explanation.request_rejected;
@@ -5340,7 +5460,7 @@ impl Call<'_> {
             )?,
             None => writeln!(crate::output::stderr(), "{b} needs {need}")?,
         }
-        if let Some(from) = self.registered_from() {
+        if let Some(from) = self.document_told() {
             writeln!(crate::output::stderr(), "  {from}")?;
         }
         for detail in choice.iter().chain(&rejected) {
@@ -5353,6 +5473,12 @@ impl Call<'_> {
             .chain(self.opts.context_note(explanation.context_note.as_ref()))
         {
             writeln!(crate::output::stderr(), "  {}", text::visible(line))?;
+        }
+        // Why it asks, where something is stored. The first question says it.
+        if self.asked.get() == 1 {
+            for line in self.other_entry_note(self.opts.context.is_some()) {
+                writeln!(crate::output::stderr(), "  {line}")?;
+            }
         }
         // A delegate gets the answer itself, and once (ob delegate --help).
         if self.provider.origin() != "built-in" {
@@ -5597,7 +5723,7 @@ impl Call<'_> {
     ) -> Result<()> {
         let stored = match store.lookup(key)? {
             store::Lookup::Found(found) => Some(found.context),
-            store::Lookup::OtherEntry | store::Lookup::Absent => None,
+            store::Lookup::OtherEntry(_) | store::Lookup::Absent => None,
         };
         let (rest, _) = context::split(&answer.value, self.provider.choices())?;
         let merged = context::merged(stored.as_ref(), &rest, &answer.open)?;
@@ -5772,6 +5898,9 @@ impl Advice<'_> {
 }
 
 impl kinds::CallHints for Advice<'_> {
+    fn step_input(&self) -> bool {
+        Run::here().step().is_some()
+    }
     fn binding(&self) -> Option<&Binding> {
         Some(&self.call.binding)
     }
@@ -6051,6 +6180,14 @@ fn terminal(
     // A call that could not reach a delegate, for want of context ob never
     // sends one, says so in its own sentence, whatever its code.
     let sentence = carrier.and_then(|c| c.unasked.clone()).unwrap_or(sentence);
+    let sentence = if preflight
+        && carrier.is_none()
+        && let Some(detail) = call.provider.preflight_detail(e)
+    {
+        format!("{sentence}: {detail}")
+    } else {
+        sentence
+    };
     let may_have_taken_effect =
         status == 1 && opened && call.deadline.dispatches.may_have_taken_effect();
     let sentence = if may_have_taken_effect {
@@ -6236,7 +6373,14 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
     if advice.call.provider.input_credentials().is_some() {
         kinds::Exchange::capture_key_input(&advice.call.binding);
     }
-    let mut sending = std::pin::pin!(input::feed(inputs, &mut input));
+    let used = advice.call.provider.used_input(&advice.call.binding);
+    let mut first = true;
+    let mut sending = std::pin::pin!(input::feed(inputs, &mut input, |value| {
+        if !first && let Some(used) = &used {
+            advice.call.warn_unused(used, value);
+        }
+        first = false;
+    }));
     let (mut done, mut untold) = (false, false);
     let deadline = advice.call.deadline;
     // Input ob cannot read ends the live exchange, which may already have
@@ -6315,23 +6459,32 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 } else {
                     value + "\n"
                 };
-                let written = display(&mut out, line, advice.call.warnings);
-                if let Some(answer) = pending.take()
-                    && answer.was_used()
-                    && let Err(error) = answer.save(advice.call)
-                {
-                    advice.call.unsaved.replace(Some((error, false)));
-                    untold = true;
-                }
+                let mut shown = Vec::new();
+                display(&mut shown, line, advice.call.warnings)?;
+                // The answer has served, and a stop while nobody reads must not lose it. The
+                // output goes first, since the store can ask a person.
+                let save = async {
+                    if let Some(answer) = pending.take()
+                        && answer.was_used()
+                        && let Err(error) = answer.save(advice.call)
+                    {
+                        advice.call.unsaved.replace(Some((error, false)));
+                        untold = true;
+                    }
+                };
+                let (written, ()) = tokio::join!(biased; out.deliver(shown), save);
                 written.map_err(undelivered)?;
             }
             Some(OutputEvent::Complete) => {
                 if frames {
                     // The call is over, so a reader that went away leaves
                     // its answer.
-                    let written = writeln!(out, "{{\"kind\":\"complete\"{}}}", binding());
-                    crate::output::unless_gone(written).map_err(undelivered)?;
+                    // Set first: a call that is ended while it writes this gives no other end.
                     opts.terminal_sent.set(true);
+                    let frame = format!("{{\"kind\":\"complete\"{}}}\n", binding());
+                    let written = output::unless_gone(out.deliver(frame.into()).await);
+                    opts.terminal_sent.set(written.is_ok());
+                    written.map_err(undelivered)?;
                 }
                 return Ok((None, outputs));
             }
@@ -6340,8 +6493,13 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                     step.takes_no_more();
                 }
                 if frames {
-                    writeln!(out, "{{\"kind\":\"input_closed\"{}}}", binding())
-                        .map_err(undelivered)?;
+                    let frame = format!("{{\"kind\":\"input_closed\"{}}}\n", binding());
+                    let written = out.deliver(frame.into()).await;
+                    // A binding can close its input before anything goes out.
+                    written.map_err(|error| match advice.call.deadline.effect() {
+                        unsent @ (2, _) if outputs == 0 => Error::unwritten(error, unsent),
+                        _ => undelivered(error),
+                    })?;
                 }
             }
             Some(OutputEvent::Error(e)) => {
@@ -6353,7 +6511,6 @@ async fn drive<F: Future<Output = std::result::Result<(), InvocationError>>>(
                 return Err(closed_call(advice.call.binding.key(), effect));
             }
         }
-        out.flush().map_err(undelivered)?;
     }
 }
 #[cfg(test)]
@@ -6788,11 +6945,14 @@ mod tests {
             let matches = crate::commands::root().try_get_matches_from(args).unwrap();
             let (_, invoke) = matches.subcommand().unwrap();
             let started = Instant::now();
+            let asked = Cell::new(false);
             let error = run(invoke, &Warnings::default(), async |_| {
+                asked.set(true);
                 std::future::pending::<Result<Registry>>().await
             })
             .unwrap_err();
-            assert!(started.elapsed() < Duration::from_secs(5));
+            let took = started.elapsed().as_secs();
+            assert!(asked.get() && (2..5).contains(&took), "{took}");
             assert_eq!(
                 (error.status, error.code.as_str()),
                 (status, "ERR_CANCELLED")

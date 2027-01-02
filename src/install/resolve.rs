@@ -10,7 +10,7 @@ use crate::{
     output::Warning,
     text::visible,
 };
-use openbindings_internal_json::decimal::Decimal;
+use exact_json_value::decimal::Decimal;
 use openbindings_invocation::CancellationToken;
 use openbindings_kind_description::{
     DESCRIBE_KIND, DescribeKindRequest, KindDescription, KindDescriptorExt, KindSummary,

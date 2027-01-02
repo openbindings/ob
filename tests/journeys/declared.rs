@@ -334,7 +334,7 @@ fn openapi_32_sends_a_whole_query_form() {
         api("3.2.0", &service.url, json!({"/read":{"get":read}})),
         &["filters"],
     );
-    j.run(&["kind", "local.openapi-3.2.r4", "-Fjson"], 0)
+    j.run(&["kind", "local.openapi-3.2.r5", "-Fjson"], 0)
         .says(&["querystring"]);
     service.expect(
         Wire::new("GET", "/read?select=hot+kiln", "*/*"),

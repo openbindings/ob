@@ -147,6 +147,7 @@ pub fn register<S: Servers + 'static>(registry: &mut Registry, servers: S) {
             }),
             outline: Rc::new(move |request| outline.outlined(request)),
             plan: Rc::new(move |request, _| plan.plan(request)),
+            static_check: None,
             plan_reads_input: false,
         })
         .with_reach(Rc::new(reach))
@@ -179,7 +180,10 @@ pub fn register<S: Servers + 'static>(registry: &mut Registry, servers: S) {
         .marked_local_preflight()
         .marked_own_errors()
         .marked_reporting()
-        .marked_one_input()
+        .marked_complete_input()
+        .with_single_input(Rc::new(|binding| {
+            read_request(binding.data().as_ref()).is_ok_and(|request| request.single_input())
+        }))
         .marked_preview();
     registry.register(provider);
 }
@@ -662,13 +666,24 @@ fn check(request: &BindingRequest) -> BindingCheck {
             hint: None,
             explanation: None,
         }),
-        Some(_) => BindingCheck::Uncallable(Uncallable {
-            at: "",
-            reason: (unknown(request))
+        Some(code) => {
+            // Selection has already stopped. Preserve the kind's reason in
+            // the binding problem, separately from its advice for a person.
+            let message = unknown(request)
                 .or_else(|| refused(&error))
-                .unwrap_or_default(),
-            problem: None,
-        }),
+                .unwrap_or_default();
+            BindingCheck::Uncallable(Uncallable {
+                at: "",
+                reason: message.clone(),
+                problem: Some(BindingProblem {
+                    code: format!("{KIND}.{code}"),
+                    at: Some("".into()),
+                    message,
+                    hint: None,
+                    explanation: None,
+                }),
+            })
+        }
     }
 }
 
@@ -715,10 +730,12 @@ fn reach(source: Option<JsonRef<'_>>, _: Option<&[JsonRef<'_>]>) -> Reach {
         return Reach::default();
     };
     let (to, place) = match (&source.server, address(&source)) {
-        (Some(Server::Command { command, .. }), _) => {
+        (Some(Server::Command { command, args }), _) => {
             let program = Destination::Program {
                 name: command.clone(),
                 file: None,
+                // With `npx`, they say which server it is.
+                with: args.clone(),
             };
             (program, "in the environment variable")
         }

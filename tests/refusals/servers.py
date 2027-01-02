@@ -32,8 +32,8 @@ def calls_inside():
         "openbindings": "0.2.0",
         "operations": {"read": {}, "run": {}},
         "sources": {
-            "api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}},
-            "cli": {"kind": "local.usage-7.7.r1", "data": {"document": usage}},
+            "api": {"kind": "local.openapi-3.1.r4", "data": {"document": api}},
+            "cli": {"kind": "local.usage-7.7.r2", "data": {"document": usage}},
         },
         "bindings": {
             "read.api": {"operation": "read", "source": "api", "data": {"path": "/ok", "method": "get"}},
@@ -49,7 +49,7 @@ def signed_in(path):
     api["security"] = [{"auth": []}]
     api["paths"]["/401"] = api["paths"]["/ok"]
     return {"openbindings": "0.2.0", "operations": {"read": {}},
-            "sources": {"api": {"kind": "local.openapi-3.1.r3", "data": {"document": api}}},
+            "sources": {"api": {"kind": "local.openapi-3.1.r4", "data": {"document": api}}},
             "bindings": {"read.api": {"operation": "read", "source": "api",
                                       "data": {"path": path, "method": "get"}}}}
 

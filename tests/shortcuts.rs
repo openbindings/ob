@@ -182,7 +182,7 @@ fn what_can_be_no_shortcut_is_refused_and_not_saved() {
         ("list", "list is a command of ob"),
         ("shortcut", "is a command of ob"),
         ("validate", "is a command of ob"),
-        ("register", "ob keeps the word register"),
+        ("runtime", "ob keeps the word runtime"),
         ("describe", "describe is a command of ob"),
         ("version", "ob keeps the word version"),
         ("commands", "ob help commands is a help topic"),
@@ -202,7 +202,6 @@ fn what_can_be_no_shortcut_is_refused_and_not_saved() {
         ),
         (".", 2, "cannot read"),
         ("-", 2, "not for standard input"),
-        ("interface:a", 2, "not for a registered interface"),
         ("", 2, "the document argument is empty"),
         ("ftp://a.test/x", 2, "ob reads http and https URLs"),
         ("https://sam:pw@a.test/x", 2, "without credentials"),
@@ -264,42 +263,14 @@ fn a_shortcut_whose_file_is_gone_names_the_path() {
     assert_eq!(work.json(&[])["shortcuts"][0]["state"], "missing");
 }
 
-/// ob's own commands and those of registered interfaces go first.
+/// A shortcut cannot hide a command of ob.
 #[test]
 fn a_shortcut_hides_nothing() {
     let work = Work::new();
     work.file("a.json", document("A", &["one"]));
     work.file("b.obi", document("B", &["two"]));
-    work.ends(&["runtime", "register", "reg", "b.obi"], 0);
-    work.ends(&["runtime", "expose", "reg", "--at", "shop orders"], 0);
-    work.refuses(
-        &["shortcut", "add", "shop", "a.json"],
-        2,
-        &[
-            "ob shop orders leads to",
-            "ob runtime unexpose reg --at 'shop orders'",
-        ]
-        .map(|text| {
-            if cfg!(windows) {
-                text.split(" '").next().unwrap()
-            } else {
-                text
-            }
-        }),
-    );
-    // A registered interface without a command has no claim to the word.
     work.ends(&["shortcut", "add", "reg", "a.json"], 0);
     assert!(work.ends(&["reg"], 0).out.contains("\n  one"));
-    // The word got a command later.
-    work.ends(&["runtime", "expose", "reg", "--at", "reg"], 0);
-    assert!(work.ends(&["reg", "--help"], 0).out.contains("\n  two"));
-    let run = work.ends(&["list"], 0);
-    assert!(
-        run.err
-            .contains("warning: the shortcut reg is not used: ob reg leads to")
-            && run.err.contains("ob runtime unexpose reg --at reg"),
-        "{run:?}"
-    );
     // One in the file that a later ob has a command for.
     let saved = fs::read_to_string(work.saved()).unwrap();
     work.file(
@@ -426,7 +397,7 @@ fn describe_says_that_it_may_not_read_a_file() {
     let closed = fs::Permissions::from_mode(0o000);
     fs::set_permissions(work.path("a.json"), closed).unwrap();
     if fs::read(work.path("a.json")).is_ok() {
-        // Nothing is closed to this user.
+        eprintln!("not tested: no file is closed to this user");
         return;
     }
     let says = ["cannot read a.json: permission denied (ERR_DOCUMENT_UNREADABLE)"];
@@ -469,26 +440,17 @@ fn describe_gives_the_reasons_where_it_leaves_out_every_operation() {
 #[test]
 fn describe_refuses_what_is_no_file_in_its_own_words() {
     let work = Work::new();
-    for (given, says) in [
-        (
-            "-",
-            [
-                "ob describe needs a local file, not standard input",
-                "hint: save the document to a file first",
-            ],
-        ),
-        (
-            "interface:tasks",
-            [
-                "ob describe needs a local file, not a registered interface",
-                "hint: ob runtime describe <name> prints an interface for its commands",
-            ],
-        ),
-    ] {
-        work.refuses(&["describe", given], 2, &says);
-        let run = work.ends(&["describe", given], 2);
-        assert!(!run.err.contains("shortcut"), "{run:?}");
-    }
+    let args = ["describe", "-"];
+    work.refuses(
+        &args,
+        2,
+        &[
+            "ob describe needs a local file, not standard input",
+            "hint: save the document to a file first",
+        ],
+    );
+    let run = work.ends(&args, 2);
+    assert!(!run.err.contains("shortcut"), "{run:?}");
 }
 
 #[test]
@@ -943,8 +905,6 @@ fn a_word_is_its_file_in_every_command() {
         (&["context", "remove", "orders", "api"], 0),
         (&["delegate", "add", "orders", "--job", "pull"], 3),
         (&["shortcut", "add", "third", "orders"], 0),
-        (&["runtime", "register", "shop", "orders"], 0),
-        (&["runtime", "update", "shop", "orders"], 0),
     ] {
         // Whatever the last run did to the files and the store is taken back.
         let run = |by_path: bool| {
@@ -953,9 +913,6 @@ fn a_word_is_its_file_in_every_command() {
             assert_eq!(from_away(&pulled).0, Some(0));
             if args.contains(&"third") {
                 work.ends(&["shortcut", "remove", "third"], 0);
-            }
-            if args.contains(&"register") {
-                let _ = work.ob(&["runtime", "remove", "shop"]).output().unwrap();
             }
             if args[0] == "context" {
                 let stored = from_away(&["context", "set", &whole, "api", "@value.json"]);
@@ -1037,7 +994,6 @@ fn a_file_of_that_name_and_a_path_are_no_shortcut() {
         &["invoke", "nope", "a", "-F", "json"],
         &["source", "pull", "nope"],
         &["shortcut", "add", "x", "nope"],
-        &["runtime", "register", "x", "nope"],
         &["delegate", "add", "nope", "--job", "pull"],
     ] {
         let run = work.ends(args, 2);
@@ -1176,28 +1132,6 @@ fn a_word_for_an_address_is_refused_like_it() {
 }
 
 #[test]
-fn a_new_command_that_takes_a_shortcuts_word_says_so() {
-    let work = Work::new();
-    work.file("a.json", document("A", &["one"]));
-    work.ends(&["shortcut", "add", "aa", "a.json"], 0);
-    let whole = work.shown("a.json");
-    let says = format!(
-        "warning: ob aa no longer leads to {whole}: that command goes before the shortcut aa"
-    );
-    let run = work.ends(&["runtime", "register", "one", "a.json"], 0);
-    assert!(!run.err.contains("warning"), "{run:?}");
-    let run = work.ends(&["runtime", "expose", "one", "--at", "aa bb"], 0);
-    assert!(run.err.contains(&says), "{run:?}");
-    let run = work.ends(
-        &["runtime", "register", "two", "a.json", "--at", "aa cc"],
-        0,
-    );
-    assert!(run.err.contains(&says), "{run:?}");
-    let run = work.ends(&["runtime", "expose", "one", "--at", "free"], 0);
-    assert!(!run.err.contains("warning"), "{run:?}");
-}
-
-#[test]
 fn another_query_is_told_without_being_shown() {
     let work = Work::new();
     let address = |secret: &str| format!("http://127.0.0.1:9/a?token={secret}");
@@ -1317,11 +1251,11 @@ fn a_deleted_folder_hides_no_shortcut() {
     );
 }
 
-/// A competing exposure can appear while ob is reading the target. No lock
-/// should be held over that read, and the new command keeps its word.
+/// Another ob can add the word while this one is reading the target. No lock
+/// should be held over that read, and the first one keeps its word.
 #[test]
 #[ignore = "requires a loopback socket; run with --ignored on a socket-enabled host"]
-fn a_command_exposed_during_a_fetch_prevents_the_shortcut() {
+fn a_shortcut_added_during_a_fetch_keeps_its_word() {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -1329,7 +1263,6 @@ fn a_command_exposed_during_a_fetch_prevents_the_shortcut() {
     };
     let work = Work::new();
     work.file("b.obi", document("B", &["two"]));
-    work.ends(&["runtime", "register", "reg", "b.obi"], 0);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/a.json", listener.local_addr().unwrap());
@@ -1360,15 +1293,45 @@ fn a_command_exposed_during_a_fetch_prevents_the_shortcut() {
     let mut lines = BufReader::new(&stream).lines();
     assert_eq!(lines.next().unwrap().unwrap(), "GET /a.json HTTP/1.1");
     while !lines.next().unwrap().unwrap().is_empty() {}
-    work.ends(&["runtime", "expose", "reg", "--at", "shop"], 0);
+    work.ends(&["shortcut", "add", "shop", "b.obi"], 0);
+    let saved = work.all();
     let body = document("A", &["one"]);
     write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
     drop(stream);
     let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("ob shop leads to"),
+        String::from_utf8_lossy(&output.stderr).contains("shop already stands for"),
         "{output:?}"
     );
-    assert!(!work.saved().exists());
+    assert_eq!(work.all(), saved);
+}
+
+/// Old preview data is neither an active command nor an instruction to migrate.
+#[test]
+fn an_old_registration_cannot_claim_a_word_or_be_rewritten() {
+    let work = Work::new();
+    work.file("a.json", document("A", &["one"]));
+    let path = work.path("config/interfaces/reg.obi");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let before = b"old preview data";
+    fs::write(&path, before).unwrap();
+    for args in [
+        &["runtime", "register", "reg", "a.json"][..],
+        &["runtime", "restore", "documents"],
+        &["runtime", "call", "listInterfaces"],
+        &["show", "interface:reg"],
+        &["invoke", "interface:runtime", "listInterfaces"],
+    ] {
+        assert!(
+            !work.ob(args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    }
+    let help = work.ends(&["--help"], 0);
+    assert!(!help.out.contains("Register interfaces"));
+    work.ends(&["shortcut", "add", "reg", "a.json"], 0);
+    assert!(work.ends(&["reg"], 0).out.contains("\n  one"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 }

@@ -1,14 +1,15 @@
 //! What goes on of the context stored for a source when another version of the
-//! source takes its place: in an update of a registered interface, and with
-//! `ob source add --keep-context`. The new entry starts empty, and each thing is
-//! stored for it only after a check of its new use. The kind says how values
-//! are sent, and the rule is here.
+//! source takes its place: after any edit of a file, in an update of a registered
+//! interface, and with `ob source add --keep-context`. Each thing is used for the
+//! new version only after a check of its new use. The kind says how values are
+//! sent, and the rule is here.
 use super::store::Found;
 use crate::{
-    kinds::{Held, Provider, Reach, Server},
+    kinds::{Destination, Held, Provider, Reach, Server},
     text,
 };
 use openbindings::JsonRef;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What is stored for one source, without any credential's value.
@@ -40,6 +41,12 @@ impl Stored {
     /// another credential allows.
     pub fn is_known(&self) -> bool {
         self.held.is_some() && self.chosen.values().all(Option::is_some)
+    }
+    /// The name of each credential.
+    fn names(&self) -> BTreeSet<&str> {
+        let held = self.chosen.values().chain([&self.held]).flatten();
+        held.flat_map(|held| held.given.iter().map(|one| &*one.name))
+            .collect()
     }
     /// Whether there is something for the source that the kind knows.
     pub fn is_any(&self) -> bool {
@@ -197,6 +204,8 @@ impl Keep {
                 .filter(|at| self.renews(at))
                 .cloned()
                 .collect(),
+            left: vec![],
+            given: found.given.clone(),
         })
     }
     /// Whether what renews the credential at this place goes on.
@@ -206,6 +215,118 @@ impl Keep {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
         self.renewals && self.places.iter().any(within)
+    }
+}
+
+/// What the rule compares of the version of a source that something was stored
+/// for. A record keeps it, so that a later version can be checked without the
+/// one before. It holds no value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct Terms {
+    kind: String,
+    /// Where calls go. Only of a kind that can send a credential to any of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<BTreeSet<String>>,
+    /// How each credential is used, by its name. None where the kind cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credentials: Option<BTreeMap<String, Use>>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct Use {
+    form: String,
+    in_address: bool,
+    signs_in_at: BTreeSet<String>,
+    unread_sign_ins: BTreeSet<String>,
+}
+impl Use {
+    fn of(sent: &crate::kinds::Sent) -> Self {
+        let exact = |all: &BTreeSet<crate::kinds::Address>| {
+            all.iter().map(|address| address.exact.clone()).collect()
+        };
+        Self {
+            form: sent.form.to_owned(),
+            in_address: sent.in_address,
+            signs_in_at: exact(&sent.signs_in_at),
+            unread_sign_ins: exact(&sent.unread_sign_ins),
+        }
+    }
+}
+impl Terms {
+    pub fn of(kind: &str, reach: &Reach) -> Self {
+        let to = reach.to.as_ref().filter(|_| !reach.bound);
+        Self {
+            kind: kind.to_owned(),
+            to: to.and_then(|all| all.iter().map(exactly).collect()),
+            credentials: (reach.credentials.as_ref()).map(|all| {
+                let of = |(name, sent): (&String, _)| (name.clone(), Use::of(sent));
+                all.iter().map(of).collect()
+            }),
+        }
+    }
+    /// The part that is about what is stored.
+    pub fn only(mut self, stored: &Stored) -> Self {
+        let names = stored.names();
+        if let Some(all) = &mut self.credentials {
+            all.retain(|name, _| names.contains(&**name));
+        }
+        self
+    }
+}
+/// A destination, to compare. None for one that has no exact text.
+fn exactly(to: &Destination) -> Option<String> {
+    let parts = match to {
+        Destination::Program { name, file, with } => {
+            let file = match file {
+                Some(file) => Some(file.to_str()?),
+                None => None,
+            };
+            serde_json::to_string(&("program", name, file, with))
+        }
+        Destination::Address(at) => serde_json::to_string(&("address", &at.exact)),
+        Destination::SignIn(at) => serde_json::to_string(&("sign-in", &at.exact)),
+        Destination::UnreadSignIn(at) => serde_json::to_string(&("unread", &at.exact)),
+    };
+    parts.ok()
+}
+
+/// Whether a call that `was` made and one that `is` makes go to the same servers or
+/// to the same program. Each is a source, with the data of one of its bindings, or
+/// of all of them with None. False where the kind cannot tell.
+pub(crate) fn same_recipients(
+    was: (&openbindings::Source, Option<JsonRef<'_>>),
+    is: (&openbindings::Source, Option<JsonRef<'_>>),
+) -> bool {
+    let builtins = crate::installed_kinds::builtins();
+    let of = |(source, binding): (&openbindings::Source, Option<JsonRef<'_>>)| {
+        let provider = builtins.for_invoke(&source.kind())?;
+        let binding = binding.as_ref().map(std::slice::from_ref);
+        let reach = provider.reach(source.value().get("data"), binding);
+        let to = reach.to.as_ref().filter(|_| reach.is_whole())?;
+        (to.iter())
+            // The place to sign in has a rule of its own.
+            .filter(|to| matches!(to, Destination::Program { .. } | Destination::Address(_)))
+            .map(recipient)
+            .collect::<Option<BTreeSet<_>>>()
+    };
+    // None at all tells nothing.
+    was.0.kind() == is.0.kind() && of(was).is_some_and(|was| !was.is_empty() && of(is) == Some(was))
+}
+/// The server of an address, or the program, to compare. None where the description
+/// alone does not tell the server.
+fn recipient(to: &Destination) -> Option<String> {
+    let Destination::Address(at) = to else {
+        return exactly(to);
+    };
+    match (&at.template, &at.url) {
+        (Some(template), _) => {
+            let is_whole = template.base.is_some() || template.url.contains("://");
+            is_whole.then(|| exactly(to))?
+        }
+        (None, Some(url)) => {
+            let url = reqwest::Url::parse(url).ok()?;
+            url.has_host().then(|| url.origin().ascii_serialization())
+        }
+        (None, None) => None,
     }
 }
 
@@ -220,7 +341,7 @@ pub(crate) struct Side<'a> {
 #[derive(Clone, Debug)]
 pub(crate) struct Passage {
     pub fate: Fate,
-    was: Reach,
+    was: Terms,
     is: Reach,
     /// The operations whose calls used the source, by their keys, each with its
     /// key now. None where none of its calls does any more.
@@ -236,9 +357,21 @@ impl Passage {
     ) -> Self {
         Self {
             fate: fate(was, is),
-            was: was.reach.clone(),
+            was: Terms::of(was.kind, was.reach),
             is: is.map(|is| is.reach.clone()).unwrap_or_default(),
             follows,
+            renews: true,
+        }
+    }
+    /// From a version that is only known by its terms to another one. Each
+    /// operation has the key that it had.
+    pub fn since(was: Terms, is: Side<'_>, stored: &Stored) -> Self {
+        let keys = stored.chosen.keys();
+        Self {
+            fate: changed(&was, is),
+            was,
+            is: is.reach.clone(),
+            follows: keys.map(|key| (key.clone(), Some(key.clone()))).collect(),
             renews: true,
         }
     }
@@ -250,6 +383,7 @@ impl Passage {
 
     /// Whether there is something to do for what is stored. Where ob cannot
     /// tell what that is, whether there can be.
+    #[cfg(test)]
     pub fn touches(&self, stored: Option<&Stored>) -> bool {
         match stored {
             Some(stored) => self.keep(stored).is_some(),
@@ -310,8 +444,8 @@ impl Passage {
         origin: Option<&str>,
         servers: Option<&BTreeSet<String>>,
     ) -> Option<Why> {
-        let of = |reach: &Reach| reach.credentials.as_ref().map(|all| all.get(name).cloned());
-        let (was, is) = (of(&self.was).flatten(), of(&self.is).flatten());
+        let was = (self.was.credentials.as_ref()).and_then(|all| all.get(name));
+        let is = (self.is.credentials.as_ref()).and_then(|all| all.get(name));
         if self.fate == Fate::Same {
             // The entry is the same, and only a binding can use it differently.
             return (was.is_none() && is.is_some_and(|is| is.in_address)).then_some(Why::InAddress);
@@ -327,7 +461,7 @@ impl Passage {
         if !is.known {
             return Some(Why::OtherForm(is.form));
         }
-        if is.in_address && !was.as_ref().is_some_and(|was| was.in_address) {
+        if is.in_address && !was.is_some_and(|was| was.in_address) {
             return Some(Why::InAddress);
         }
         let Some(was) = was else {
@@ -338,7 +472,8 @@ impl Passage {
         if was.form != is.form {
             return Some(Why::OtherForm(is.form));
         }
-        if was.signs_in_at != is.signs_in_at || was.unread_sign_ins != is.unread_sign_ins {
+        let now = Use::of(is);
+        if was.signs_in_at != now.signs_in_at || was.unread_sign_ins != now.unread_sign_ins {
             let told = was.unread_sign_ins.is_empty() && is.unread_sign_ins.is_empty();
             return Some(match told {
                 true => Why::OtherSignIn,
@@ -359,26 +494,6 @@ impl Passage {
             // A kind that does not bind it can send it anywhere.
             _ => Some(Why::Untold),
         }
-    }
-
-    /// The credentials of these names whose calls need other scopes now. That
-    /// keeps none of them back: the service decides what a token is good for.
-    pub fn scopes<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<Scopes> {
-        let of = |reach: &Reach, name: &str| {
-            let sent = reach.credentials.as_ref()?.get(name)?;
-            Some(sent.scopes.clone())
-        };
-        let names: BTreeSet<_> = names.into_iter().collect();
-        (names.into_iter())
-            .filter_map(|name| {
-                let (was, is) = (of(&self.was, name)?, of(&self.is, name)?);
-                (was != is).then(|| Scopes {
-                    credential: name.to_owned(),
-                    more: is.difference(&was).cloned().collect(),
-                    fewer: was.difference(&is).cloned().collect(),
-                })
-            })
-            .collect()
     }
 
     /// What goes on to the new entry. None where that is nothing, and where the
@@ -422,13 +537,36 @@ impl Passage {
     }
 }
 
+/// The credentials of these names whose calls need other scopes in the second
+/// version than in the first. That keeps none of them back: the service decides
+/// what a token is good for.
+pub(crate) fn scopes<'a>(
+    (was, is): (&Reach, &Reach),
+    names: impl IntoIterator<Item = &'a str>,
+) -> Vec<Scopes> {
+    let of = |reach: &Reach, name: &str| {
+        let sent = reach.credentials.as_ref()?.get(name)?;
+        Some(sent.scopes.clone())
+    };
+    let names: BTreeSet<_> = names.into_iter().collect();
+    (names.into_iter())
+        .filter_map(|name| {
+            let (was, is) = (of(was, name)?, of(is, name)?);
+            (was != is).then(|| Scopes {
+                credential: name.to_owned(),
+                more: is.difference(&was).cloned().collect(),
+                fewer: was.difference(&is).cloned().collect(),
+            })
+        })
+        .collect()
+}
+
+/// What does not go on, and why: a credential, or all that is stored.
+pub(crate) type Left = (Option<String>, String);
+
 /// What does not go on of what is stored, and why, in words. Each names its
 /// credential, or none where it is about all that is stored.
-pub(crate) fn left(
-    fate: Fate,
-    stored: Option<&Stored>,
-    credentials: &[Credential],
-) -> Vec<(Option<String>, String)> {
+pub(crate) fn left(fate: Fate, stored: Option<&Stored>, credentials: &[Credential]) -> Vec<Left> {
     let whole = match fate {
         Fate::Untold if stored.is_none_or(|it| !it.is_known()) => HOW,
         Fate::Unbound => "ob cannot tell whether it would go where it did, and nowhere else",
@@ -466,20 +604,23 @@ fn fate(was: Side<'_>, is: Option<Side<'_>>) -> Fate {
     let Some(is) = is else {
         return Fate::NoSource;
     };
+    match was.kind == is.kind && same(was.data, is.data) {
+        true => Fate::Same,
+        false => changed(&Terms::of(was.kind, was.reach), is),
+    }
+}
+fn changed(was: &Terms, is: Side<'_>) -> Fate {
     if was.kind != is.kind {
         return Fate::OtherKind;
     }
-    if same(was.data, is.data) {
-        return Fate::Same;
-    }
     if !is.reach.bound {
         // It goes to a program on this computer, and only that says where.
-        return match (&was.reach.to, &is.reach.to) {
-            (Some(was), Some(is)) if was == is => Fate::Checked,
+        return match (&was.to, Terms::of(is.kind, is.reach).to) {
+            (Some(was), Some(is)) if *was == is => Fate::Checked,
             _ => Fate::Unbound,
         };
     }
-    match (&was.reach.credentials, &is.reach.credentials) {
+    match (&was.credentials, &is.reach.credentials) {
         (Some(_), Some(_)) => Fate::Checked,
         _ => Fate::Untold,
     }

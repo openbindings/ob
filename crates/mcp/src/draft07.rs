@@ -10,7 +10,7 @@ use crate::{
 };
 use openbindings::{JsonRef, JsonValue};
 
-const DRAFT_07: &str = "http://json-schema.org/draft-07/schema";
+use mcp_protocol::schema::draft07::{has_places, is_named, renamed};
 
 /// What draft-07 ignores and a later dialect does not, and what names a schema or a dialect.
 const PREVENT: [&str; 17] = [
@@ -33,12 +33,6 @@ const PREVENT: [&str; 17] = [
     "contentSchema",
 ];
 
-/// Whether the root names draft-07.
-pub(crate) fn is_named(schema: JsonRef<'_>) -> bool {
-    let dialect = schema.get("$schema").and_then(|dialect| dialect.as_str());
-    dialect.is_some_and(|dialect| dialect.strip_suffix('#').unwrap_or(&dialect) == DRAFT_07)
-}
-
 /// The schema in 2020-12, or `None` when its root does not name draft-07.
 ///
 /// # Errors
@@ -53,11 +47,6 @@ pub fn translate(schema: &JsonValue) -> Option<Result<String, Unmovable>> {
     Some(written(schema.view(), schema.view(), 0))
 }
 
-/// Whether `items` gives each place a schema of its own.
-pub(crate) fn has_places(schema: JsonRef<'_>) -> bool {
-    schema.get("items").is_some_and(|items| items.elements().is_some())
-}
-
 /// Whether draft-07 ignores this keyword here. It ignores whatever stands beside a reference, which
 /// may still lead into `definitions`.
 fn is_ignored(keyword: &str, refers: bool, has_places: bool) -> bool {
@@ -65,17 +54,6 @@ fn is_ignored(keyword: &str, refers: bool, has_places: bool) -> bool {
         "$ref" | "definitions" => false,
         "additionalItems" => refers || !has_places,
         _ => refers,
-    }
-}
-
-/// The name in 2020-12 of a keyword that holds schemas in draft-07, also where it is ignored.
-pub(crate) fn renamed(keyword: &str, has_places: bool) -> &str {
-    match keyword {
-        "definitions" => "$defs",
-        "dependencies" => "dependentSchemas",
-        "items" if has_places => "prefixItems",
-        "additionalItems" => "items",
-        other => other,
     }
 }
 

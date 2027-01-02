@@ -1,9 +1,9 @@
 //! The operations of a document as commands: their help, and how words become a
 //! call. It takes a loaded document and the words that led to it, and does not
 //! know how they did.
-use super::{ask, bundled::Bundled};
+use super::ask;
 use crate::{
-    document_limits, inside, installed_kinds,
+    document_limits, installed_kinds,
     kinds::{BindingCheck, CallEnd, InvocationBindingCheck, Provider},
     service::store as contexts,
     syntax::Usage,
@@ -210,7 +210,7 @@ pub(super) fn own_option<'a>(invoke: &'a Command, written: &str) -> Option<&'a c
 }
 
 /// Whether one of an operation's bindings can be called, or why none can.
-pub(super) fn usable(
+pub(in crate::install) fn usable(
     operation: &Operation,
     callable: impl Fn(&Binding) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -229,21 +229,19 @@ pub(super) fn usable(
 }
 
 /// What ob can say of a binding without starting or asking anything.
-pub(super) struct Supported {
+pub(in crate::install) struct Supported {
     /// The document as the context store looks it up.
     key: String,
     /// The one that comes with this ob and is this document.
-    shipped: Option<&'static Bundled>,
     pub builtins: crate::kinds::Registry,
     /// A delegate that takes calls may support any kind, and only a call asks
     /// it.
     delegates: bool,
 }
 impl Supported {
-    pub fn new(key: String, shipped: Option<&'static Bundled>) -> Self {
+    pub fn new(key: String) -> Self {
         Self {
             key,
-            shipped,
             builtins: installed_kinds::builtins(),
             delegates: crate::install::resolve::may_invoke(),
         }
@@ -310,9 +308,6 @@ impl Supported {
     fn program(&self, provider: &Provider, binding: &Binding) -> Result<(), String> {
         let source = binding.source();
         if !provider.runs_program(source.value().get("data"))
-            || self
-                .shipped
-                .is_some_and(|bundled| bundled.is_run_by(&source) && inside::file().is_some())
             || contexts::may_hold(&self.key, &source)
         {
             return Ok(());
