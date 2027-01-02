@@ -2,7 +2,7 @@
  "cases": [
   {
    "id": "a-graph-or-a-service",
-   "about": "`settleRefund` is a graph that pays and then notifies, or one service that does both. The outer graph gets the same from each: the same ending, the same values, the same count of its calls. One thing differs: `check` fails while `settleRefund` works. The payment is made with both. The graph then begins nothing more, and nobody is notified. The service notifies, because nobody outside sees its steps.",
+   "about": "When `check` fails, both runs fail. With the selected graph for `settleRefund`, payment completes and no notification starts. With the service, the call completes and its answer may still reach the caller. The service call count does not establish whether it paid or notified.",
    "rules": ["OG-019", "OG-033", "OG-034", "OG-035", "OG-036"],
    "documents": {
     "main": {

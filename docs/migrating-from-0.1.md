@@ -5,8 +5,8 @@ no 0.1 document, setting or credential, converts nothing, and leaves your 0.1
 files as they are. You move by making a new document from your API description,
 beside the old one. You can keep both programs and go back at any time.
 
-ob 0.2 is not released. You build it from source, and details can still
-change. There is no need to move a working 0.1 project now.
+Build ob 0.2 in a separate checkout so you can compare both programs
+before changing a working project.
 
 The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 0.2 build. The commands are for a macOS or Linux shell.
@@ -15,10 +15,10 @@ The examples were run on macOS on Apple silicon with the 0.1.0 release and a
 
 | If you use 0.1 for | In 0.2 |
 | --- | --- |
-| HTTP APIs described with OpenAPI 3.x | Works, as a preview. Swagger 2.0 works too. |
-| Command-line programs described with Usage | Works, as a preview. 0.2 reads Usage 7.7 files, and you write the operations and bindings yourself. See [Calling a command-line program with ob](command-line-programs.md). |
-| Operation graph sources | 0.2 cannot run a 0.1 graph source directly. Rewrite the graph as a binding in a new 0.2 document. See the [operation graph preview](operation-graphs.md) for examples of `local.operation-graph.r1`. |
-| MCP servers | Works as a preview, for a server at an address and for one that is a program. 0.2 does not sign in to one yet. On Windows it does not start `npx` and other scripts of the shell. |
+| HTTP APIs described with OpenAPI 3.x | Use OpenAPI 3.0, 3.1 or 3.2, or Swagger 2.0. |
+| Command-line programs described with Usage | ob 0.2 reads Usage 7.7 files, and you write the operations and bindings yourself. See [Calling a command-line program with ob](command-line-programs.md). |
+| Operation graph sources | 0.2 cannot run a 0.1 graph source directly. Rewrite the graph as a binding in a new 0.2 document. See the [operation graph guide](operation-graphs.md) for examples of `local.operation-graph.r1`. |
+| MCP servers | Call a server at an address or run a local program. 0.2 does not sign in to one yet. On Windows it does not start `npx` and other scripts of the shell. |
 | AsyncAPI, gRPC, Connect, GraphQL or Workers RPC | Cannot be called. No built-in support. |
 | `ob serve`, `ob mcp`, `ob codegen`, `ob conform`, `ob demo` | No such command. |
 | Delegates in `.openbindings/config.json`, `exec:` ones included | 0.2 does not read this file. Review the new provider contract in `ob help delegation` before using `ob provider add`. |
@@ -117,7 +117,7 @@ credential store, and does not find what you stored during the trial.
 
 ```console
 $ ob --version
-ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision ca72aff)
+ob 0.2.0 (OpenBindings 0.2.0, revision 3d58b8d)
 ```
 
 The rest of this page uses the practice service from [Getting
@@ -201,7 +201,7 @@ api   local.openapi-3.1.r4   read in full
 1 new binding of source api needs context according to preflight: whoAmI.api. Supply it with ob context set tasks.obi.json api -
 added 4 operations, 1 schema and 4 bindings
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision ca72aff)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 3d58b8d)
 ```
 
 If the description has been lost and the 0.1 document embeds it, it is under
@@ -211,7 +211,7 @@ read it from.
 Anything you wrote by hand in the 0.1 document has to be carried over by hand,
 in your editor. That includes your own operations, changed schemas,
 descriptions and transforms. The specification's [migration
-page](https://github.com/openbindings/spec/blob/ca72aff78afb614333b7109383aa0b5036ae535c/MIGRATING-0.1-TO-0.2.md#from-01)
+page](https://github.com/openbindings/spec/blob/3d58b8da34b8c6ee396778588bc609eaec3d394a/MIGRATING-0.1-TO-0.2.md#from-01)
 maps each 0.1 field to its 0.2 form.
 
 For each old calculation, decide whether native placement or selection suffices.
@@ -287,7 +287,7 @@ $ jq '.operations.createTask.input |= .properties.payload |
 >   .bindings["createTask.api"].data.input = {"body": "*"}' tasks.obi.json > edited.json &&
 >   mv edited.json tasks.obi.json
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision ca72aff)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 3d58b8d)
 $ ob invoke tasks.obi.json createTask --input '{"title":"Oil the hinge"}'
 using binding createTask.api
 about to send POST to http://127.0.0.1:4010, the description's server. No context is stored or given for source api in this document.

@@ -1,7 +1,7 @@
 # The sources are copies, with their digests in crates/literal-copies.sha256. This file is ob's.
 [package]
 name = "openbindings-json-literal"
-version = "0.2.0-alpha.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "One exact JSON answer for an OpenBindings operation"
@@ -9,6 +9,6 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
-openbindings-invocation = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
-openbindings-kind-description = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings = { version = "=0.2.0", git = "https://github.com/openbindings/sdk", rev = "3576b548ab594e47834ba4b0615691ff7ce8413c" }
+openbindings-invocation = { version = "=0.2.0", git = "https://github.com/openbindings/sdk", rev = "3576b548ab594e47834ba4b0615691ff7ce8413c" }
+openbindings-kind-description = { version = "=0.2.0", git = "https://github.com/openbindings/sdk", rev = "3576b548ab594e47834ba4b0615691ff7ce8413c" }

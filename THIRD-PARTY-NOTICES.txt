@@ -5048,7 +5048,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-bounded-jsonata 0.2.0-alpha.1
+bounded-jsonata 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/openapi
 
@@ -52148,7 +52148,7 @@ express Statement of Purpose.
 ========================================================================
 dynamic-openapi-client 0.0.0
 Declared license: Apache-2.0
-Repository: https://github.com/openbindings/openapi-client
+Repository: https://github.com/endpin/sightread-openapi
 
 
 --- LICENSE ---
@@ -52362,7 +52362,7 @@ Copyright 2026 The OpenBindings Authors
 ========================================================================
 dynamic-openapi-client-reqwest 0.0.0
 Declared license: Apache-2.0
-Repository: https://github.com/openbindings/openapi-client
+Repository: https://github.com/endpin/sightread-openapi
 
 
 --- GZIP-NOTICES.md ---
@@ -53588,7 +53588,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ========================================================================
-exact-json-value 0.2.0-alpha.1
+exact-json-value 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -53798,7 +53798,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -63880,7 +63880,7 @@ THE SOFTWARE.
 
 
 ========================================================================
-multipart-wire 0.2.0-alpha.1
+multipart-wire 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/openapi
 
@@ -66628,7 +66628,7 @@ SOFTWARE.
 
 
 ========================================================================
-openbindings 0.2.0-alpha.1
+openbindings 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -66838,12 +66838,12 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
 ========================================================================
-openbindings-context 0.2.0-alpha.1
+openbindings-context 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -67053,12 +67053,12 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
 ========================================================================
-openbindings-http-discovery 0.2.0-alpha.1
+openbindings-http-discovery 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -67268,12 +67268,12 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
 ========================================================================
-openbindings-internal-cancellation 0.2.0-alpha.1
+openbindings-internal-cancellation 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -67483,12 +67483,12 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
 ========================================================================
-openbindings-internal-schema 0.2.0-alpha.1
+openbindings-internal-schema 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -67698,7 +67698,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 The bundled JSON Schema draft-07, 2019-09 and 2020-12 meta-schemas are the JSON Schema Specification
 Authors' work under the BSD 3-Clause License or the Academic Free License 3.0;
@@ -68100,7 +68100,7 @@ certification process.
       of your accepting any such warranty or additional liability.
 
 ========================================================================
-openbindings-invocation 0.2.0-alpha.1
+openbindings-invocation 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -68310,12 +68310,12 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
 ========================================================================
-openbindings-json-schema-evaluator 0.2.0-alpha.1
+openbindings-json-schema-evaluator 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -68525,7 +68525,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -68590,7 +68590,7 @@ written authorization of the copyright holder.
 
 
 ========================================================================
-openbindings-jsonata 0.2.0-alpha.1
+openbindings-jsonata 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/openapi
 
@@ -68804,7 +68804,7 @@ Copyright 2026 The OpenBindings Authors
 
 
 ========================================================================
-openbindings-kind-description 0.2.0-alpha.1
+openbindings-kind-description 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -69014,12 +69014,12 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
 ========================================================================
-openbindings-openapi 0.2.0-alpha.1
+openbindings-openapi 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/openapi
 
@@ -69233,7 +69233,7 @@ Copyright 2026 The OpenBindings Authors
 
 
 ========================================================================
-openbindings-schema-comparison 0.2.0-alpha.1
+openbindings-schema-comparison 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -69443,12 +69443,12 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
 ========================================================================
-openbindings-source-pull 0.2.0-alpha.1
+openbindings-source-pull 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/sdk
 
@@ -69658,7 +69658,7 @@ Repository: https://github.com/openbindings/sdk
 
 --- NOTICE ---
 OpenBindings Rust SDK
-Applies OpenBindings draft revision ca72aff78afb614333b7109383aa0b5036ae535c.
+Applies OpenBindings revision 3d58b8da34b8c6ee396778588bc609eaec3d394a.
 Public package behavior is bounded by the declared core or companion scope.
 
 
@@ -81134,7 +81134,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-sse-blocks 0.2.0-alpha.1
+sse-blocks 0.2.0
 Declared license: Apache-2.0
 Repository: https://github.com/openbindings/openapi
 

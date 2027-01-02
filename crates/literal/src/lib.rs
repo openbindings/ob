@@ -23,14 +23,13 @@ use std::{
     sync::Arc,
 };
 
-/// The kind's name, and what the kind defines under it. **The one place where it is written.** It
-/// is a private name. No public one has been chosen.
+/// Single definition of the implementation identifier and the names derived from it.
 macro_rules! named {
     ($($rest:literal)?) => {
         concat!("local.json-literal.r1" $(, ".", $rest)?)
     };
 }
-/// The private kind string.
+/// The exact source kind for JSON Literal in `ob`.
 pub const KIND: &str = named!();
 
 const SUMMARY: &str = "One JSON value, written in the binding, is the answer.";

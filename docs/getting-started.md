@@ -10,10 +10,8 @@ first. The two versions share a program name and use different commands.
 
 ## Install
 
-ob 0.2 is not released, so there is no package or download for it yet.
-Homebrew and the GitHub release page give you 0.1.0, which does not have the
-commands on this page. Build it from source instead. The practice
-service also needs Python 3.9 or later.
+Build ob from the source that includes the practice files below. The
+practice service also needs Python 3.9 or later.
 
 ### From source
 
@@ -75,18 +73,18 @@ a macOS or Linux shell. Check that you are running 0.2:
 
 ```console
 $ ob --version
-ob 0.2.0-alpha.1 (OpenBindings 0.2.0, revision ca72aff)
+ob 0.2.0 (OpenBindings 0.2.0, revision 3d58b8d)
 $ ob kind
 KIND                       SUPPORTS               PROVIDER
-local.openapi-3.2.r5       check, pull, invoke    built in (preview)
-local.openapi-3.1.r4       check, pull, invoke    built in (preview)
-local.openapi-3.0.r4       check, pull, invoke    built in (preview)
-local.openapi-2.0.r4       check, pull, invoke    built in (preview)
-local.usage-7.7.r2         check, invoke          built in (preview)
-local.mcp.r1               check, pull, invoke    built in (preview)
-local.operation-graph.r1   invoke                 built in (preview)
-local.json-literal.r1      check, invoke          built in (preview)
-local.jsonata.r2           check, invoke          built in (preview)
+local.openapi-3.2.r5       check, pull, invoke    built in
+local.openapi-3.1.r4       check, pull, invoke    built in
+local.openapi-3.0.r4       check, pull, invoke    built in
+local.openapi-2.0.r4       check, pull, invoke    built in
+local.usage-7.7.r2         check, invoke          built in
+local.mcp.r1               check, pull, invoke    built in
+local.operation-graph.r1   invoke                 built in
+local.json-literal.r1      check, invoke          built in
+local.jsonata.r2           check, invoke          built in
 ```
 
 If `ob --version` says `unknown flag`, your shell found ob 0.1. Go back to the
@@ -95,9 +93,9 @@ checkout first, or to the folder with the built `ob`, and run the block with
 source this build can read and call. The first four are for HTTP APIs described
 with OpenAPI or Swagger, which this page uses. The fifth is for [command-line
 programs](command-line-programs.md), and the sixth for MCP servers. The seventh
-makes one operation out of [several others](operation-graphs.md), and the last
-answers with a fixed value. All are previews whose names and behavior can
-change.
+makes one operation out of [several others](operation-graphs.md), the eighth
+returns a fixed JSON value and the ninth evaluates a JSONata expression.
+Use the exact kind name shown by the installed program.
 
 ## Write a first document
 
@@ -126,7 +124,7 @@ Then check the file and look at the operation.
 
 ```console
 $ ob validate notes.obi.json
-notes.obi.json: conformant (OpenBindings 0.2.0, revision ca72aff)
+notes.obi.json: conformant (OpenBindings 0.2.0, revision 3d58b8d)
 $ ob show notes.obi.json addNote
 addNote
 
@@ -201,7 +199,7 @@ a whole:
 
 ```console
 $ ob validate tasks.obi.json --kinds
-tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision ca72aff)
+tasks.obi.json: conformant; 1 source and 4 bindings satisfy their kinds' schemas (OpenBindings 0.2.0, revision 3d58b8d)
 $ ob show tasks.obi.json
 Tasks, declares OpenBindings 0.2.0
 
@@ -514,7 +512,7 @@ The word also works in the other commands, if no file in the folder has that nam
 
 ```console
 $ ob validate tasks
-/home/sam/ob-practice/tasks.obi.json: conformant (OpenBindings 0.2.0, revision ca72aff)
+/home/sam/ob-practice/tasks.obi.json: conformant (OpenBindings 0.2.0, revision 3d58b8d)
 ```
 
 The `--name Tasks` option on `ob init` gave the document its title.

@@ -2874,7 +2874,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     assert_eq!(
         text(&r.stdout),
         "doc.obi.json:1:151: mini.text@1: binding data, checked by provider d_0001: 5 is not a string (at /bindings/o.t/data)\n\
-         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; provider d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision ca72aff)\n"
+         doc.obi.json: conformant; of 1 source and 1 binding, 1 fails its kind's check; provider d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision 3d58b8d)\n"
     );
     s.file(
         "doc.obi.json",
@@ -2883,7 +2883,7 @@ fn validate_kinds_names_the_delegate_whose_schemas_judged() {
     let r = s.call(&["validate", "doc.obi.json", "--kinds"], 0);
     assert_eq!(
         text(&r.stdout),
-        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; provider d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision ca72aff)\n"
+        "doc.obi.json: conformant; 1 source and 1 binding satisfy their kinds' schemas; provider d_0001 gave the schemas of mini.text@1 (OpenBindings 0.2.0, revision 3d58b8d)\n"
     );
 }
 
@@ -3066,7 +3066,7 @@ fn a_delegate_whose_description_fails_or_lacks_the_job_is_passed_over() {
     );
     let kind = s.call(&["kind", "local.openapi-3.1.r4"], 0);
     assert!(
-        text(&kind.stdout).starts_with("local.openapi-3.1.r4 (built in, preview)\n")
+        text(&kind.stdout).starts_with("local.openapi-3.1.r4 (built in)\n")
             && text(&kind.stdout).contains("\npull     built in"),
         "{}",
         text(&kind.stdout)
@@ -3493,15 +3493,15 @@ fn a_kind_supported_for_nothing_leaves_no_cell_or_row_empty() {
         text(&list.stdout),
         format!(
             "KIND                       SUPPORTS               PROVIDER\n\
-         local.openapi-3.2.r5       check, pull, invoke    built in (preview)\n\
-         local.openapi-3.1.r4       check, pull, invoke    built in (preview)\n\
-         local.openapi-3.0.r4       check, pull, invoke    built in (preview)\n\
-         local.openapi-2.0.r4       check, pull, invoke    built in (preview)\n\
-         local.usage-7.7.r2         check, invoke          built in (preview)\n\
-         {mcp:<27}check, pull, invoke    built in (preview)\n\
-         local.operation-graph.r1   invoke                 built in (preview)\n\
-         {literal:<27}check, invoke          built in (preview)\n\
-         local.jsonata.r2           check, invoke          built in (preview)\n\
+         local.openapi-3.2.r5       check, pull, invoke    built in\n\
+         local.openapi-3.1.r4       check, pull, invoke    built in\n\
+         local.openapi-3.0.r4       check, pull, invoke    built in\n\
+         local.openapi-2.0.r4       check, pull, invoke    built in\n\
+         local.usage-7.7.r2         check, invoke          built in\n\
+         {mcp:<27}check, pull, invoke    built in\n\
+         local.operation-graph.r1   invoke                 built in\n\
+         {literal:<27}check, invoke          built in\n\
+         local.jsonata.r2           check, invoke          built in\n\
          mini.none@1                -                      provider d_0001\n"
         )
     );
@@ -5504,7 +5504,20 @@ fn provider_operations_and_consumer_uses_share_one_document() {
             full["dependencies"]["localList"] = json!({"operation":"listKinds"});
         }
         s.file("self.json", full.to_string());
-        let out = s.call(&["describe", "self.json"], 0);
+        // The exported Usage bindings name ob. Resolve only the executable
+        // under test, even when the caller has a different ob on PATH.
+        let out = s
+            .command(&["describe", "self.json"])
+            .env(
+                "PATH",
+                std::path::Path::new(env!("CARGO_BIN_EXE_ob"))
+                    .parent()
+                    .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        warnings::check(&out.stdout, &out.stderr);
         assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
         let view: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(view["operations"].as_object().unwrap().len(), 22);

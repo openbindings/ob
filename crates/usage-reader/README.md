@@ -1,7 +1,7 @@
 # Usage plan
 
 Given a Usage 7.7.0 description and typed values, inspect the description and
-produce arguments for a program. This private crate resolves no executable,
+produce arguments for a program. This workspace crate resolves no executable,
 runs no commands, and consults no environment. A caller can preview words
 without choosing a program file.
 

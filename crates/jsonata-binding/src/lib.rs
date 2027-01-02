@@ -23,14 +23,14 @@ use std::{
     sync::Arc,
 };
 
-/// The kind's name, and the names that begin with it. **The one place where it is written.** It is a
-/// private name, by the habit of `ob`. No public one has been chosen.
+/// Single definition of the implementation identifier and the names derived from it.
 macro_rules! named {
     ($($rest:literal)?) => {
         concat!("local.jsonata.r2" $(, ".", $rest)?)
     };
 }
 
+/// The exact source kind for standalone JSONata in `ob`.
 pub const KIND: &str = named!();
 /// A checked source has data (JN-02).
 const SOURCE_DATA: &str = named!("source-data");

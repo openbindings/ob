@@ -15,20 +15,20 @@ mod warnings;
 const KIND: &str = KIND_31;
 const GRAPH: &str = "local.operation-graph.r1";
 const HEAD: &str = "KIND                       SUPPORTS               PROVIDER
-local.openapi-3.2.r5       check, pull, invoke    built in (preview)
-local.openapi-3.1.r4       check, pull, invoke    built in (preview)
-local.openapi-3.0.r4       check, pull, invoke    built in (preview)
-local.openapi-2.0.r4       check, pull, invoke    built in (preview)
-local.usage-7.7.r2         check, invoke          built in (preview)
+local.openapi-3.2.r5       check, pull, invoke    built in
+local.openapi-3.1.r4       check, pull, invoke    built in
+local.openapi-3.0.r4       check, pull, invoke    built in
+local.openapi-2.0.r4       check, pull, invoke    built in
+local.usage-7.7.r2         check, invoke          built in
 ";
-const GRAPH_ROW: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
+const GRAPH_ROW: &str = "local.operation-graph.r1   invoke                 built in\n";
 /// What ob has built in, as ob lists it.
 fn listed() -> String {
     let (mcp, literal) = (kinds::MCP_KIND, kinds::LITERAL_KIND);
     format!(
-        "{HEAD}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH_ROW}\
-         {literal:<27}check, invoke          built in (preview)\n\
-         local.jsonata.r2           check, invoke          built in (preview)\n"
+        "{HEAD}{mcp:<27}check, pull, invoke    built in\n{GRAPH_ROW}\
+         {literal:<27}check, invoke          built in\n\
+         local.jsonata.r2           check, invoke          built in\n"
     )
 }
 const DESCRIPTION: &str = include_str!("fixtures/kinds/tasks.openapi.json");
@@ -378,7 +378,7 @@ fn parser_and_help_cover_the_published_surface() {
 }
 
 #[test]
-fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
+fn the_builtin_kinds_report_their_origin_and_a_definite_no_is_a_report() {
     for kind in [
         KIND_32,
         KIND_31,
@@ -391,15 +391,15 @@ fn the_builtin_kinds_say_they_are_previews_and_a_definite_no_is_a_report() {
         kinds::JSONATA_KIND,
     ] {
         let description = out(&["kind", kind]);
-        assert!(description.starts_with(&format!("{kind} (built in, preview)\n")));
+        assert!(description.starts_with(&format!("{kind} (built in)\n")));
         let report: Value = serde_json::from_str(&out(&["kind", kind, "-F", "json"])).unwrap();
-        assert_eq!(report["preview"], true);
+        assert!(report.get("preview").is_none());
     }
     // The list marks them as their descriptions do, in text and in JSON.
-    assert_eq!(out(&["kind"]).matches("   built in (preview)\n").count(), 9);
+    assert_eq!(out(&["kind"]).matches("   built in\n").count(), 9);
     let list: Value = serde_json::from_str(&out(&["kind", "-F", "json"])).unwrap();
     for row in 0..9 {
-        assert_eq!(list["kinds"][row]["preview"], true);
+        assert!(list["kinds"][row].get("preview").is_none());
     }
     // A definite no carries its fact in JSON too, as validate's does, and
     // no jobs, since there is nothing to choose.
@@ -457,10 +457,7 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
         reported.as_object_mut().unwrap().remove("provider"),
         Some(json!("built-in"))
     );
-    assert_eq!(
-        reported.as_object_mut().unwrap().remove("preview"),
-        Some(json!(true))
-    );
+    assert!(reported.get("preview").is_none());
     // ob's own member: for pull and invoke, the provider ob would use and
     // why, with every candidate considered (choice 68).
     let only = json!({"provider":"built-in","reason":"only-supporter","candidates":[{"provider":"built-in","preference":0,"supported":true}]});
@@ -490,7 +487,8 @@ async fn json_reports_preserve_the_sdk_descriptor_and_full_operation_keys() {
     use openbindings_invocation::INVOKE_BINDING;
     use openbindings_kind_description::CHECK_SOURCE;
     use openbindings_source_pull::PULL_SOURCE;
-    let row = |kind, supports: &[&str]| json!({"kind":kind,"supports":supports,"provider":"built-in","preview":true});
+    let row =
+        |kind, supports: &[&str]| json!({"kind":kind,"supports":supports,"provider":"built-in"});
     let support = [INVOKE_BINDING, PULL_SOURCE, CHECK_SOURCE];
     assert_eq!(
         list,
@@ -568,7 +566,7 @@ fn versioned_reports_validate_real_values() {
             &value(&without)
         ));
     }
-    // A listing marks a preview kind, and no other.
+    // When present, the optional preview marker must be true.
     let mut unmarked: Value = serde_json::from_str(&listing.text()).unwrap();
     unmarked["kinds"][0]["preview"] = json!(false);
     assert!(!schema_accepts(

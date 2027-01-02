@@ -110,9 +110,8 @@ kind for check, built in or through a provider, and ob kind lists what each
 kind supports. Any other kind is refused, and the hint says to write the entry
 in your editor, unchecked (ob validate --kinds checks the data of a kind ob can
 ask about, and gives another no verdict); a kind's name close to one this ob
-supports keeps its did-you-mean. The built-in OpenAPI kinds are previews under
-private names. How their operations take input, report errors and use
-credentials may change. A changed kind takes a new name.
+supports keeps its did-you-mean. Use ob kind to see the exact names
+this installation supports. Check the kind before changing a source.
 
 --pull runs ob source pull's plain pull of the source in the same write, once
 its check passes, and the add ends with the pull's exit status. It writes the

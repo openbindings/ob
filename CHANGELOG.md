@@ -4,11 +4,9 @@ All notable changes to `ob` will be documented in this file.
 
 Section conventions (Added / Changed / Fixed / Removed) follow
 [Keep a Changelog](https://keepachangelog.com/); versions follow
-[Semantic Versioning](https://semver.org/). The next release accumulates
-under a `(working draft)` heading, which gains its date when the release
-is tagged.
+[Semantic Versioning](https://semver.org/).
 
-## 0.2.0 (working draft)
+## 0.2.0
 
 This is the canonical Rust implementation of `ob`, built on the maintained
 Rust SDK (pinned by git revision). The Go 0.2 working draft was never released
@@ -77,7 +75,7 @@ These uses alone do not add commands or authorize a provider.
   `.json` files, decides by the member `openbindings`, and lists one that breaks a
   rule as invalid. It contacts no address, calls nothing, and opens no pipe and no
   file that a service such as iCloud keeps online. `-F json` gives the same for programs.
-- `local.operation-graph.r1` (a preview) makes one operation out of others of the
+- `local.operation-graph.r1` makes one operation out of others of the
   same document. The binding's data names the steps and the edges between them,
   and `ob invoke` calls it like any other operation. A command generated
   from that operation can call it too.
@@ -132,7 +130,7 @@ These uses alone do not add commands or authorize a provider.
   document, it also follows no redirect from outside to such an address. If a
   proxy would look up the destination, a redirect from outside must keep the
   same host and port. You can give the destination directly to `ob get`.
-- `ob invoke` can run a command-line tool on this computer, through the preview
+- `ob invoke` can run a command-line tool on this computer, through the
   kind `local.usage-7.7.r2`, whose source holds a Usage 7.7 file. An OBI from a
   file or standard input runs its program without a question. From an address `ob`
   starts none. `--preflight` shows what would run. A tool that
@@ -141,7 +139,7 @@ These uses alone do not add commands or authorize a provider.
   no second process (`ob help programs`). [Calling a command-line program with
   ob](docs/command-line-programs.md) shows how to write a document for one.
   `ob source add --from` takes the Usage file as it is.
-- `ob invoke` and `ob source pull` can use an MCP server through the preview
+- `ob invoke` and `ob source pull` can use an MCP server through the
   kind `local.mcp.r1`. A source holds its address, or the command and the
   arguments of a program. `ob source pull` offers the server's tools as
   operations, and reads no resources or prompts. `ob` speaks the revisions
@@ -160,13 +158,13 @@ These uses alone do not add commands or authorize a provider.
   Before a pull starts one, `ob` asks. From an address it starts none.
   `--preflight` names in `addedVariables` what the program gets from context. A
   pull waits at most 30 seconds for the whole answer to each of its questions.
-- `local.json-literal.r1` (a preview) answers with a fixed value. The source has no
+- `local.json-literal.r1` answers with a fixed value. The source has no
   data, and the data of the binding is the answer: one JSON value, `null` and `[]`
   included. A call contacts nothing and ignores its input: `ob` does not open
   `--input`, so a wrong file name does not stop it.
 - A failed call that was answered with a status, such as 500, says that it may
   have taken effect where the JSON report says so.
-- `local.openapi-3.2.r5`, the preview kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and a failed exchange can follow earlier outputs. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
+- `local.openapi-3.2.r5`, the kind a 3.2 description selects, gives one output value per record of a successful 2xx NDJSON, JSON Lines or JSON text sequence response (`+json-seq` included), as each arrives. The value is the record itself, an array only when the record is one. A complete `application/json` array is one value, and a failed exchange can follow earlier outputs. ob has no option that combines records. Combine the printed values yourself if you want one result. A refresh refuses to move a 3.2 source to another edition until `--kind` names one. See [docs/openapi-3.2-r4.md](docs/openapi-3.2-r4.md).
 - A binding of a Swagger 2.0, OpenAPI 3.0 or 3.1 operation can give one output value for each
   record of a JSON Lines, NDJSON or JSON text sequence response, or for each
   event of a `text/event-stream` one, as it arrives. Set `responseRecords` to
@@ -615,7 +613,7 @@ These uses alone do not add commands or authorize a provider.
 
 - The built-in OpenAPI kinds follow one rule for a PATCH body's media type in Swagger 2.0 and OpenAPI 3.0, 3.1 and 3.2. Where the description leaves the body open, the binding names the type in `media`. This covers a sole `*/*` or `application/*` without an established format, JSON Patch beside `text/plain`, and JSON Patch beside JSON Merge Patch. Pull writes no binding for such an operation and explains the choice. A call that supplies the body without a choice, or with a type a refresh withdrew, is refused before any request. A refresh keeps the chosen type. When it withdraws the type of a required body, the refresh, `ob validate --kinds` and preflight each report the binding. For an optional body, `ob source pull --check` reports the binding, which still works for calls that leave the body out. An omitted optional body is sent without `Content-Type`. A binding that relied on a wildcard body read as JSON needs `"media": "application/json"`. See [docs/patch-media.md](docs/patch-media.md).
 
-- The OpenAPI previews now interpret typed empty responses by media type.
+- The OpenAPI bindings now interpret typed empty responses by media type.
   Empty text and binary data give `""`. Empty JSON fails decoding even if
   the operation declares no output schema. An empty 3.2 JSON text sequence
   in a 2xx response gives no value. A binding can use `"output": "()"` to discard a readable

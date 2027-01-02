@@ -72,7 +72,7 @@ Examples:
   # Start from the operations of a shared contract
   ob init tasks.obi.json && ob merge tasks.obi.json acme-tasks.obi.json
 
-  # Start from an OpenAPI description, with a built-in kind (a preview)
+  # Start from an OpenAPI description, with a built-in kind
   ob init tasks.obi.json --name "Task Manager" \
     && ob source add tasks.obi.json httpApi \
          --from https://api.example.com/openapi.json \
@@ -272,7 +272,7 @@ Document results:
 Findings share a line when only their rule differs, naming the rules
 (OBI-01 to OBI-16). The last line gives the result and the rules ob used:
 
-  tasks.obi.json: conformant (OpenBindings 0.2.0, revision ca72aff)
+  tasks.obi.json: conformant (OpenBindings 0.2.0, revision 3d58b8d)
 
 Use --kinds --examples together to check both. Use --operation with
 --examples for one operation's examples, or with --input or --output

@@ -113,8 +113,7 @@ pub fn register(registry: &mut Registry) {
         })
         .marked_local_preflight()
         .marked_own_errors()
-        .marked_reporting()
-        .marked_preview();
+        .marked_reporting();
     registry.register(provider);
 }
 

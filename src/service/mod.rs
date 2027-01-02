@@ -464,7 +464,7 @@ async fn load_within(
         fetch::load(name, timeout, warnings).await?
     } else {
         let path = name.to_owned();
-        read_on_worker(move || Ok(obi::local(&path)?.loaded(&path)?)).await?
+        read_on_worker(move || Ok(obi::invocation_document(&path)?.loaded(&path)?)).await?
     };
     admit(name, loaded)
 }

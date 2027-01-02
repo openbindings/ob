@@ -8,7 +8,7 @@ a direct call to `readDocument` returns the full document. A call to
 `sortSizes` returns every sorted line. Permission to see a list of names or
 ten results does not imply permission to call those helpers directly.
 
-The kind is `local.operation-graph.r1` and is a preview. Like any binding, a
+The kind is `local.operation-graph.r1`. Like any binding, a
 graph can be replaced by another binding of the same operation.
 
 ## Try it

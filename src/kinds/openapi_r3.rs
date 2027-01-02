@@ -665,7 +665,6 @@ pub(super) fn register<T: Transport + 'static>(registry: &mut Registry, transpor
             .with_invoker(Rc::new(Observed(api.clone())), 0)
             .with_finding_explanation(findings::explain)
             .with_description_reader(reader.clone())
-            .marked_preview()
             // A response can still give a value for each record or event.
             .marked_complete_input()
             .with_single_input(Rc::new(move |binding| {

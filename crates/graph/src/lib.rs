@@ -5,8 +5,8 @@
 //! every graph within it, asks the host's [`Suppliers`] who carries out each
 //! node, and refuses what cannot work. [`run`] makes the calls through the
 //! host's [`Calls`]. Nothing here knows how a call reaches its supplier. The
-//! rules are those of the candidate `openbindings.operation-graph@1`, whose
-//! numbers (OG-010) the comments give.
+//! comments cite the Operation Graph rules by number, such as OG-010.
+//! Use the exact identifier in [`KIND`] to select this implementation.
 //!
 //! Private to the ob workspace (`publish = false`), not an API commitment.
 mod graph;

@@ -6,10 +6,9 @@ distinct. Check (ob source add), pull (ob source pull) and invoke (ob
 invoke) can have different providers and support. See ob help interfaces.
 ob kind reports installed support. A document can name any kind.
 
-Built-in previews call OpenAPI {editions}, Usage 7.7 and MCP. Others run
-graphs, answer with a fixed value or evaluate JSONata. These private names
-can change as input, errors or credentials change. A changed kind gets a
-new name. To register another provider see ob provider --help.
+Built-in kinds call OpenAPI {editions}, Usage 7.7 and MCP. Others run
+graphs, answer with a fixed value or evaluate JSONata. Use the exact names on
+this list to identify the rules each binding uses. To register another provider see ob provider --help.
 
 local.operation-graph.r1 runs operations of the same document. Each node
 names an operation, e.g. {"operation":"notify"}. The receiving node's
@@ -114,8 +113,8 @@ See 'ob help programs' for files and registered copies.
 
 The text summarizes source and binding data. Use -F json for the full
 schemas. ob source add uses the source-data schema for prompts.
-ob validate --kinds checks both. A built-in preview kind is marked
-(built in, preview).
+ob validate --kinds checks both. A kind supplied by ob itself is
+marked (built in).
 
 Last, for each job, pull and invoke, the provider ob would use and why,
 under the rule in 'ob help delegation': the only one that supports the

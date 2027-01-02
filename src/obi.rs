@@ -265,8 +265,29 @@ pub(crate) fn local(argument: &str) -> Result<Versioned, Problem> {
 
 /// [`local`] for a command that takes its streams and folder from `run`.
 fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
-    let (bytes, origin) = local_bytes(argument, run)?;
-    Ok(match interfaces::validated(argument) {
+    Ok(versioned(argument, local_bytes(argument, run)?))
+}
+
+/// Read just the selected document. Never repeat a read, including a failed one.
+pub(crate) fn invocation_document(argument: &str) -> Result<Versioned, Problem> {
+    let run = Run::here();
+    let read = local_bytes_with(argument, &run, |path| {
+        #[cfg(not(windows))]
+        {
+            open(path)
+        }
+        #[cfg(windows)]
+        after_replacement(
+            open(path),
+            || run.is_process() && regular_file_here(path),
+            || std::fs::File::open(path),
+        )
+    })?;
+    Ok(versioned(argument, read))
+}
+
+fn versioned(argument: &str, (bytes, origin): (Vec<u8>, Option<Origin>)) -> Versioned {
+    match interfaces::validated(argument) {
         Some(validation) => Versioned {
             text: bytes.into(),
             validation,
@@ -277,7 +298,7 @@ fn local_for(argument: &str, run: &Run) -> Result<Versioned, Problem> {
             origin,
             ..Versioned::from_bytes(bytes)
         },
-    })
+    }
 }
 
 /// Whether an argument names a document that ob reads from an address.
@@ -287,13 +308,21 @@ pub(crate) fn read_only(argument: &str) -> bool {
 
 /// Read local bytes once. A file can change between reads.
 pub(crate) fn local_bytes(argument: &str, run: &Run) -> Result<(Vec<u8>, Option<Origin>), Problem> {
+    local_bytes_with(argument, run, |path| open(path))
+}
+
+fn local_bytes_with(
+    argument: &str,
+    run: &Run,
+    open_file: impl FnOnce(&std::path::Path) -> io::Result<std::fs::File>,
+) -> Result<(Vec<u8>, Option<Origin>), Problem> {
     if let Some(read) = interfaces::of_a_file(argument) {
         return Ok((read?, None));
     }
     let read = if argument == "-" {
         admitted(run.stdin())
     } else {
-        open(run.path(argument)).and_then(admitted)
+        open_file(&run.path(argument)).and_then(admitted)
     };
     match read {
         Ok(bytes) => Ok((bytes, None)),
@@ -403,6 +432,13 @@ pub(crate) fn folder_at_hand(path: &std::path::Path) -> Result<std::fs::ReadDir,
 }
 /// What the system knows of a path on this computer, without opening it.
 fn seen(path: &std::path::Path) -> Result<std::fs::Metadata, NotAtHand> {
+    seen_with(path, |path| std::fs::metadata(path))
+}
+
+fn seen_with(
+    path: &std::path::Path,
+    metadata: impl FnOnce(&std::path::Path) -> io::Result<std::fs::Metadata>,
+) -> Result<std::fs::Metadata, NotAtHand> {
     use std::path::{Component, Prefix};
     if let Some(Component::Prefix(start)) = path.components().next()
         && !matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
@@ -410,7 +446,7 @@ fn seen(path: &std::path::Path) -> Result<std::fs::Metadata, NotAtHand> {
         // A pipe, a device, or a folder of another computer.
         return Err(NotAtHand::Elsewhere);
     }
-    let meta = std::fs::metadata(path).map_err(|error| match error.kind() {
+    let meta = metadata(path).map_err(|error| match error.kind() {
         // Also where a folder on the way to it is a file by now.
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => NotAtHand::Missing,
         _ => NotAtHand::Unread(error),
@@ -679,6 +715,36 @@ pub(crate) fn open(path: impl AsRef<std::path::Path>) -> io::Result<std::fs::Fil
     opened
 }
 
+/// A concurrent replacement on Windows can make the initial open miss a file
+/// present at the same path. Allow one immediate open, before admission and
+/// only for ERROR_FILE_NOT_FOUND. Never look up a shortcut again.
+#[cfg(any(windows, test))]
+fn after_replacement<T>(
+    first: io::Result<T>,
+    present: impl FnOnce() -> bool,
+    open_once: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    match first {
+        Err(error) if error.raw_os_error() == Some(2) && present() => open_once(),
+        result => result,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn regular_file_here(path: &std::path::Path) -> bool {
+    seen_with(path, |path| std::fs::symlink_metadata(path)).is_ok_and(|meta| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                // FILE_ATTRIBUTE_REPARSE_POINT
+                return false;
+            }
+        }
+        meta.is_file()
+    })
+}
+
 /// Whether a path names a device of Windows, such as the pipe `\\.\pipe\x`, or a
 /// pipe in another way. The system calls that a file. But it may give its text only
 /// once, and to a pipe even a look at it is a reader.
@@ -837,6 +903,50 @@ pub(crate) fn reason(error: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_new_open_before_the_first_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("document");
+        let missing = || Err(io::Error::from_raw_os_error(2));
+        let never = || -> io::Result<std::fs::File> { panic!("another open") };
+        for absent in [path.as_path(), folder.path()] {
+            let err =
+                after_replacement(missing(), || regular_file_here(absent), never).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(2));
+        }
+        std::fs::write(&path, b"one version").unwrap();
+        let file = after_replacement(
+            missing(),
+            || regular_file_here(&path),
+            || std::fs::File::open(&path),
+        )
+        .unwrap();
+        assert_eq!(admitted(file).unwrap(), b"one version");
+        let second = after_replacement(missing(), || true, missing).unwrap_err();
+        assert_eq!(second.raw_os_error(), Some(2));
+        for code in [3, 5, 32, 33] {
+            let first = Err(io::Error::from_raw_os_error(code));
+            let error =
+                after_replacement(first, || panic!("unexpected lookup"), never).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(2))
+            }
+        }
+        let opened = after_replacement(
+            Ok(Broken),
+            || panic!("unexpected lookup"),
+            || panic!("another open"),
+        );
+        assert_eq!(
+            opened.and_then(admitted).unwrap_err().raw_os_error(),
+            Some(2)
+        );
+    }
 
     #[test]
     fn a_command_inside_this_process_gives_no_shortcut_to_its_questions() {

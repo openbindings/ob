@@ -3,8 +3,8 @@
 An OpenBindings interface document (OBI) can describe a program on your
 computer as well as a service. `ob` then runs the program for each call. Its
 arguments, options and standard input come from the operation's input, and what
-it writes becomes the output. This works on macOS, Linux and Windows, and the
-kind it uses, `local.usage-7.7.r2`, is a preview.
+it writes becomes the output. This works on macOS, Linux and Windows, using
+the kind `local.usage-7.7.r2`.
 
 Two texts are involved:
 

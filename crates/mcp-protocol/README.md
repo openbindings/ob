@@ -1,6 +1,6 @@
 # Native MCP in Rust
 
-This private library supports the 2025-11-25 and 2026-07-28 editions. The
+This workspace library supports the 2025-11-25 and 2026-07-28 editions. The
 client and server work with exact JSON and host callbacks. The library has
 no document, binding or invocation dependency. It supplies protocol behavior
 for the interactions implemented here. Extension support, available tools,

@@ -133,7 +133,7 @@ def inventory(lines):
     expected['local.operation-graph.r1'] = 'invoke'
     for row in rows[1:]:
         require(len(row) == 3 and expected.pop(row[0], None) == row[1]
-                and row[2] == 'built in (preview)', 'unexpected kind or capabilities')
+                and row[2] == 'built in', 'unexpected kind or capabilities')
     require(not expected, 'incomplete inventory')
 
 

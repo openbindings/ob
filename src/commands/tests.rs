@@ -942,7 +942,7 @@ fn the_context_pages_say_what_each_command_prints_when_it_stops() {
 
 /// The pages describe what the round-three safety, kinds and sources
 /// seats changed: edits and fmt refuse a file that declares no version,
-/// the built-in kind is marked a preview, and source pull reports in one
+/// the built-in kind is identified, and source pull reports in one
 /// shape, fails --check on a conflict and moves context on rename.
 #[test]
 fn pages_describe_the_merged_safety_kinds_and_sources_behaviour() {

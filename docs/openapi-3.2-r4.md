@@ -1,6 +1,6 @@
 # OpenAPI 3.2 with `local.openapi-3.2.r5`
 
-`local.openapi-3.2.r5` is the built-in preview kind for OpenAPI 3.2 descriptions. ob chooses it automatically, so adding a 3.2 description needs no `--kind`.
+`local.openapi-3.2.r5` is the built-in kind for OpenAPI 3.2 descriptions. ob chooses it automatically, so adding a 3.2 description needs no `--kind`.
 
 ```sh
 ob source add tasks.obi.json records --from api.json

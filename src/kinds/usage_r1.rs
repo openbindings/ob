@@ -226,8 +226,7 @@ pub fn register<P: Programs + 'static>(registry: &mut Registry, programs: P) {
         .marked_local_preflight()
         .marked_own_errors()
         .marked_reporting()
-        .marked_complete_input()
-        .marked_preview();
+        .marked_complete_input();
     registry.register(provider);
 }
 

@@ -1,20 +1,20 @@
-local.openapi-3.1.r4 (built in, preview)
+local.openapi-3.1.r4 (built in)
   OpenAPI 3.1 descriptions, read under OpenAPI 3.1.2. A source embeds the
-  entry document, optionally with its location; a binding names one
-  operation by its exact Paths key and lowercase method, with the request
-  media when the declarations do not decide it. The operation's input is the
-  native HTTP request {path, query, header, cookie, body}, or a member map
-  in the binding names the input member that fills each slot.
-  Context selects the server and security and holds credentials:
-  server.url names one of the operation's declared servers by its URL as
-  written, and server.variables gives that server's variables their values
-  by name, in place of their defaults. server.baseUrl, an absolute http or
-  https URL with no userinfo, query or fragment, replaces the declared
-  servers, so a call reaches the service when a sole declared server is
-  wrong or a placeholder. security names the security alternative by its
-  scheme names, and credentials holds each credential under the
-  destination's canonical origin, then its scheme name. A private kind of
-  the OpenBindings OpenAPI adapter, not a published standard.
+  entry document, names its location, or both; a binding names one operation
+  by its exact Paths key and lowercase method, with the request media when
+  the declarations do not decide it. The operation's input is the native
+  HTTP request {path, query, header, cookie, body}, or a member map in the
+  binding names the input member that fills each slot. Context selects the
+  server and security and holds credentials: server.url names one of the
+  operation's declared servers by its URL as written, and server.variables
+  gives that server's variables their values by name, in place of their
+  defaults. server.baseUrl, an absolute http or https URL with no userinfo,
+  query or fragment, replaces the declared servers, so a call reaches the
+  service when a sole declared server is wrong or a placeholder.
+  security names the security alternative by its scheme names,
+  and credentials holds each credential under the destination's canonical
+  origin, then its scheme name. An implementation of the OpenBindings
+  OpenAPI adapter, not a published standard.
 
 Supports   check, pull, invoke
 Check      Reads the embedded or host-supplied entry document and the

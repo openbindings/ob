@@ -183,8 +183,7 @@ pub fn register<S: Servers + 'static>(registry: &mut Registry, servers: S) {
         .marked_complete_input()
         .with_single_input(Rc::new(|binding| {
             read_request(binding.data().as_ref()).is_ok_and(|request| request.single_input())
-        }))
-        .marked_preview();
+        }));
     registry.register(provider);
 }
 

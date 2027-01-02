@@ -513,7 +513,7 @@ A source's kind names how to read its data and the data in its bindings.
 Names match exactly, including case. A kind may support checking,
 pulling or calling independently.
 
-The built-in previews call HTTP APIs described in OpenAPI {editions},
+The built-in kinds call HTTP APIs described in OpenAPI {editions},
 command-line tools described in Usage 7.7, and MCP servers. One more
 makes an operation out of others of the same document, for ob invoke alone.
 JSON Literal answers with its binding data. JSONata evaluates an expression.
@@ -533,7 +533,7 @@ Examples:
   # Every kind this ob supports, and for what
   ob kind
 
-  # A built-in kind (a preview): what it reads, does and stores
+  # A built-in kind: what it reads, does and stores
   ob kind local.openapi-3.1.r4
 
   # Its source-data schema, which ob source add prompts from

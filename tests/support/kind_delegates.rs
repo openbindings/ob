@@ -100,20 +100,20 @@ fn add(
     reg.register(p);
 }
 const HEADER: &str = "KIND                       SUPPORTS               PROVIDER\n";
-const BEFORE: &str = "local.openapi-3.2.r5       check, pull, invoke    built in (preview)
-local.openapi-3.1.r4       check, pull, invoke    built in (preview)
-local.openapi-3.0.r4       check, pull, invoke    built in (preview)
-local.openapi-2.0.r4       check, pull, invoke    built in (preview)
-local.usage-7.7.r2         check, invoke          built in (preview)
+const BEFORE: &str = "local.openapi-3.2.r5       check, pull, invoke    built in
+local.openapi-3.1.r4       check, pull, invoke    built in
+local.openapi-3.0.r4       check, pull, invoke    built in
+local.openapi-2.0.r4       check, pull, invoke    built in
+local.usage-7.7.r2         check, invoke          built in
 ";
-const GRAPH: &str = "local.operation-graph.r1   invoke                 built in (preview)\n";
+const GRAPH: &str = "local.operation-graph.r1   invoke                 built in\n";
 /// What ob has built in, as ob lists it.
 fn builtin() -> String {
     let (mcp, literal) = (crate::kinds::MCP_KIND, crate::kinds::LITERAL_KIND);
     format!(
-        "{BEFORE}{mcp:<27}check, pull, invoke    built in (preview)\n{GRAPH}\
-         {literal:<27}check, invoke          built in (preview)\n\
-         local.jsonata.r2           check, invoke          built in (preview)\n"
+        "{BEFORE}{mcp:<27}check, pull, invoke    built in\n{GRAPH}\
+         {literal:<27}check, invoke          built in\n\
+         local.jsonata.r2           check, invoke          built in\n"
     )
 }
 const QUEUE: &str = "fixture.queue@1            invoke                 provider d_0001\n";

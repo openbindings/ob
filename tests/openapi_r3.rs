@@ -196,7 +196,7 @@ fn both_editions_add_pull_describe_and_are_suggested() {
         let described = work.run(&["kind", kind, "-F", "json"], 0);
         let info: Value = serde_json::from_slice(&described.stdout).unwrap();
         assert_eq!(info["kind"], kind);
-        assert_eq!(info["preview"], true);
+        assert!(info.get("preview").is_none());
         assert_eq!(info["supports"].as_array().unwrap().len(), 3);
         work.run(&["init", "sample.obi.json", "--name", version], 0);
         work.file("source.json", json!({"document":description}).to_string());

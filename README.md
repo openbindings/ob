@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="icon-dark.svg">
+    <img alt="" src="icon.svg" width="80" height="80">
+  </picture>
+</p>
+
 # OpenBindings CLI (`ob`)
 
 Turn a service description into commands you can inspect and run. With
@@ -5,15 +12,13 @@ Turn a service description into commands you can inspect and run. With
 them in an OpenBindings interface document (OBI), check the document and
 call an operation by name.
 
-**This branch builds the unreleased Rust CLI for 0.2.** To try it without
+To try ob 0.2 without
 contacting a service, [build the binary](#build-and-try-it) and
 [import the Tasks example](#explore-a-source-with-pull). The result is a
 local file you can open in an editor or [use as a command](#use-a-document-as-a-command).
 
 ## Build and try it
 
-ob 0.2 is not released, so build it from source. Homebrew and the GitHub
-release page give you 0.1.0, which has different commands.
 [Getting started](docs/getting-started.md) goes from a clean checkout to a
 first document and a call to a practice API. [Moving from ob 0.1 to
 0.2](docs/migrating-from-0.1.md) covers what 0.2 does with 0.1 files, how to
@@ -165,7 +170,7 @@ the conflicting shortcut. See the [practice example](docs/getting-started.md#giv
 ## What this build supports
 
 Use `ob --version` to see the build and the specification revision it applies.
-Run `ob kind` to list the kinds available locally. The nine built-in previews are:
+Run `ob kind` to list the kinds available locally. This version includes nine built-in kinds:
 
 | Source | Kind | What you can do |
 | --- | --- | --- |
@@ -230,7 +235,7 @@ Keep the OBI and request file unchanged between steps. Inspect the validation re
 `ob invoke --context @FILE` reads binding context from a file, and `--context -` reads it from stdin. Binding context gives the selected binding information beyond the document's declarations and the operation's input and output values, such as a credential for the service. The binding's source kind interprets it. Some bindings need context to proceed, and others need none.
 
 Ordinary validation and `--native` use the same
-[0.2 rules](https://github.com/openbindings/spec/tree/ca72aff78afb614333b7109383aa0b5036ae535c).
+[0.2 rules](https://github.com/openbindings/spec/tree/3d58b8da34b8c6ee396778588bc609eaec3d394a).
 Names can be any nonempty string. An identifier can repeat on one operation.
 Local reference fragments need no flags. Use `ob validate file.json --native -F json`
 for completeness, contradictions and reference chains or to register external

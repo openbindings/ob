@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 ob-tool = { version = "=0.0.0", path = "../tool" }
 usage-plan = { version = "=0.0.0", path = "../usage-reader" }
-openbindings = { version = "=0.2.0-alpha.1", git = "https://github.com/openbindings/sdk", rev = "43d8350addf16d8c163ed5dd1d933e4297e84885" }
+openbindings = { version = "=0.2.0", git = "https://github.com/openbindings/sdk", rev = "3576b548ab594e47834ba4b0615691ff7ce8413c" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
